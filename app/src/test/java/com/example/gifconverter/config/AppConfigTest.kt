@@ -1,0 +1,164 @@
+package com.example.gifconverter.config
+
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class AppConfigTest {
+
+    private fun config(
+        ffmpeg: AppConfig.FFmpegConfig = AppConfig.FFmpegConfig(),
+        gifski: AppConfig.GifskiConfig = AppConfig.GifskiConfig()
+    ) = AppConfig(ffmpeg, gifski)
+
+    @Test
+    fun defaultConfigIsValid() {
+        assertTrue(AppConfig().isValid())
+    }
+
+    @Test
+    fun fpsOutOfRangeIsInvalid() {
+        assertFalse(config(ffmpeg = AppConfig.FFmpegConfig(fps = 0)).isValid())
+        assertFalse(config(ffmpeg = AppConfig.FFmpegConfig(fps = 61)).isValid())
+        assertTrue(config(ffmpeg = AppConfig.FFmpegConfig(fps = 1)).isValid())
+    }
+
+    @Test
+    fun resolutionOutOfRangeIsInvalid() {
+        assertFalse(config(ffmpeg = AppConfig.FFmpegConfig(resolution = 99)).isValid())
+        assertFalse(config(ffmpeg = AppConfig.FFmpegConfig(resolution = 4097)).isValid())
+    }
+
+    @Test
+    fun gifskiQualityOutOfRangeIsInvalid() {
+        assertFalse(config(gifski = AppConfig.GifskiConfig(quality = 0)).isValid())
+        assertFalse(config(gifski = AppConfig.GifskiConfig(quality = 101)).isValid())
+        assertFalse(config(gifski = AppConfig.GifskiConfig(motionQuality = 0)).isValid())
+        assertFalse(config(gifski = AppConfig.GifskiConfig(lossyQuality = -1)).isValid())
+        assertFalse(config(gifski = AppConfig.GifskiConfig(repeat = 65536)).isValid())
+    }
+
+    @Test
+    fun nanAndInfiniteSpeedAreInvalid() {
+        assertFalse(config(gifski = AppConfig.GifskiConfig(speed = Float.NaN)).isValid())
+        assertFalse(config(gifski = AppConfig.GifskiConfig(speed = Float.POSITIVE_INFINITY)).isValid())
+        assertFalse(config(gifski = AppConfig.GifskiConfig(speed = 0.4f)).isValid())
+        assertFalse(config(gifski = AppConfig.GifskiConfig(speed = 3.1f)).isValid())
+    }
+
+    @Test
+    fun fpsTimesSpeedAbove50IsInvalid() {
+        // 30fps × 2x = 60 > GIF 上限 50
+        assertFalse(
+            config(
+                ffmpeg = AppConfig.FFmpegConfig(fps = 30),
+                gifski = AppConfig.GifskiConfig(speed = 2f)
+            ).isValid()
+        )
+        // 25fps × 2x = 50，恰在上限内
+        assertTrue(
+            config(
+                ffmpeg = AppConfig.FFmpegConfig(fps = 25),
+                gifski = AppConfig.GifskiConfig(speed = 2f)
+            ).isValid()
+        )
+    }
+
+    @Test
+    fun cropNanInvertedOrOutOfRangeIsInvalid() {
+        assertFalse(config(ffmpeg = AppConfig.FFmpegConfig(cropLeft = Float.NaN)).isValid())
+        assertFalse(config(ffmpeg = AppConfig.FFmpegConfig(cropRight = Float.POSITIVE_INFINITY)).isValid())
+        assertFalse(
+            config(ffmpeg = AppConfig.FFmpegConfig(cropLeft = 0.8f, cropRight = 0.2f)).isValid()
+        )
+        assertFalse(
+            config(ffmpeg = AppConfig.FFmpegConfig(cropTop = 0.9f, cropBottom = 0.1f)).isValid()
+        )
+        assertFalse(config(ffmpeg = AppConfig.FFmpegConfig(cropLeft = -0.1f)).isValid())
+        assertTrue(
+            config(
+                ffmpeg = AppConfig.FFmpegConfig(
+                    cropLeft = 0.1f, cropTop = 0.1f, cropRight = 0.9f, cropBottom = 0.9f
+                )
+            ).isValid()
+        )
+    }
+
+    @Test
+    fun debandInvalidValuesAreRejected() {
+        fun withDeband(d: AppConfig.FFmpegConfig.DebandConfig) = config(
+            ffmpeg = AppConfig.FFmpegConfig(
+                filters = AppConfig.FFmpegConfig.FilterConfig(deband = d)
+            )
+        )
+        assertFalse(withDeband(AppConfig.FFmpegConfig.DebandConfig(threshold = Float.NaN)).isValid())
+        assertFalse(withDeband(AppConfig.FFmpegConfig.DebandConfig(threshold = 1.1f)).isValid())
+        assertFalse(withDeband(AppConfig.FFmpegConfig.DebandConfig(range = 0)).isValid())
+        assertFalse(withDeband(AppConfig.FFmpegConfig.DebandConfig(range = 65)).isValid())
+        assertFalse(withDeband(AppConfig.FFmpegConfig.DebandConfig(grain = 101)).isValid())
+        assertTrue(withDeband(AppConfig.FFmpegConfig.DebandConfig()).isValid())
+    }
+
+    @Test
+    fun denoiseNanIsRejected() {
+        val c = config(
+            ffmpeg = AppConfig.FFmpegConfig(
+                filters = AppConfig.FFmpegConfig.FilterConfig(
+                    denoise = AppConfig.FFmpegConfig.DenoiseConfig(lumaNoise = Float.NaN)
+                )
+            )
+        )
+        assertFalse(c.isValid())
+    }
+
+    @Test
+    fun sharpenEvenSizeOrNanAmountIsRejected() {
+        fun withSharpen(s: AppConfig.FFmpegConfig.SharpenConfig) = config(
+            ffmpeg = AppConfig.FFmpegConfig(
+                filters = AppConfig.FFmpegConfig.FilterConfig(sharpen = s)
+            )
+        )
+        assertFalse(withSharpen(AppConfig.FFmpegConfig.SharpenConfig(lumaSizeX = 4)).isValid())
+        assertFalse(withSharpen(AppConfig.FFmpegConfig.SharpenConfig(lumaAmount = Float.NaN)).isValid())
+        assertTrue(withSharpen(AppConfig.FFmpegConfig.SharpenConfig()).isValid())
+    }
+
+    @Test
+    fun colorAdjustNanIsRejected() {
+        val c = config(
+            ffmpeg = AppConfig.FFmpegConfig(
+                filters = AppConfig.FFmpegConfig.FilterConfig(
+                    colorAdjust = AppConfig.FFmpegConfig.ColorAdjustConfig(brightness = Float.NaN)
+                )
+            )
+        )
+        assertFalse(c.isValid())
+    }
+
+    @Test
+    fun gradfunNanStrengthRejectedOnlyWhenEnabled() {
+        val enabled = config(
+            ffmpeg = AppConfig.FFmpegConfig(
+                filters = AppConfig.FFmpegConfig.FilterConfig(
+                    gradfun = true, gradfunStrength = Float.NaN
+                )
+            )
+        )
+        assertFalse(enabled.isValid())
+
+        val disabled = config(
+            ffmpeg = AppConfig.FFmpegConfig(
+                filters = AppConfig.FFmpegConfig.FilterConfig(
+                    gradfun = false, gradfunStrength = Float.NaN
+                )
+            )
+        )
+        assertTrue(disabled.isValid())
+    }
+
+    @Test
+    fun threadsOutOfRangeIsInvalid() {
+        assertFalse(config(ffmpeg = AppConfig.FFmpegConfig(threads = 0)).isValid())
+        assertFalse(config(ffmpeg = AppConfig.FFmpegConfig(threads = 33)).isValid())
+    }
+}
