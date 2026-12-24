@@ -11,21 +11,12 @@ import org.junit.Test
 class VideoClipManagerTest {
 
     /**
-     * JVM 单元测试里 android.net.Uri 是 stub，Uri.parse 会抛异常。
-     * 被测代码只保存 Uri 引用、从不调用它的方法，故用 Unsafe 分配一个
-     * 不调用构造函数的空实例充当占位，避免引入 Robolectric 等新依赖。
-     * 注意 Uri 本身是抽象类，直接 allocateInstance(Uri) 会抛
-     * InstantiationException，必须分配其具体子类 StringUri。
+     * JVM 单元测试里 android.net.Uri 是 stub，Uri.parse 会抛异常，
+     * 且 Uri 是抽象类、其具体子类不在 stub jar 里，Unsafe 也分配不了。
+     * 被测代码只保存 Uri 引用、从不调用它的方法，故用 Mockito mock
+     * 一个空实例充当占位。
      */
-    private fun fakeUri(): Uri {
-        val unsafeClass = Class.forName("sun.misc.Unsafe")
-        val field = unsafeClass.getDeclaredField("theUnsafe")
-        field.isAccessible = true
-        val unsafe = field.get(null)
-        val allocate = unsafeClass.getMethod("allocateInstance", Class::class.java)
-        val stringUriClass = Class.forName("android.net.Uri\$StringUri")
-        return allocate.invoke(unsafe, stringUriClass) as Uri
-    }
+    private fun fakeUri(): Uri = org.mockito.Mockito.mock(Uri::class.java)
 
     private fun manager(durationMs: Long = 10_000L): VideoClipManager {
         val m = VideoClipManager()
