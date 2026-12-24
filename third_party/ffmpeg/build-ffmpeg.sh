@@ -152,7 +152,7 @@ CONFIGURE_ARGS=(
   --disable-avdevice
   --disable-indevs
   --disable-outdevs
-  --disable-postproc
+  # 注：FFmpeg 9.1 已移除 libpostproc，无 --disable-postproc 选项（写了会报 Unknown option）
   # 核心库（swresample 是 libavfilter/ffmpeg CLI 的链接依赖，-an 也需保留）
   --enable-avcodec
   --enable-avformat

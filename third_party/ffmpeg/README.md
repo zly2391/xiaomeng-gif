@@ -54,7 +54,7 @@ ANDROID_NDK_HOME=/path/to/ndk/30.0.16248370 ./third_party/ffmpeg/build-ffmpeg.sh
 --enable-zlib
 --enable-ffmpeg --disable-ffplay --disable-ffprobe
 --disable-doc --disable-debug --disable-network --disable-iconv
---disable-avdevice --disable-indevs --disable-outdevs --disable-postproc
+--disable-avdevice --disable-indevs --disable-outdevs
 --enable-avcodec --enable-avformat --enable-avfilter --enable-avutil
 --enable-swscale --enable-swresample
 --disable-everything
