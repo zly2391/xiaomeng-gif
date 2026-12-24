@@ -1,0 +1,3 @@
+# 构建中间产物与源码缓存不进仓库（产物 libffmpeg.so 与 BUILD-INFO.txt 才提交）
+build/
+.cache/

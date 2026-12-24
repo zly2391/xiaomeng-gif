@@ -113,12 +113,18 @@ app/src/main/java/com/example/gifconverter/  # 源码包名（内部），应用
 
 ### 第三方依赖声明
 
-| 组件 | 许可证 |
-|------|--------|
-| FFmpeg | LGPL v2.1+ |
-| Gifski | MIT / Apache-2.0 双许可 |
-| AndroidX / Jetpack | Apache License 2.0 |
-| Media3 (ExoPlayer) | Apache License 2.0 |
+| 组件 | 版本 | 许可证 | 说明 |
+|------|------|--------|------|
+| FFmpeg | 9.1 | GPL-2.0-or-later | 以独立可执行文件形式随应用分发（`libffmpeg.so`），含 GPL 滤镜 eq/hqdn3d，未启用 nonfree 组件；构建脚本、完整 configure 参数与源码获取方式见 [third_party/ffmpeg](third_party/ffmpeg/README.md) |
+| Gifski | （待核实） | AGPL-3.0-or-later | 以独立可执行文件形式随应用分发（`libgifski.so`）；许可合规补齐专项进行中，未完成前不宣称已合规 |
+| AndroidX / Jetpack | — | Apache License 2.0 | |
+| Media3 (ExoPlayer) | — | Apache License 2.0 | |
+
+This software uses code of [FFmpeg](https://ffmpeg.org) licensed under the
+[GPLv2](third_party/ffmpeg/COPYING.GPLv2) and its source can be
+downloaded from the corresponding GitHub Release (see
+[third_party/ffmpeg](third_party/ffmpeg/README.md)).
+FFmpeg is a trademark of Fabrice Bellard.
 
 ## 贡献
 

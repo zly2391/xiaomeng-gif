@@ -1,0 +1,240 @@
+#!/usr/bin/env bash
+# 小萌GIF 精简版 FFmpeg 可复现构建脚本（草案，未经本地编译验证）
+#
+# 产物：arm64-v8a / minSdk 21 的 ffmpeg 可执行文件，改名为 libffmpeg.so
+#       （App 经 ProcessBuilder 从 nativeLibraryDir 直接执行，见 BinaryManager.kt）
+# 用法：
+#   ANDROID_NDK_HOME=/path/to/ndk/30.0.16248370 ./third_party/ffmpeg/build-ffmpeg.sh
+# 可选环境变量：
+#   API_LEVEL=21            目标 API（默认 21，与 app minSdk 一致，勿随意抬高）
+#   FFMPEG_VERSION=9.1      覆盖版本（必须同时给出对应 FFMPEG_SHA256）
+#   FFMPEG_SHA256=<sha256>  覆盖校验值
+#   JOBS=8                  并行度（默认 nproc）
+#   OUTPUT=/path/libffmpeg.so  产物路径（默认 app/src/main/jniLibs/arm64-v8a/libffmpeg.so）
+#   ENABLE_LTO=1            实验：开启 LTO（默认关，见 README 取舍说明）
+set -euo pipefail
+
+# ---------------------------------------------------------------- 基本参数
+# 版本来源：ffmpeg.org 2026-12-25 查证，最新稳定版 9.1 "Gauss"（2026-11-20 发布）。
+# 版本调研结论：9.1 为当前最新稳定版且含 2026-11 安全修复主线；首次构建若失败
+# 回退 8.1.4 对照定位（改版本必须同步改 SHA256 并重新验签）。
+FFMPEG_VERSION="${FFMPEG_VERSION:-9.1}"
+# 官方只发布 PGP 签名、不发布 SHA256 清单。此值于 2026-12-25 下载官方 tarball、
+# 用 ffmpeg-devel.asc 验签通过（指纹 FCF9 86EA 15E6 E293 A564 4F10 B432 2F04
+# D676 58D8）后计算钉版；改版本必须重新验签并同步改此值。
+FFMPEG_SHA256="${FFMPEG_SHA256:-1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433}"
+FFMPEG_URL="https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz"
+
+API_LEVEL="${API_LEVEL:-21}"
+ABI="arm64-v8a"
+TARGET_TRIPLE="aarch64-linux-android"
+JOBS="${JOBS:-$(nproc 2>/dev/null || echo 4)}"
+ENABLE_LTO="${ENABLE_LTO:-0}"
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+OUTPUT="${OUTPUT:-${REPO_ROOT}/app/src/main/jniLibs/${ABI}/libffmpeg.so}"
+WORK_DIR="${WORK_DIR:-${SCRIPT_DIR}/build}"
+CACHE_DIR="${SCRIPT_DIR}/.cache"
+TARBALL="${CACHE_DIR}/ffmpeg-${FFMPEG_VERSION}.tar.xz"
+SRC_DIR="${WORK_DIR}/ffmpeg-${FFMPEG_VERSION}"
+BUILD_DIR="${WORK_DIR}/build-${ABI}-api${API_LEVEL}"
+BUILD_INFO="${SCRIPT_DIR}/BUILD-INFO.txt"
+
+log() { printf '\n==> %s\n' "$*"; }
+die() { printf '错误：%s\n' "$*" >&2; exit 1; }
+
+# ---------------------------------------------------------------- 工具链定位
+NDK_HOME="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-${NDK_HOME:-}}}"
+[ -n "${NDK_HOME}" ] || die "未设置 ANDROID_NDK_HOME（NDK 根目录，如 .../ndk/30.0.16248370）"
+[ -d "${NDK_HOME}" ] || die "NDK 目录不存在：${NDK_HOME}"
+
+# NDK 仅有 linux-x86_64 / darwin-* 预编译工具链；CI 为 ubuntu，本地按 uname 选
+case "$(uname -s)" in
+  Linux)  HOST_TAG="linux-x86_64" ;;
+  Darwin) HOST_TAG="darwin-x86_64" ;;
+  *) die "不支持的构建主机：$(uname -s)（请用 Linux/macOS 或 GitHub Actions）" ;;
+esac
+TOOLCHAIN="${NDK_HOME}/toolchains/llvm/prebuilt/${HOST_TAG}"
+[ -d "${TOOLCHAIN}" ] || die "NDK 工具链不存在：${TOOLCHAIN}"
+SYSROOT="${TOOLCHAIN}/sysroot"
+CC="${TOOLCHAIN}/bin/${TARGET_TRIPLE}${API_LEVEL}-clang"
+CXX="${TOOLCHAIN}/bin/${TARGET_TRIPLE}${API_LEVEL}-clang++"
+AR="${TOOLCHAIN}/bin/llvm-ar"
+RANLIB="${TOOLCHAIN}/bin/llvm-ranlib"
+STRIP="${TOOLCHAIN}/bin/llvm-strip"
+READELF="${TOOLCHAIN}/bin/llvm-readelf"
+for tool in "${CC}" "${AR}" "${RANLIB}" "${STRIP}"; do
+  [ -x "${tool}" ] || die "工具不存在或不可执行：${tool}（API_LEVEL=${API_LEVEL} 是否被该 NDK 支持？）"
+done
+NDK_REVISION="$(sed -n 's/^Pkg.Revision *= *//p' "${NDK_HOME}/source.properties" 2>/dev/null || echo unknown)"
+
+log "FFmpeg ${FFMPEG_VERSION} / ${ABI} / API ${API_LEVEL} / NDK ${NDK_REVISION} / jobs=${JOBS}"
+
+# ---------------------------------------------------------------- 下载与校验
+mkdir -p "${CACHE_DIR}" "${WORK_DIR}"
+if [ ! -f "${TARBALL}" ]; then
+  log "下载 ${FFMPEG_URL}"
+  curl -fL --retry 3 -o "${TARBALL}.part" "${FFMPEG_URL}"
+  mv "${TARBALL}.part" "${TARBALL}"
+else
+  log "使用缓存 tarball：${TARBALL}"
+fi
+
+if [ "${FFMPEG_SHA256}" = "TODO_FILL_SHA256_OF_FFMPEG_TARBALL" ]; then
+  if [ "${ALLOW_UNVERIFIED_TARBALL:-0}" = "1" ]; then
+    echo "警告：SHA256 未填且 ALLOW_UNVERIFIED_TARBALL=1，跳过校验（仅限本地试验）" >&2
+    sha256sum "${TARBALL}" || true
+  else
+    die "FFMPEG_SHA256 尚未填入。请下载官方 tarball 并核对 PGP 签名后，把 sha256sum 结果填入脚本或以环境变量传入。"
+  fi
+else
+  log "校验 SHA256"
+  echo "${FFMPEG_SHA256}  ${TARBALL}" | sha256sum -c -
+fi
+
+# 解压（幂等：源码目录已存在则复用，configure 每次重跑保证参数生效）
+if [ ! -f "${SRC_DIR}/configure" ]; then
+  log "解压源码"
+  rm -rf "${SRC_DIR}"
+  tar -xf "${TARBALL}" -C "${WORK_DIR}"
+fi
+[ -f "${SRC_DIR}/configure" ] || die "源码解压异常：${SRC_DIR}/configure 不存在"
+
+# 许可文本：从源码包复制，保证与所用版本一致（随仓库分发，见 README）
+cp -f "${SRC_DIR}/COPYING.LGPLv2.1" "${SCRIPT_DIR}/COPYING.LGPLv2.1"
+cp -f "${SRC_DIR}/COPYING.GPLv2" "${SCRIPT_DIR}/COPYING.GPLv2"
+[ -f "${SRC_DIR}/LICENSE.md" ] && cp -f "${SRC_DIR}/LICENSE.md" "${SCRIPT_DIR}/LICENSE.md" || true
+
+# ---------------------------------------------------------------- configure
+# 设计原则：--disable-everything 后只按 App 实际命令 + 常见手机/相机格式按需启用。
+# 组件清单及保留/裁剪理由见同目录 README.md。改清单前先对照 MediaProcessor.kt
+# 的命令拼装（单片段 -vf、多片段 trim/setpts/fps/concat、-an、yuv4mpegpipe 输出）。
+CONFIGURE_ARGS=(
+  --prefix="${BUILD_DIR}/install"
+  --target-os=android
+  --arch=aarch64
+  --cpu=armv8-a
+  --enable-cross-compile
+  --sysroot="${SYSROOT}"
+  --cc="${CC}"
+  --cxx="${CXX}"
+  --ar="${AR}"
+  --ranlib="${RANLIB}"
+  --strip="${STRIP}"
+  # 静态链接 FFmpeg 自身库，产物是单个 PIE 可执行文件（伪装 .so 执行）
+  --enable-static
+  --disable-shared
+  --enable-pic
+  --enable-pthreads
+  --enable-runtime-cpudetect
+  --enable-asm
+  # 许可路线（待用户最终拍板，默认路线 B）：App 实际用到的 eq（色彩调整）与
+  # hqdn3d（降噪）是 FFmpeg 的 GPL 滤镜（9.1 LICENSE.md 明列 vf_eq.c/vf_hqdn3d.c），
+  # 无 --enable-gpl 编不进去。路线 B 保留两滤镜原样、整体 GPL-2.0-or-later，
+  # 去掉 nonfree/openssl/zimg/version3 后可合法再分发；纯 LGPL（路线 A）须把
+  # eq/hqdn3d 换成近似滤镜并改设置代码，行为会变。无论哪条路线都禁用
+  # nonfree/version3，不引入 openssl/zimg/x264 等外部库。
+  # --disable-autodetect 防止 CI 机器上装了什么就链什么，保证可复现。
+  --enable-gpl
+  --disable-nonfree
+  --disable-version3
+  --disable-autodetect
+  --enable-zlib
+  # 只构建 ffmpeg 程序；代码用 MediaMetadataRetriever 探测，不用 ffprobe/ffplay
+  --enable-ffmpeg
+  --disable-ffplay
+  --disable-ffprobe
+  --disable-doc
+  --disable-debug
+  --disable-network
+  --disable-iconv
+  --disable-avdevice
+  --disable-indevs
+  --disable-outdevs
+  --disable-postproc
+  # 核心库（swresample 是 libavfilter/ffmpeg CLI 的链接依赖，-an 也需保留）
+  --enable-avcodec
+  --enable-avformat
+  --enable-avfilter
+  --enable-avutil
+  --enable-swscale
+  --enable-swresample
+  # ---- 按需组件（--disable-everything 之后逐项启用）----
+  --disable-everything
+  # 协议：本地文件输入、pipe 输出（含 -progress pipe:2 与 stdout 的 "-"）
+  --enable-protocol=file,pipe
+  # 容器：mov 覆盖 mp4/mov/m4v/3gp，matroska 覆盖 mkv/webm
+  --enable-demuxer=mov,matroska,avi,mpegts,mpegps,flv,asf,ogg,ivf,gif,rm,mxf
+  # 视频解码（-an，无任何音频解码器）：手机/相机/下载视频常见编码
+  --enable-decoder=h264,hevc,vp8,vp9,av1,vvc,mpeg4,mpeg2video,mpeg1video,mjpeg,h263,flv,vp6f,vc1,wmv3,theora,prores,dnxhd,gif,png,qtrle,cinepak,rawvideo
+  # 解析器：主要为 mpegts 等裸流场景补帧边界/extradata，容器内场景多不依赖
+  --enable-parser=h264,hevc,vp8,vp9,av1,vvc,mpeg4video,mpegvideo,mjpeg,vc1,aac,ac3,mpegaudio,opus,vorbis,flac
+  # 输出：yuv4mpegpipe muxer + rawvideo encoder（代码 -f yuv4mpegpipe - 管道喂 gifski）
+  --enable-muxer=yuv4mpegpipe
+  --enable-encoder=rawvideo
+  --enable-bsf=extract_extradata,av1_frame_merge,vp9_superframe,null
+  # 滤镜：代码实际用到的全部 + CLI 自动插入的 transpose/hflip/vflip（autorotate
+  # 处理竖屏旋转元数据，代码里看不到但缺了竖屏视频会横过来）+ 图基础设施
+  # buffer/buffersink/format/null。scale 的 lanczos/spline/bicubic/gauss/sinc/
+  # bilinear/area/neighbor 是 swscale 的 flags 选项，随 libswscale 全量保留，
+  # 不是独立滤镜，无需逐项启用。
+  --enable-filter=buffer,buffersink,format,null,trim,setpts,fps,concat,crop,scale,setsar,transpose,hflip,vflip,eq,hue,colorchannelmixer,hqdn3d,unsharp,deband,gradfun
+  # 性能优先：不用 --enable-small（体积换速度，本项目解码/滤镜是瓶颈）。
+  # -O3 为 FFmpeg 默认优化等级，这里显式写明；16KB 页对齐满足新设备要求。
+  --extra-cflags="-O3 -ffile-prefix-map=${SRC_DIR}=ffmpeg-src -Wdate-time"
+  --extra-ldflags="-Wl,-z,max-page-size=16384 -Wl,--build-id=none"
+)
+if [ "${ENABLE_LTO}" = "1" ]; then
+  CONFIGURE_ARGS+=(--enable-lto)
+fi
+# 注意：不启用 mediacodec/jni。纯命令行可执行文件没有 JavaVM，
+# av_jni_set_java_vm 无从调用，h264_mediacodec 等解码器运行时会因
+# "No Java virtual machine has been registered" 打开失败；且代码从未传
+# -hwaccel/-c:v *_mediacodec，现构建链入的 libmediandk/libc++_shared 属闲置。
+# 评估细节见 README「为什么不启用 MediaCodec 硬解」。
+
+log "configure"
+printf '  %s\n' "${CONFIGURE_ARGS[@]}"
+mkdir -p "${BUILD_DIR}"
+# 在独立构建目录 out-of-tree 构建，源码目录保持干净、可重复执行
+(
+  cd "${BUILD_DIR}"
+  "${SRC_DIR}/configure" "${CONFIGURE_ARGS[@]}" 2>&1 | tee configure.log
+  # configure 末尾会打印 License 行，断言与所选许可路线一致，防止参数误改后悄悄变性；
+  # 若改走纯 LGPL 路线 A，这里改断言 LGPL 且须先替换 eq/hqdn3d 滤镜
+  grep -qi 'License: GPL' configure.log || die "configure 报告的许可不是 GPL（路线 B 预期），请检查参数"
+)
+
+# ---------------------------------------------------------------- 编译与产物
+log "make -j${JOBS}"
+make -C "${BUILD_DIR}" -j"${JOBS}" ffmpeg
+
+[ -f "${BUILD_DIR}/ffmpeg" ] || die "构建产物不存在：${BUILD_DIR}/ffmpeg"
+"${STRIP}" --strip-all "${BUILD_DIR}/ffmpeg"
+
+mkdir -p "$(dirname "${OUTPUT}")"
+install -m 0755 "${BUILD_DIR}/ffmpeg" "${OUTPUT}"
+log "产物已写入 ${OUTPUT}（$(stat -c%s "${OUTPUT}" 2>/dev/null || stat -f%z "${OUTPUT}") bytes）"
+
+# ---------------------------------------------------------------- 构建信息
+# 供核对/随仓库提交：版本、工具链、完整 configure 行、产物依赖与哈希。
+# 注意 configuration 字符串里含本机路径，不同机器构建该行会不同，属正常。
+{
+  echo "FFmpeg version: ${FFMPEG_VERSION}"
+  echo "Source: ${FFMPEG_URL}"
+  echo "Source SHA256: ${FFMPEG_SHA256}"
+  echo "ABI: ${ABI}  API level: ${API_LEVEL}  NDK: ${NDK_REVISION}"
+  echo "Configure args:"
+  printf '  %s\n' "${CONFIGURE_ARGS[@]}"
+  echo "Output: app/src/main/jniLibs/${ABI}/libffmpeg.so"
+  echo "Output size: $(stat -c%s "${OUTPUT}" 2>/dev/null || stat -f%z "${OUTPUT}") bytes"
+  echo "Output SHA256: $(sha256sum "${OUTPUT}" | awk '{print $1}')"
+  if [ -x "${READELF}" ]; then
+    echo "DT_NEEDED:"
+    "${READELF}" -d "${OUTPUT}" | sed -n 's/.*Shared library: \[\(.*\)\]/  \1/p'
+  fi
+} > "${BUILD_INFO}"
+cat "${BUILD_INFO}"
+log "完成。真机验证：adb shell 下或 App 内跑 libffmpeg.so -version 核对 configuration 行，"
+log "并用格式回归矩阵（mp4/h264、mov/hevc 竖屏、mkv、webm/vp9、avi、ts、多片段、各滤镜开关）冒烟。"
