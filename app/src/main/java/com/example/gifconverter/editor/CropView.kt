@@ -392,18 +392,32 @@ class CropView @JvmOverloads constructor(
         val top = cropRect.top
         val right = cropRect.right
         val bottom = cropRect.bottom
+        val inside = x >= left && x <= right && y >= top && y <= bottom
+        val isSmall = (right - left) <= area * 2f || (bottom - top) <= area * 2f
+
+        // 小框：内部优先 DRAG，避免整框被边带吞掉拖不动；
+        // 只有贴近角点（半个触摸区内）才按角拖动缩放
+        if (inside && isSmall) {
+            val cornerArea = area / 2f
+            if (abs(x - left) < cornerArea && abs(y - top) < cornerArea) return TouchMode.RESIZE_TOP_LEFT
+            if (abs(x - right) < cornerArea && abs(y - top) < cornerArea) return TouchMode.RESIZE_TOP_RIGHT
+            if (abs(x - left) < cornerArea && abs(y - bottom) < cornerArea) return TouchMode.RESIZE_BOTTOM_LEFT
+            if (abs(x - right) < cornerArea && abs(y - bottom) < cornerArea) return TouchMode.RESIZE_BOTTOM_RIGHT
+            return TouchMode.DRAG
+        }
 
         if (abs(x - left) < area && abs(y - top) < area) return TouchMode.RESIZE_TOP_LEFT
         if (abs(x - right) < area && abs(y - top) < area) return TouchMode.RESIZE_TOP_RIGHT
         if (abs(x - left) < area && abs(y - bottom) < area) return TouchMode.RESIZE_BOTTOM_LEFT
         if (abs(x - right) < area && abs(y - bottom) < area) return TouchMode.RESIZE_BOTTOM_RIGHT
 
-        if (abs(y - top) < area) return TouchMode.RESIZE_TOP
-        if (abs(y - bottom) < area) return TouchMode.RESIZE_BOTTOM
-        if (abs(x - left) < area) return TouchMode.RESIZE_LEFT
-        if (abs(x - right) < area) return TouchMode.RESIZE_RIGHT
+        // 边命中要求投影落在线段范围内，框外远处按下不再误触发 resize
+        if (abs(y - top) < area && x in left..right) return TouchMode.RESIZE_TOP
+        if (abs(y - bottom) < area && x in left..right) return TouchMode.RESIZE_BOTTOM
+        if (abs(x - left) < area && y in top..bottom) return TouchMode.RESIZE_LEFT
+        if (abs(x - right) < area && y in top..bottom) return TouchMode.RESIZE_RIGHT
 
-        if (x >= left && x <= right && y >= top && y <= bottom) return TouchMode.DRAG
+        if (inside) return TouchMode.DRAG
 
         return TouchMode.NONE
     }
@@ -413,152 +427,156 @@ class CropView @JvmOverloads constructor(
         val minY = videoDisplayRect.top
         val maxX = videoDisplayRect.right
         val maxY = videoDisplayRect.bottom
+        val ratio = currentAspectRatio.ratio
+        val fixedRatio = currentAspectRatio != AspectRatio.FREE && ratio > 0f
+        val init = initialCropRect
+
+        // 定比时先算锚点到视频边界允许的最大合法尺寸，再按锚点定位，
+        // 贴边时整体缩小而不是逐坐标 coerce 破坏比例
+        fun cornerResize(anchorX: Float, anchorY: Float, desiredWidth: Float, growLeft: Boolean, growUp: Boolean) {
+            val maxWidthByX = if (growLeft) anchorX - minX else maxX - anchorX
+            val maxHeightByY = if (growUp) anchorY - minY else maxY - anchorY
+            val maxWidth = max(0f, min(maxWidthByX, maxHeightByY * ratio))
+            val minWidth = max(minCropSize, minCropSize * ratio)
+            val width = desiredWidth.coerceIn(min(minWidth, maxWidth), maxWidth)
+            val height = width / ratio
+            cropRect.left = if (growLeft) anchorX - width else anchorX
+            cropRect.right = if (growLeft) anchorX else anchorX + width
+            cropRect.top = if (growUp) anchorY - height else anchorY
+            cropRect.bottom = if (growUp) anchorY else anchorY + height
+        }
 
         when (touchMode) {
             TouchMode.DRAG -> {
-                var newLeft = initialCropRect.left + dx
-                var newTop = initialCropRect.top + dy
-
-                newLeft = max(minX, min(newLeft, maxX - initialCropRect.width()))
-                newTop = max(minY, min(newTop, maxY - initialCropRect.height()))
-
-                cropRect.set(newLeft, newTop, newLeft + initialCropRect.width(), newTop + initialCropRect.height())
+                var newLeft = init.left + dx
+                var newTop = init.top + dy
+                newLeft = max(minX, min(newLeft, maxX - init.width()))
+                newTop = max(minY, min(newTop, maxY - init.height()))
+                cropRect.set(newLeft, newTop, newLeft + init.width(), newTop + init.height())
             }
 
             TouchMode.RESIZE_TOP_LEFT -> {
-                var newLeft = initialCropRect.left + dx
-                var newTop = initialCropRect.top + dy
-
-                if (currentAspectRatio != AspectRatio.FREE) {
-                    val ratio = currentAspectRatio.ratio
-                    val newWidth = max(minCropSize, initialCropRect.right - newLeft)
-                    val newHeight = newWidth / ratio
-                    newTop = initialCropRect.bottom - newHeight
+                if (fixedRatio) {
+                    cornerResize(init.right, init.bottom, init.right - (init.left + dx), growLeft = true, growUp = true)
+                } else {
+                    cropRect.left = max(minX, min(init.left + dx, init.right - minCropSize))
+                    cropRect.top = max(minY, min(init.top + dy, init.bottom - minCropSize))
+                    cropRect.right = init.right
+                    cropRect.bottom = init.bottom
                 }
-
-                newLeft = max(minX, min(newLeft, cropRect.right - minCropSize))
-                newTop = max(minY, min(newTop, cropRect.bottom - minCropSize))
-
-                cropRect.left = newLeft
-                cropRect.top = newTop
             }
 
             TouchMode.RESIZE_TOP_RIGHT -> {
-                var newRight = initialCropRect.right + dx
-                var newTop = initialCropRect.top + dy
-
-                if (currentAspectRatio != AspectRatio.FREE) {
-                    val ratio = currentAspectRatio.ratio
-                    val newWidth = max(minCropSize, newRight - initialCropRect.left)
-                    val newHeight = newWidth / ratio
-                    newTop = initialCropRect.bottom - newHeight
+                if (fixedRatio) {
+                    cornerResize(init.left, init.bottom, (init.right + dx) - init.left, growLeft = false, growUp = true)
+                } else {
+                    cropRect.right = min(maxX, max(init.right + dx, init.left + minCropSize))
+                    cropRect.top = max(minY, min(init.top + dy, init.bottom - minCropSize))
+                    cropRect.left = init.left
+                    cropRect.bottom = init.bottom
                 }
-
-                newRight = min(maxX, max(newRight, cropRect.left + minCropSize))
-                newTop = max(minY, min(newTop, cropRect.bottom - minCropSize))
-
-                cropRect.right = newRight
-                cropRect.top = newTop
             }
 
             TouchMode.RESIZE_BOTTOM_LEFT -> {
-                var newLeft = initialCropRect.left + dx
-                var newBottom = initialCropRect.bottom + dy
-
-                if (currentAspectRatio != AspectRatio.FREE) {
-                    val ratio = currentAspectRatio.ratio
-                    val newWidth = max(minCropSize, initialCropRect.right - newLeft)
-                    val newHeight = newWidth / ratio
-                    newBottom = initialCropRect.top + newHeight
+                if (fixedRatio) {
+                    cornerResize(init.right, init.top, init.right - (init.left + dx), growLeft = true, growUp = false)
+                } else {
+                    cropRect.left = max(minX, min(init.left + dx, init.right - minCropSize))
+                    cropRect.bottom = min(maxY, max(init.bottom + dy, init.top + minCropSize))
+                    cropRect.right = init.right
+                    cropRect.top = init.top
                 }
-
-                newLeft = max(minX, min(newLeft, cropRect.right - minCropSize))
-                newBottom = min(maxY, max(newBottom, cropRect.top + minCropSize))
-
-                cropRect.left = newLeft
-                cropRect.bottom = newBottom
             }
 
             TouchMode.RESIZE_BOTTOM_RIGHT -> {
-                var newRight = initialCropRect.right + dx
-                var newBottom = initialCropRect.bottom + dy
-
-                if (currentAspectRatio != AspectRatio.FREE) {
-                    val ratio = currentAspectRatio.ratio
-                    val newWidth = max(minCropSize, newRight - initialCropRect.left)
-                    val newHeight = newWidth / ratio
-                    newBottom = initialCropRect.top + newHeight
+                if (fixedRatio) {
+                    cornerResize(init.left, init.top, (init.right + dx) - init.left, growLeft = false, growUp = false)
+                } else {
+                    cropRect.right = min(maxX, max(init.right + dx, init.left + minCropSize))
+                    cropRect.bottom = min(maxY, max(init.bottom + dy, init.top + minCropSize))
+                    cropRect.left = init.left
+                    cropRect.top = init.top
                 }
-
-                newRight = min(maxX, max(newRight, cropRect.left + minCropSize))
-                newBottom = min(maxY, max(newBottom, cropRect.top + minCropSize))
-
-                cropRect.right = newRight
-                cropRect.bottom = newBottom
             }
 
             TouchMode.RESIZE_TOP -> {
-                var newTop = initialCropRect.top + dy
-
-                if (currentAspectRatio != AspectRatio.FREE) {
-                    val ratio = currentAspectRatio.ratio
-                    val newHeight = max(minCropSize, initialCropRect.bottom - newTop)
-                    val newWidth = newHeight * ratio
-                    val centerX = (initialCropRect.left + initialCropRect.right) / 2
-                    cropRect.left = centerX - newWidth / 2
-                    cropRect.right = centerX + newWidth / 2
+                if (fixedRatio) {
+                    val maxHeight = max(0f, min(init.bottom - minY, (maxX - minX) / ratio))
+                    val minHeight = max(minCropSize, minCropSize / ratio)
+                    val height = (init.bottom - (init.top + dy))
+                        .coerceIn(min(minHeight, maxHeight), maxHeight)
+                    val width = height * ratio
+                    val centerX = (init.left + init.right) / 2f
+                    cropRect.left = (centerX - width / 2f).coerceIn(minX, max(minX, maxX - width))
+                    cropRect.right = cropRect.left + width
+                    cropRect.bottom = init.bottom
+                    cropRect.top = init.bottom - height
+                } else {
+                    cropRect.top = max(minY, min(init.top + dy, init.bottom - minCropSize))
+                    cropRect.left = init.left
+                    cropRect.right = init.right
+                    cropRect.bottom = init.bottom
                 }
-
-                newTop = max(minY, min(newTop, cropRect.bottom - minCropSize))
-                cropRect.top = newTop
             }
 
             TouchMode.RESIZE_BOTTOM -> {
-                var newBottom = initialCropRect.bottom + dy
-
-                if (currentAspectRatio != AspectRatio.FREE) {
-                    val ratio = currentAspectRatio.ratio
-                    val newHeight = max(minCropSize, newBottom - initialCropRect.top)
-                    val newWidth = newHeight * ratio
-                    val centerX = (initialCropRect.left + initialCropRect.right) / 2
-                    cropRect.left = centerX - newWidth / 2
-                    cropRect.right = centerX + newWidth / 2
+                if (fixedRatio) {
+                    val maxHeight = max(0f, min(maxY - init.top, (maxX - minX) / ratio))
+                    val minHeight = max(minCropSize, minCropSize / ratio)
+                    val height = ((init.bottom + dy) - init.top)
+                        .coerceIn(min(minHeight, maxHeight), maxHeight)
+                    val width = height * ratio
+                    val centerX = (init.left + init.right) / 2f
+                    cropRect.left = (centerX - width / 2f).coerceIn(minX, max(minX, maxX - width))
+                    cropRect.right = cropRect.left + width
+                    cropRect.top = init.top
+                    cropRect.bottom = init.top + height
+                } else {
+                    cropRect.bottom = min(maxY, max(init.bottom + dy, init.top + minCropSize))
+                    cropRect.left = init.left
+                    cropRect.right = init.right
+                    cropRect.top = init.top
                 }
-
-                newBottom = min(maxY, max(newBottom, cropRect.top + minCropSize))
-                cropRect.bottom = newBottom
             }
 
             TouchMode.RESIZE_LEFT -> {
-                var newLeft = initialCropRect.left + dx
-
-                if (currentAspectRatio != AspectRatio.FREE) {
-                    val ratio = currentAspectRatio.ratio
-                    val newWidth = max(minCropSize, initialCropRect.right - newLeft)
-                    val newHeight = newWidth / ratio
-                    val centerY = (initialCropRect.top + initialCropRect.bottom) / 2
-                    cropRect.top = centerY - newHeight / 2
-                    cropRect.bottom = centerY + newHeight / 2
+                if (fixedRatio) {
+                    val maxWidth = max(0f, min(init.right - minX, (maxY - minY) * ratio))
+                    val minWidth = max(minCropSize, minCropSize * ratio)
+                    val width = (init.right - (init.left + dx))
+                        .coerceIn(min(minWidth, maxWidth), maxWidth)
+                    val height = width / ratio
+                    val centerY = (init.top + init.bottom) / 2f
+                    cropRect.top = (centerY - height / 2f).coerceIn(minY, max(minY, maxY - height))
+                    cropRect.bottom = cropRect.top + height
+                    cropRect.right = init.right
+                    cropRect.left = init.right - width
+                } else {
+                    cropRect.left = max(minX, min(init.left + dx, init.right - minCropSize))
+                    cropRect.top = init.top
+                    cropRect.bottom = init.bottom
+                    cropRect.right = init.right
                 }
-
-                newLeft = max(minX, min(newLeft, cropRect.right - minCropSize))
-                cropRect.left = newLeft
             }
 
             TouchMode.RESIZE_RIGHT -> {
-                var newRight = initialCropRect.right + dx
-
-                if (currentAspectRatio != AspectRatio.FREE) {
-                    val ratio = currentAspectRatio.ratio
-                    val newWidth = max(minCropSize, newRight - initialCropRect.left)
-                    val newHeight = newWidth / ratio
-                    val centerY = (initialCropRect.top + initialCropRect.bottom) / 2
-                    cropRect.top = centerY - newHeight / 2
-                    cropRect.bottom = centerY + newHeight / 2
+                if (fixedRatio) {
+                    val maxWidth = max(0f, min(maxX - init.left, (maxY - minY) * ratio))
+                    val minWidth = max(minCropSize, minCropSize * ratio)
+                    val width = ((init.right + dx) - init.left)
+                        .coerceIn(min(minWidth, maxWidth), maxWidth)
+                    val height = width / ratio
+                    val centerY = (init.top + init.bottom) / 2f
+                    cropRect.top = (centerY - height / 2f).coerceIn(minY, max(minY, maxY - height))
+                    cropRect.bottom = cropRect.top + height
+                    cropRect.left = init.left
+                    cropRect.right = init.left + width
+                } else {
+                    cropRect.right = min(maxX, max(init.right + dx, init.left + minCropSize))
+                    cropRect.top = init.top
+                    cropRect.bottom = init.bottom
+                    cropRect.left = init.left
                 }
-
-                newRight = min(maxX, max(newRight, cropRect.left + minCropSize))
-                cropRect.right = newRight
             }
 
             TouchMode.NONE -> {}

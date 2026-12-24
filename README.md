@@ -105,7 +105,7 @@ app/src/main/java/com/example/gifconverter/  # 源码包名（内部），应用
 3. 在剪辑界面进行分割、删除、裁剪等操作
 4. 点击保存返回主界面
 5. 点击「生成GIF」开始转换
-6. 转换完成后，GIF 保存在 `Pictures/gif/` 目录
+6. 转换完成后，GIF 保存在 `Pictures/小萌GIF/` 目录
 
 ## 开源许可
 

@@ -62,8 +62,9 @@ class VideoClipManager {
     fun encodeRedoStack(): LongArray = encodeStack(redoStack)
 
     /**
-     * 每条动作固定 6 个 Long：[type, position, a, b, c, d]
-     * type 0=Delete(a/b=片段起止)；1=Split(a/b=片段1起止, c/d=片段2起止)；
+     * 每条动作固定 10 个 Long：[type, position, a, b, c, d, e, f, g, h]
+     * type 0=Delete(a/b=片段起止, e/f=删除前 trim, g/h=删除后 trim)；
+     * type 1=Split(a/b=片段1起止, c/d=片段2起止)；
      * type 2=Crop(a/b=旧范围, c/d=新范围)。最多保留最近 [MAX_SAVED_ACTIONS] 条，
      * 避免 Bundle 过大。
      */
@@ -78,6 +79,10 @@ class VideoClipManager {
                     result[base + 1] = action.position.toLong()
                     result[base + 2] = action.segment.startTime
                     result[base + 3] = action.segment.endTime
+                    result[base + 6] = action.oldTrimStart
+                    result[base + 7] = action.oldTrimEnd
+                    result[base + 8] = action.newTrimStart
+                    result[base + 9] = action.newTrimEnd
                 }
                 is UndoAction.Split -> {
                     result[base] = ACTION_SPLIT
@@ -110,13 +115,26 @@ class VideoClipManager {
             val b = data[base + 3]
             val c = data[base + 4]
             val d = data[base + 5]
+            val e = data[base + 6]
+            val f = data[base + 7]
+            val g = data[base + 8]
+            val h = data[base + 9]
             base += ACTION_STRIDE
             // 跳过损坏条目，避免恢复出会让 undo/redo 越界的动作
             if (position < 0 || position > Int.MAX_VALUE) continue
             fun validRange(start: Long, end: Long) = start >= 0 && end > start && end <= durationMs
             when (type) {
                 ACTION_DELETE -> if (validRange(a, b)) {
-                    result.add(UndoAction.Delete(VideoSegment.create(a, b), position.toInt()))
+                    // trim 字段损坏时回退为片段自身范围，避免恢复出非法 trim
+                    result.add(
+                        UndoAction.Delete(
+                            VideoSegment.create(a, b), position.toInt(),
+                            oldTrimStart = if (validRange(e, f)) e else a,
+                            oldTrimEnd = if (validRange(e, f)) f else b,
+                            newTrimStart = if (validRange(g, h)) g else a,
+                            newTrimEnd = if (validRange(g, h)) h else b
+                        )
+                    )
                 }
                 ACTION_SPLIT -> if (validRange(a, b) && validRange(c, d)) {
                     result.add(
@@ -203,12 +221,19 @@ class VideoClipManager {
     }
 
     fun selectSegment(index: Int) {
-        if (index >= 0 && index < segments.size) {
+        // -1 表示取消选中（点空白处），删除不会再作用于旧选中片段
+        if (index == -1) {
+            selectedSegmentIndex = -1
+        } else if (index >= 0 && index < segments.size) {
             selectedSegmentIndex = index
         }
     }
 
     fun selectSegmentById(segmentId: Long) {
+        if (segmentId == -1L) {
+            selectedSegmentIndex = -1
+            return
+        }
         val index = segments.indexOfFirst { it.id == segmentId }
         if (index >= 0) {
             selectedSegmentIndex = index
@@ -299,13 +324,21 @@ class VideoClipManager {
             return false
         }
 
-        val deletedSegment = segments.removeAt(selectedSegmentIndex)
-        undoStack.add(UndoAction.Delete(deletedSegment, selectedSegmentIndex))
-        redoStack.clear()
+        val oldTrimStart = videoStartTimeMs
+        val oldTrimEnd = videoEndTimeMs
+        val deletedPosition = selectedSegmentIndex
+        val deletedSegment = segments.removeAt(deletedPosition)
+        selectedSegmentIndex = deletedPosition.coerceAtMost(segments.size - 1)
 
-        selectedSegmentIndex = selectedSegmentIndex.coerceAtMost(segments.size - 1)
-        
         updatePlayRangeAfterDelete()
+        undoStack.add(
+            UndoAction.Delete(
+                deletedSegment, deletedPosition,
+                oldTrimStart = oldTrimStart, oldTrimEnd = oldTrimEnd,
+                newTrimStart = videoStartTimeMs, newTrimEnd = videoEndTimeMs
+            )
+        )
+        redoStack.clear()
         return true
     }
     
@@ -354,50 +387,112 @@ class VideoClipManager {
         return true
     }
 
+    private fun isValidRange(start: Long, end: Long): Boolean =
+        start >= 0 && end > start && (videoDurationMs <= 0 || end <= videoDurationMs)
+
+    private fun applyTrimRange(start: Long, end: Long) {
+        if (!isValidRange(start, end)) return
+        videoStartTimeMs = start
+        videoEndTimeMs = end
+        clip?.trimRange = TimeRange(start, end)
+    }
+
+    private fun clampSelectedIndex() {
+        selectedSegmentIndex = when {
+            segments.isEmpty() -> -1
+            selectedSegmentIndex < 0 -> -1
+            else -> selectedSegmentIndex.coerceAtMost(segments.size - 1)
+        }
+    }
+
     fun undo(): Boolean {
         val action = undoStack.removeLastOrNull() ?: return false
-        
-        when (action) {
+
+        // 边界校验：动作与当前片段对不上（如恢复的旧栈）时丢弃该动作，
+        // 不越界崩溃、也不把坏动作塞进 redo 栈
+        val applied = when (action) {
             is UndoAction.Delete -> {
-                segments.add(action.position, action.segment)
-                selectedSegmentIndex = action.position
+                if (action.position !in 0..segments.size ||
+                    !isValidRange(action.segment.startTime, action.segment.endTime)
+                ) {
+                    false
+                } else {
+                    segments.add(action.position, action.segment)
+                    selectedSegmentIndex = action.position
+                    applyTrimRange(action.oldTrimStart, action.oldTrimEnd)
+                    true
+                }
             }
             is UndoAction.Split -> {
-                segments.removeAt(action.position)
-                segments.removeAt(action.position)
-                segments.add(action.position, VideoSegment.create(action.segment1.startTime, action.segment2.endTime))
-                selectedSegmentIndex = action.position
+                if (action.position !in segments.indices ||
+                    action.position + 1 !in segments.indices ||
+                    !isValidRange(action.segment1.startTime, action.segment2.endTime)
+                ) {
+                    false
+                } else {
+                    segments.removeAt(action.position)
+                    segments.removeAt(action.position)
+                    segments.add(
+                        action.position,
+                        VideoSegment.create(action.segment1.startTime, action.segment2.endTime)
+                    )
+                    selectedSegmentIndex = action.position
+                    true
+                }
             }
             is UndoAction.Crop -> {
-                videoStartTimeMs = action.oldStartTime
-                videoEndTimeMs = action.oldEndTime
-                clip?.trimRange = TimeRange(action.oldStartTime, action.oldEndTime)
+                if (!isValidRange(action.oldStartTime, action.oldEndTime)) {
+                    false
+                } else {
+                    applyTrimRange(action.oldStartTime, action.oldEndTime)
+                    true
+                }
             }
         }
+        if (!applied) return false
+        clampSelectedIndex()
         redoStack.add(action)
         return true
     }
 
     fun redo(): Boolean {
         val action = redoStack.removeLastOrNull() ?: return false
-        
-        when (action) {
+
+        val applied = when (action) {
             is UndoAction.Delete -> {
-                segments.removeAt(action.position)
-                selectedSegmentIndex = selectedSegmentIndex.coerceAtMost(segments.size - 1)
+                if (action.position !in segments.indices) {
+                    false
+                } else {
+                    segments.removeAt(action.position)
+                    applyTrimRange(action.newTrimStart, action.newTrimEnd)
+                    true
+                }
             }
             is UndoAction.Split -> {
-                segments.removeAt(action.position)
-                segments.add(action.position, action.segment2)
-                segments.add(action.position, action.segment1)
-                selectedSegmentIndex = action.position
+                if (action.position !in segments.indices ||
+                    !isValidRange(action.segment1.startTime, action.segment1.endTime) ||
+                    !isValidRange(action.segment2.startTime, action.segment2.endTime)
+                ) {
+                    false
+                } else {
+                    segments.removeAt(action.position)
+                    segments.add(action.position, action.segment2)
+                    segments.add(action.position, action.segment1)
+                    selectedSegmentIndex = action.position
+                    true
+                }
             }
             is UndoAction.Crop -> {
-                videoStartTimeMs = action.newStartTime
-                videoEndTimeMs = action.newEndTime
-                clip?.trimRange = TimeRange(action.newStartTime, action.newEndTime)
+                if (!isValidRange(action.newStartTime, action.newEndTime)) {
+                    false
+                } else {
+                    applyTrimRange(action.newStartTime, action.newEndTime)
+                    true
+                }
             }
         }
+        if (!applied) return false
+        clampSelectedIndex()
         undoStack.add(action)
         return true
     }
@@ -422,7 +517,7 @@ class VideoClipManager {
     }
 
     private companion object {
-        const val ACTION_STRIDE = 6
+        const val ACTION_STRIDE = 10
         const val ACTION_DELETE = 0L
         const val ACTION_SPLIT = 1L
         const val ACTION_CROP = 2L
@@ -430,7 +525,15 @@ class VideoClipManager {
     }
 
     sealed class UndoAction {
-        data class Delete(val segment: VideoSegment, val position: Int) : UndoAction()
+        // Delete 同时记录删除前/后的 trimRange，undo/redo 时一并恢复（E-I6）
+        data class Delete(
+            val segment: VideoSegment,
+            val position: Int,
+            val oldTrimStart: Long = segment.startTime,
+            val oldTrimEnd: Long = segment.endTime,
+            val newTrimStart: Long = segment.startTime,
+            val newTrimEnd: Long = segment.endTime
+        ) : UndoAction()
         data class Split(val segment1: VideoSegment, val segment2: VideoSegment, val position: Int) : UndoAction()
         data class Crop(val oldStartTime: Long, val oldEndTime: Long, val newStartTime: Long, val newEndTime: Long) : UndoAction()
     }

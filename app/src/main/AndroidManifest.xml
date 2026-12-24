@@ -3,9 +3,14 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <!--
-        选片使用系统文件选择器（SAF），保存 GIF 使用 MediaStore（Android 10+），
-        因此不需要申请任何存储/媒体权限。
+        选片使用系统文件选择器（SAF），Android 10+ 保存 GIF 使用 MediaStore，
+        均不需要存储权限。仅 Android 9 及以下（API 28 及更低）写公共
+        Pictures/小萌GIF 目录需要旧式存储权限，故声明 maxSdkVersion=28，
+        Android 10+ 设备不会被授予、也不会被请求该权限。
     -->
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
 
     <application
         android:name=".MyApplication"

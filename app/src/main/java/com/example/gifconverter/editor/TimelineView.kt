@@ -146,8 +146,12 @@ class TimelineView @JvmOverloads constructor(
     }
 
     private val thumbnails = mutableListOf<ThumbnailInfo>()
-    // 按 500ms 分桶索引，避免绘制时线性遍历缩略图
-    private val thumbnailIndex = HashMap<Long, ThumbnailInfo>()
+    // thumbnails 按 timeMs 升序（加载时顺序解码），查找用二分最近邻
+    private val selectedOverlayPaint = Paint().apply {
+        color = 0x405DADE2
+        style = Paint.Style.FILL
+        isAntiAlias = true
+    }
     private val thumbnailPaint = Paint().apply {
         isAntiAlias = true
         isFilterBitmap = true
@@ -170,7 +174,8 @@ class TimelineView @JvmOverloads constructor(
     private data class ThumbnailInfo(val timeMs: Long, val bitmap: Bitmap)
 
     private var thumbnailLoadingJob: Job? = null
-    private val thumbnailScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    // detach 时取消、attach 时重建（见 onAttachedToWindow），故为 var
+    private var thumbnailScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     // 双指缩放起始时的缩放值，用于判断是否需要重新加载缩略图
     private var pinchStartPixelsPerMs = 0f
@@ -182,7 +187,8 @@ class TimelineView @JvmOverloads constructor(
     }
     private val thumbnailSrcRect = android.graphics.Rect()
     
-    private val snapThresholdMs = 500L
+    // 吸附阈值用像素制：按当前缩放换算成毫秒，各缩放档手感一致
+    private val snapThresholdPx = 24f * resources.displayMetrics.density
 
     // 缩略图总数量上限：超长视频降低采样密度，避免 OOM 与加载卡顿
     private val MAX_THUMBNAIL_COUNT = 400L
@@ -231,12 +237,18 @@ class TimelineView @JvmOverloads constructor(
                 // 使用预分配的RectF对象，避免在绘制时分配内存
                 segmentRectF.set(segmentLeft, segmentTop, segmentRight, segmentBottom)
 
-                if (pixelsPerMs > 0.1f) {
-                    drawThumbnailsForSegment(canvas, segment, segmentLeft, segmentRight, segmentTop, segmentBottom)
-                }
-
+                // 先画片段底色、再画缩略图，避免不透明填充盖住缩略图
                 val paint = if (segment.id == selectedSegmentId) selectedSegmentPaint else segmentPaint
                 canvas.drawRoundRect(segmentRectF, 4f, 4f, paint)
+                if (pixelsPerMs > 0.1f) {
+                    drawThumbnailsForSegment(
+                        canvas, segment, segmentLeft, segmentRight,
+                        segmentTop, segmentBottom, viewWidth
+                    )
+                }
+                if (segment.id == selectedSegmentId) {
+                    canvas.drawRoundRect(segmentRectF, 4f, 4f, selectedOverlayPaint)
+                }
                 canvas.drawRoundRect(segmentRectF, 4f, 4f, segmentBorderPaint)
             }
         }
@@ -297,15 +309,25 @@ class TimelineView @JvmOverloads constructor(
         return segments.lastOrNull()?.endTime ?: 0L
     }
 
-    private fun drawThumbnailsForSegment(canvas: Canvas, segment: VideoSegment, left: Float, right: Float, top: Float, bottom: Float) {
+    private fun drawThumbnailsForSegment(
+        canvas: Canvas, segment: VideoSegment, left: Float, right: Float,
+        top: Float, bottom: Float, viewWidth: Float
+    ) {
         val segmentDuration = segment.endTime - segment.startTime
         val thumbnailCount = ((right - left) / 50f).toInt().coerceAtLeast(1)
+        val slotWidth = (right - left) / thumbnailCount
+        if (slotWidth <= 0f) return
+        // 只绘制与可见区相交的槽位，避免大缩放下每帧数千次 drawBitmap
+        val firstVisible = kotlin.math.floor((0f - left) / slotWidth).toInt()
+            .coerceIn(0, thumbnailCount - 1)
+        val lastVisible = kotlin.math.ceil((viewWidth - left) / slotWidth).toInt()
+            .coerceIn(0, thumbnailCount - 1)
 
-        for (i in 0 until thumbnailCount) {
+        for (i in firstVisible..lastVisible) {
             val thumbnailTime = segment.startTime + (segmentDuration * i / thumbnailCount)
             val thumbnail = findThumbnail(thumbnailTime)
 
-            if (thumbnail != null) {
+            if (thumbnail != null && !thumbnail.bitmap.isRecycled) {
                 val thumbLeft = left + (right - left) * i / thumbnailCount
                 val thumbRight = thumbLeft + (right - left) / thumbnailCount
                 val thumbWidth = thumbRight - thumbLeft
@@ -518,7 +540,8 @@ class TimelineView @JvmOverloads constructor(
     
     private fun snapToSegmentBoundary(positionMs: Long): Long {
         var best = positionMs
-        var bestDelta = snapThresholdMs
+        val thresholdMs = (snapThresholdPx / pixelsPerMs).toLong().coerceAtLeast(1L)
+        var bestDelta = thresholdMs + 1L
         for (i in segments.indices) {
             val compStart = compositionStartOf(i)
             val compEnd = compStart + (segments[i].endTime - segments[i].startTime)
@@ -588,10 +611,17 @@ class TimelineView @JvmOverloads constructor(
 
     private fun loadThumbnails() {
         val uri = videoUri ?: return
-
-        thumbnailLoadingJob?.cancel()
+        // scope 已被 detach 取消时重建，避免 launch 到已取消的 scope 永不执行
+        if (!thumbnailScope.isActive) {
+            thumbnailScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+        }
+        val previousJob = thumbnailLoadingJob
+        previousJob?.cancel()
         thumbnailLoadingJob = thumbnailScope.launch {
             try {
+                // 串行化：等上一轮解码真正结束再开新 Retriever，
+                // getFrameAtTime 不可取消，避免双 Retriever 并发解码
+                previousJob?.join()
                 // 解码缩略图耗时较长，全部放到 IO 线程，避免阻塞主线程导致卡顿/ANR
                 val thumbnailList = withContext(Dispatchers.IO) {
                     val list = mutableListOf<ThumbnailInfo>()
@@ -613,6 +643,11 @@ class TimelineView @JvmOverloads constructor(
                                 timeMs * 1000,
                                 MediaMetadataRetriever.OPTION_CLOSEST_SYNC
                             )
+                            if (bitmap != null && !isActive) {
+                                // 解码期间被取消：回收刚解码的位图，不入列表
+                                bitmap.recycle()
+                                break
+                            }
                             if (bitmap != null) {
                                 // 按比例缩放并适度提高分辨率，拖动浮层放大后不至于太糊
                                 val targetWidth = 64
@@ -626,10 +661,22 @@ class TimelineView @JvmOverloads constructor(
                             }
                             timeMs += thumbnailInterval
                         }
+                    } catch (e: CancellationException) {
+                        list.forEach { runCatching { it.bitmap.recycle() } }
+                        throw e
+                    } catch (e: Exception) {
+                        list.forEach { runCatching { it.bitmap.recycle() } }
+                        throw e
                     } finally {
                         retriever.release()
                     }
-                    list
+                    // withContext 被取消时会丢弃返回值，须在返回前自行回收
+                    if (!isActive) {
+                        list.forEach { runCatching { it.bitmap.recycle() } }
+                        emptyList()
+                    } else {
+                        list
+                    }
                 }
 
                 if (!isActive) {
@@ -639,7 +686,6 @@ class TimelineView @JvmOverloads constructor(
                 }
                 releaseThumbnails()
                 thumbnails.addAll(thumbnailList)
-                thumbnailList.forEach { thumbnailIndex[it.timeMs / 500L] = it }
                 invalidate()
             } catch (e: CancellationException) {
                 throw e
@@ -663,6 +709,17 @@ class TimelineView @JvmOverloads constructor(
 
     fun getSegments(): List<VideoSegment> = segments.toList()
 
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (!thumbnailScope.isActive) {
+            thumbnailScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+        }
+        // detach 时已释放缩略图，重新 attach 后补加载
+        if (videoUri != null && thumbnails.isEmpty()) {
+            loadThumbnails()
+        }
+    }
+
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
         releaseThumbnails()
@@ -682,17 +739,32 @@ class TimelineView @JvmOverloads constructor(
             }
         }
         thumbnails.clear()
-        thumbnailIndex.clear()
     }
 
+    /**
+     * 最近邻查找：采样间隔最长可达数秒，固定 ±500ms 容差会让多数槽位空白；
+     * thumbnails 按 timeMs 升序，二分找插入点后比较相邻两张取更近者。
+     */
     private fun findThumbnail(timeMs: Long): ThumbnailInfo? {
-        val bucket = timeMs / 500L
-        for (key in (bucket - 1)..(bucket + 1)) {
-            val thumbnail = thumbnailIndex[key] ?: continue
-            if (abs(thumbnail.timeMs - timeMs) < 500) {
-                return thumbnail
+        if (thumbnails.isEmpty()) return null
+        var lo = 0
+        var hi = thumbnails.lastIndex
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            val midTime = thumbnails[mid].timeMs
+            when {
+                midTime < timeMs -> lo = mid + 1
+                midTime > timeMs -> hi = mid - 1
+                else -> return thumbnails[mid]
             }
         }
-        return null
+        val after = thumbnails.getOrNull(lo)
+        val before = thumbnails.getOrNull(lo - 1)
+        return when {
+            before == null -> after
+            after == null -> before
+            timeMs - before.timeMs <= after.timeMs - timeMs -> before
+            else -> after
+        }
     }
 }

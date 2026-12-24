@@ -1,7 +1,9 @@
 package com.example.gifconverter
 
+import android.Manifest
 import android.content.ContentValues
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
@@ -17,6 +19,8 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import com.example.gifconverter.config.AppConfig
@@ -60,6 +64,10 @@ class MainActivity : AppCompatActivity() {
 
     // 当前转换任务，支持取消
     private var conversionJob: Job? = null
+
+    private companion object {
+        const val REQUEST_WRITE_EXTERNAL_STORAGE = 1001
+    }
     private var tempVideoFile: File? = null
 
     private var videoUri: Uri? = null
@@ -86,7 +94,7 @@ class MainActivity : AppCompatActivity() {
                             uri,
                             Intent.FLAG_GRANT_READ_URI_PERMISSION
                         )
-                        logger.i("MainActivity", "URI权限已持久化: $uri")
+                        logger.d("MainActivity", "URI权限已持久化")
                     } catch (e: Exception) {
                         logger.w("MainActivity", "无法持久化URI权限", e)
                     }
@@ -153,7 +161,7 @@ class MainActivity : AppCompatActivity() {
         videoConverter = VideoConverter(this)
 
         logger.i("MainActivity", "应用启动")
-        logger.i("BinaryManager", binaryManager.getBinaryInfo())
+        logger.d("BinaryManager", binaryManager.getBinaryInfo())
 
         // 在初始化 binaryManager 之后再清理文件
         cleanupOldFiles()
@@ -325,6 +333,21 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
+        // Android 9 及以下保存到公共 Pictures/小萌GIF 需要旧式存储权限，
+        // 转换开始前请求（Manifest 已声明 maxSdkVersion=28，Android 10+ 不受影响）。
+        // 用户拒绝时导出会明确记日志并回退应用目录，不静默失败。
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+            ContextCompat.checkSelfPermission(
+                this, Manifest.permission.WRITE_EXTERNAL_STORAGE
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            ActivityCompat.requestPermissions(
+                this,
+                arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE),
+                REQUEST_WRITE_EXTERNAL_STORAGE
+            )
+        }
+
         progressOverlay.visibility = View.VISIBLE
         progressBar.isIndeterminate = false
         progressBar.progress = 0
@@ -344,7 +367,7 @@ class MainActivity : AppCompatActivity() {
         )
         val gifskiConfig = appConfig.gifski
 
-        logger.progress("开始转换", "视频: $videoUri, 片段: ${segments.size} 个, 分辨率: ${ffmpegConfig.resolution}")
+        logger.progress("开始转换", "片段: ${segments.size} 个, 分辨率: ${ffmpegConfig.resolution}")
         logger.i(
             "MainActivity",
             "裁剪区域: left=${effectiveCrop[0]} top=${effectiveCrop[1]} right=${effectiveCrop[2]} bottom=${effectiveCrop[3]}"
@@ -461,12 +484,17 @@ class MainActivity : AppCompatActivity() {
                 input.copyTo(output, 8192)
             }
         } ?: throw AppException.FileException("无法打开视频输入流")
-        logger.i("MainActivity", "文件复制完成: ${tempFile.absolutePath}")
+        logger.d("MainActivity", "文件复制完成: ${tempFile.name}")
         tempFile.absolutePath
     }
 
     /**
-     * 导出 GIF：优先使用用户自定义目录；否则写入系统相册（Android 10+ 使用 MediaStore）
+     * 导出 GIF：
+     * - 设置了自定义目录时只写该目录，失败明确报错返回 null，
+     *   不静默改存相册/应用私有目录（用户以为保存在所选目录）；
+     * - 未设置时 Android 10+ 写 MediaStore 相册（Pictures/小萌GIF），
+     *   Android 9 及以下写公共 Pictures/小萌GIF 并触发媒体扫描，
+     *   公共目录不可写（如未授予存储权限）时明确记日志后回退应用外部目录。
      * @return 导出成功的 Uri，失败返回 null
      */
     private fun exportGif(sourceFile: File, displayName: String): Uri? {
@@ -474,47 +502,84 @@ class MainActivity : AppCompatActivity() {
             logger.e("MainActivity", "待导出的 GIF 文件无效")
             return null
         }
-        // 优先使用自定义目录，分区存储下不可写时自动回退
         if (settingsManager.hasCustomExportPath()) {
             val treeUri = settingsManager.getExportTreeUri()
-            if (treeUri != null) {
-                val saved = writeGifToTreeUri(sourceFile, treeUri, displayName)
-                if (saved != null) {
-                    return saved
+            val saved = when {
+                treeUri != null -> writeGifToTreeUri(sourceFile, treeUri, displayName)
+                settingsManager.getExportDisplayPath().startsWith("content://") -> {
+                    // 只剩 content:// 展示路径、树授权已丢失：明确报错提示重选，
+                    // 绝不静默改写到应用私有目录
+                    logger.e(
+                        "MainActivity",
+                        "自定义导出目录授权已失效，请在设置中重新选择导出目录"
+                    )
+                    null
                 }
-            } else {
-                val saved = writeGifToDirectory(sourceFile, File(settingsManager.getExportPath()), displayName)
-                if (saved != null) {
-                    return saved
+                else -> try {
+                    writeGifToDirectory(
+                        sourceFile, File(settingsManager.getExportPath()), displayName
+                    )
+                } catch (e: IllegalStateException) {
+                    logger.e("MainActivity", "自定义导出目录不可用: ${e.message}", e)
+                    null
                 }
             }
-            logger.i("MainActivity", "自定义导出目录不可写，回退到系统相册")
+            if (saved == null) {
+                logger.e("MainActivity", "保存到自定义导出目录失败，未改存其他位置")
+            }
+            return saved
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val saved = saveGifToMediaStore(sourceFile, displayName)
             if (saved != null) {
                 return saved
             }
+            logger.e("MainActivity", "保存到系统相册失败，回退应用外部目录")
+        } else {
+            // Android 9 及以下：RELATIVE_PATH 不可用，写公共 Pictures/小萌GIF
+            // 并由 writeGifToDirectory 触发媒体扫描进相册；
+            // 需要 WRITE_EXTERNAL_STORAGE（maxSdkVersion=28，转换前已请求）
+            @Suppress("DEPRECATION")
+            val publicDir = File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
+                "小萌GIF"
+            )
+            val saved = writeGifToDirectory(sourceFile, publicDir, displayName)
+            if (saved != null) {
+                return saved
+            }
+            logger.e(
+                "MainActivity",
+                "保存到公共 Pictures/小萌GIF 失败（可能未授予存储权限），回退应用外部目录"
+            )
         }
-        // 最后回退到应用外部目录（Android 9 及以下也走这里）
         return writeGifToDirectory(sourceFile, getExternalFilesDir("exports") ?: filesDir, displayName)
     }
 
     /**
-     * 通过 SAF 目录授权写入 GIF：Android 10+ 分区存储下唯一可靠的用户目录写入口
+     * 通过 SAF 目录授权写入 GIF：Android 10+ 分区存储下唯一可靠的用户目录写入口。
+     * createDocument 需要文档 URI，须先由树 URI 构建，不能直接传树 URI。
      */
     private fun writeGifToTreeUri(sourceFile: File, treeUri: Uri, displayName: String): Uri? {
         return try {
+            if (!settingsManager.hasPersistedExportPermission()) {
+                // 持久化授权不在时同进程临时授权可能仍可用，继续尝试写入，
+                // 失败会在下方明确报错，而不是静默换目录
+                logger.w("MainActivity", "自定义导出目录无持久化写授权，尝试以当前授权写入")
+            }
+            val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(
+                treeUri, DocumentsContract.getTreeDocumentId(treeUri)
+            )
             val docUri = DocumentsContract.createDocument(
-                contentResolver, treeUri, "image/gif", displayName
+                contentResolver, parentDocUri, "image/gif", displayName
             ) ?: return null
             contentResolver.openOutputStream(docUri)?.use { output ->
                 sourceFile.inputStream().use { it.copyTo(output) }
             } ?: return null
-            logger.i("MainActivity", "GIF 已保存到自定义目录: $docUri")
+            logger.i("MainActivity", "GIF 已保存到自定义目录")
             docUri
         } catch (e: Exception) {
-            logger.e("MainActivity", "写入自定义目录失败", e)
+            logger.e("MainActivity", "写入自定义目录失败，请在设置中重新选择导出目录", e)
             null
         }
     }
@@ -522,15 +587,20 @@ class MainActivity : AppCompatActivity() {
     private fun writeGifToDirectory(sourceFile: File, dir: File, displayName: String): Uri? {
         return try {
             if (!dir.exists() && !dir.mkdirs()) {
+                logger.e("MainActivity", "无法创建导出目录: ${dir.name}")
+                return null
+            }
+            if (!dir.isDirectory || !dir.canWrite()) {
+                logger.e("MainActivity", "导出目录不可写: ${dir.name}")
                 return null
             }
             val target = File(dir, displayName)
             sourceFile.copyTo(target, overwrite = true)
             MediaScannerConnection.scanFile(this, arrayOf(target.absolutePath), arrayOf("image/gif"), null)
-            logger.i("MainActivity", "GIF 已保存: ${target.absolutePath}")
+            logger.i("MainActivity", "GIF 已保存: ${target.name}")
             Uri.fromFile(target)
         } catch (e: Exception) {
-            logger.e("MainActivity", "写入目录失败: ${dir.absolutePath}", e)
+            logger.e("MainActivity", "写入目录失败: ${dir.name}", e)
             null
         }
     }

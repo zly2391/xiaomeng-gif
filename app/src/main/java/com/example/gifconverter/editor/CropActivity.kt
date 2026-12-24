@@ -30,10 +30,26 @@ class CropActivity : AppCompatActivity() {
         const val EXTRA_CROP_TOP = "crop_top"
         const val EXTRA_CROP_RIGHT = "crop_right"
         const val EXTRA_CROP_BOTTOM = "crop_bottom"
+        const val EXTRA_HAS_INITIAL_CROP = "has_initial_crop"
+        // 回传未应用的旋转角，供调用方/日志核对坐标系（E-I11，待真机验证）
+        const val EXTRA_ROTATION_DEGREES = "rotation_degrees"
 
-        fun newIntent(context: Context, videoUri: Uri): Intent {
+        /**
+         * [initialCrop] 为已有归一化裁剪 [left, top, right, bottom]，
+         * 重开裁剪页时传回，避免永远全幅重做、确认即覆盖旧裁剪。
+         */
+        fun newIntent(context: Context, videoUri: Uri, initialCrop: FloatArray? = null): Intent {
             return Intent(context, CropActivity::class.java).apply {
                 putExtra(EXTRA_VIDEO_URI, videoUri)
+                if (initialCrop != null && initialCrop.size >= 4 &&
+                    initialCrop.all { it.isFinite() }
+                ) {
+                    putExtra(EXTRA_HAS_INITIAL_CROP, true)
+                    putExtra(EXTRA_CROP_LEFT, initialCrop[0])
+                    putExtra(EXTRA_CROP_TOP, initialCrop[1])
+                    putExtra(EXTRA_CROP_RIGHT, initialCrop[2])
+                    putExtra(EXTRA_CROP_BOTTOM, initialCrop[3])
+                }
             }
         }
 
@@ -68,6 +84,10 @@ class CropActivity : AppCompatActivity() {
     private var autoPlayOnReady = true
     // onPause 暂停前是否在播（onSaveInstanceState 在 onPause 之后调用）
     private var wasPlayingBeforePause = false
+    // Intent 传入的已有裁剪（归一化），无恢复状态时作为初始框
+    private var pendingInitialCrop: FloatArray? = null
+    // ExoPlayer 报告的未应用旋转角；显示尺寸按它交换宽高（E-I11）
+    private var unappliedRotationDegrees = 0
 
     // 宽高比按钮
     private lateinit var btnAspectFree: com.google.android.material.button.MaterialButton
@@ -95,6 +115,11 @@ class CropActivity : AppCompatActivity() {
         // 恢复优先于默认初始化：先设宽高比再设裁剪框，避免 setAspectRatio 重置恢复的框
         if (savedInstanceState != null) {
             restoreState(savedInstanceState)
+        } else {
+            // 无恢复状态时用调用方传入的已有裁剪作初始框
+            pendingInitialCrop?.let { rect ->
+                cropView.setNormalizedCropRect(rect[0], rect[1], rect[2], rect[3])
+            }
         }
         setupSurfaceHolder()
     }
@@ -156,6 +181,19 @@ class CropActivity : AppCompatActivity() {
         } else {
             @Suppress("DEPRECATION")
             intent.getParcelableExtra(EXTRA_VIDEO_URI)
+        }
+        if (intent.getBooleanExtra(EXTRA_HAS_INITIAL_CROP, false)) {
+            val left = intent.getFloatExtra(EXTRA_CROP_LEFT, 0f)
+            val top = intent.getFloatExtra(EXTRA_CROP_TOP, 0f)
+            val right = intent.getFloatExtra(EXTRA_CROP_RIGHT, 1f)
+            val bottom = intent.getFloatExtra(EXTRA_CROP_BOTTOM, 1f)
+            // 校验有限性/范围/最小尺寸，非法初始裁剪忽略（回退全幅）
+            if (listOf(left, top, right, bottom).all { it.isFinite() } &&
+                left >= 0f && top >= 0f && right <= 1f && bottom <= 1f &&
+                right - left >= 0.005f && bottom - top >= 0.005f
+            ) {
+                pendingInitialCrop = floatArrayOf(left, top, right, bottom)
+            }
         }
     }
 
@@ -338,12 +376,29 @@ class CropActivity : AppCompatActivity() {
                         Player.STATE_READY -> {
                             val videoSize = player.videoSize
                             if (videoSize.width > 0 && videoSize.height > 0) {
-                                videoWidth = videoSize.width
-                                videoHeight = videoSize.height
+                                // E-I11（部分修复，待真机验证）：竖拍视频带
+                                // unappliedRotationDegrees，显示宽高需按 90/270 度交换，
+                                // 否则预览框与画面转置、归一化裁剪坐标与下游不一致。
+                                // 下游 ffmpeg 默认 autorotate 后再 crop，iw/ih 为
+                                // 显示方向，故裁剪坐标按显示方向归一化与之对齐；
+                                // 但 ExoPlayer Surface 实际呈现方向需真机核对，
+                                // 若画面本身已旋转填充，交换可能需调整。
+                                unappliedRotationDegrees = videoSize.unappliedRotationDegrees
+                                val rotated = unappliedRotationDegrees == 90 ||
+                                    unappliedRotationDegrees == 270
+                                videoWidth = if (rotated) videoSize.height else videoSize.width
+                                videoHeight = if (rotated) videoSize.width else videoSize.height
+                                if (rotated) {
+                                    Log.i(
+                                        "CropActivity",
+                                        "视频带旋转 $unappliedRotationDegrees 度，" +
+                                            "显示尺寸按 ${videoWidth}x$videoHeight 计算"
+                                    )
+                                }
                                 // 先按比例摆放预览，再让裁剪层按同一区域计算坐标；
                                 // setVideoSize 重复回调只映射已有裁剪框，不重置
                                 applyVideoAspectRatio()
-                                cropView.setVideoSize(videoSize.width, videoSize.height)
+                                cropView.setVideoSize(videoWidth, videoHeight)
                             }
                             // 恢复的播放位置只 seek 一次，后续缓冲恢复不跳回
                             if (pendingRestorePositionMs >= 0) {
@@ -454,8 +509,11 @@ class CropActivity : AppCompatActivity() {
         val right = cropRect[2]
         val bottom = cropRect[3]
 
-        // 确保裁剪区域有效
-        if (right <= left || bottom <= top) {
+        // 确保裁剪区域有效（有限性/范围/最小尺寸）
+        if (!listOf(left, top, right, bottom).all { it.isFinite() } ||
+            left < 0f || top < 0f || right > 1f || bottom > 1f ||
+            right - left < 0.005f || bottom - top < 0.005f
+        ) {
             showToast("裁剪区域无效")
             return
         }
@@ -471,6 +529,7 @@ class CropActivity : AppCompatActivity() {
             putExtra(EXTRA_CROP_RIGHT, right)
             putExtra(EXTRA_CROP_BOTTOM, bottom)
             putExtra(EXTRA_VIDEO_URI, videoUri)
+            putExtra(EXTRA_ROTATION_DEGREES, unappliedRotationDegrees)
         }
         setResult(RESULT_OK, resultIntent)
         finish()

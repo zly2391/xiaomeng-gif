@@ -1,6 +1,7 @@
 package com.example.gifconverter
 
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import java.io.File
 import java.io.FileWriter
 import java.text.SimpleDateFormat
@@ -29,10 +30,16 @@ class Logger private constructor(private val context: Context) {
         }
     }
 
-    // 日志目录
+    // 是否为 debuggable 构建。项目未开启 buildFeatures.buildConfig，
+    // BuildConfig 类不会生成，故用 ApplicationInfo 标志判断 debug/release。
+    private val isDebugBuild: Boolean =
+        (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+
+    // 日志目录放在应用内部存储（filesDir），不落外部目录：
+    // 外部目录可被其他应用/文件管理器直接读取，日志含路径等隐私信息不应明文暴露。
+    // 注：旧版本写在外部目录的日志不会迁移，将随卸载或手动清理消失。
     private val logDir: File by lazy {
-        val externalDir = context.getExternalFilesDir(null)
-        val dir = File(externalDir, LOG_DIR)
+        val dir = File(context.filesDir, LOG_DIR)
         if (!dir.exists()) {
             dir.mkdirs()
         }
@@ -191,6 +198,11 @@ class Logger private constructor(private val context: Context) {
      * 核心日志记录方法
      */
     private fun log(level: String, tag: String, message: String, e: Exception?) {
+        // release 构建只落盘 WARN/ERROR：INFO/DEBUG/PROGRESS 及 FFmpeg/Gifski
+        // 原始输出常含完整命令、全路径与容器元数据，分享日志即泄露隐私。
+        if (!isDebugBuild && level != "WARN" && level != "ERROR") {
+            return
+        }
         val timestamp = dateFormat.get()?.format(Date()) ?: ""
         val logMessage = buildString {
             append("[$timestamp] ")

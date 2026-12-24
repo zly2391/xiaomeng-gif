@@ -24,6 +24,7 @@ import com.example.gifconverter.Logger
 import com.example.gifconverter.R
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
@@ -107,16 +108,39 @@ class VideoEditorActivity : AppCompatActivity() {
     private val cropActivityLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == RESULT_OK) {
             result.data?.let {
-                cropLeft = it.getFloatExtra(CropActivity.EXTRA_CROP_LEFT, 0f)
-                cropTop = it.getFloatExtra(CropActivity.EXTRA_CROP_TOP, 0f)
-                cropRight = it.getFloatExtra(CropActivity.EXTRA_CROP_RIGHT, 1f)
-                cropBottom = it.getFloatExtra(CropActivity.EXTRA_CROP_BOTTOM, 1f)
+                val left = it.getFloatExtra(CropActivity.EXTRA_CROP_LEFT, 0f)
+                val top = it.getFloatExtra(CropActivity.EXTRA_CROP_TOP, 0f)
+                val right = it.getFloatExtra(CropActivity.EXTRA_CROP_RIGHT, 1f)
+                val bottom = it.getFloatExtra(CropActivity.EXTRA_CROP_BOTTOM, 1f)
+                // 回传值校验：有限性、[0,1] 范围、最小宽高比例；非法则保留旧裁剪
+                if (!isValidCrop(left, top, right, bottom)) {
+                    logger.w(
+                        "VideoEditorActivity",
+                        "忽略非法裁剪回传: $left,$top,$right,$bottom"
+                    )
+                    showToast("裁剪区域无效，已保留原设置")
+                    return@let
+                }
+                cropLeft = left
+                cropTop = top
+                cropRight = right
+                cropBottom = bottom
+                // E-I11：记录旋转角便于真机核对坐标系（暂不改导出坐标）
+                val rotation = it.getIntExtra(CropActivity.EXTRA_ROTATION_DEGREES, 0)
+                if (rotation != 0) {
+                    logger.i("VideoEditorActivity", "裁剪回传旋转角: $rotation 度（待真机验证坐标对齐）")
+                }
                 val widthPercent = ((cropRight - cropLeft) * 100).toInt()
                 val heightPercent = ((cropBottom - cropTop) * 100).toInt()
                 showToast("裁剪区域已设置: 宽 ${widthPercent}% × 高 ${heightPercent}%")
             }
         }
     }
+
+    private fun isValidCrop(left: Float, top: Float, right: Float, bottom: Float): Boolean =
+        listOf(left, top, right, bottom).all { it.isFinite() } &&
+            left >= 0f && top >= 0f && right <= 1f && bottom <= 1f &&
+            right - left >= 0.005f && bottom - top >= 0.005f
 
     private val handler = Handler(Looper.getMainLooper())
     private var isDragging = false
@@ -240,10 +264,16 @@ class VideoEditorActivity : AppCompatActivity() {
         }
         currentPositionMs = savedInstanceState.getLong(STATE_POSITION_MS, 0L).coerceAtLeast(0L)
         restoreAutoPlay = savedInstanceState.getBoolean(STATE_WAS_PLAYING, false)
-        cropLeft = savedInstanceState.getFloat(EXTRA_CROP_LEFT, cropLeft)
-        cropTop = savedInstanceState.getFloat(EXTRA_CROP_TOP, cropTop)
-        cropRight = savedInstanceState.getFloat(EXTRA_CROP_RIGHT, cropRight)
-        cropBottom = savedInstanceState.getFloat(EXTRA_CROP_BOTTOM, cropBottom)
+        val restoredLeft = savedInstanceState.getFloat(EXTRA_CROP_LEFT, cropLeft)
+        val restoredTop = savedInstanceState.getFloat(EXTRA_CROP_TOP, cropTop)
+        val restoredRight = savedInstanceState.getFloat(EXTRA_CROP_RIGHT, cropRight)
+        val restoredBottom = savedInstanceState.getFloat(EXTRA_CROP_BOTTOM, cropBottom)
+        if (isValidCrop(restoredLeft, restoredTop, restoredRight, restoredBottom)) {
+            cropLeft = restoredLeft
+            cropTop = restoredTop
+            cropRight = restoredRight
+            cropBottom = restoredBottom
+        }
         if (savedInstanceState.getBoolean(STATE_IS_FULLSCREEN, false)) {
             isFullscreen = true
             applyFullscreenState()
@@ -338,7 +368,7 @@ class VideoEditorActivity : AppCompatActivity() {
         // 全屏/退出全屏会改变预览容器尺寸，重新按视频比例摆放画面
         videoWrapper.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
             if ((right - left) != (oldRight - oldLeft) || (bottom - top) != (oldBottom - oldTop)) {
-                exoPlayer?.let { adjustVideoAspectRatio(it.videoSize.width, it.videoSize.height) }
+                exoPlayer?.let { adjustVideoAspectRatioForPlayer(it) }
             }
         }
         
@@ -355,7 +385,7 @@ class VideoEditorActivity : AppCompatActivity() {
             override fun surfaceChanged(holder: android.view.SurfaceHolder, format: Int, width: Int, height: Int) {
                 // Surface 大小改变时调整视频宽高比
                 if (exoPlayer != null) {
-                    adjustVideoAspectRatio(exoPlayer!!.videoSize.width, exoPlayer!!.videoSize.height)
+                    adjustVideoAspectRatioForPlayer(exoPlayer!!)
                 }
             }
 
@@ -488,12 +518,11 @@ class VideoEditorActivity : AppCompatActivity() {
                     } else {
                         33L
                     }
-                    // 逐帧时间戳（VFR 也精确），读取失败时退回平均帧率
-                    val frames = loadFrameTimestamps(uri)
-                    
+                    // 帧表扫描可能多达 12 万帧，不阻塞打开编辑器：
+                    // 先完成 UI 初始化，之后再异步补帧表（见 loadFrameTimestampsAsync）
                     withContext(Dispatchers.Main) {
+                        if (isDestroyed || isFinishing) return@withContext
                         frameDurationMs = frameDuration
-                        frameTimestampsMs = frames
                         // 恢复的编辑状态优先；无恢复状态或恢复数据非法时，
                         // 按传入的剪辑范围建首片段（而非 0..duration）
                         val restoreBundle = pendingRestoreState
@@ -533,12 +562,14 @@ class VideoEditorActivity : AppCompatActivity() {
                         } else if (exoPlayer != null) {
                             rebuildMediaItems()
                         }
+                        loadFrameTimestampsAsync(uri)
                     }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     logger.e("VideoEditorActivity", "视频操作异常", e)
                     withContext(Dispatchers.Main) {
+                        if (isDestroyed || isFinishing) return@withContext
                         // 加载失败明确提示并退出，不伪造时长继续编辑/保存
                         showToast("无法加载视频信息: ${e.message}")
                         setResult(RESULT_CANCELED)
@@ -647,9 +678,10 @@ class VideoEditorActivity : AppCompatActivity() {
                             Player.STATE_READY -> {
                                 logger.i("VideoEditor", "视频准备完成，视频大小: ${videoSize.width}x${videoSize.height}")
                                 
-                                // 视频准备好后，调整宽高比
+                                // 视频准备好后，调整宽高比（按未应用旋转角交换宽高，
+                                // 与裁剪页一致；E-I11 待真机验证）
                                 runOnUiThread {
-                                    adjustVideoAspectRatio(videoSize.width, videoSize.height)
+                                    exoPlayer?.let { adjustVideoAspectRatioForPlayer(it) }
                                 }
                                 
                                 // 只有第一次准备时才定位：首次进入为 0，
@@ -695,6 +727,18 @@ class VideoEditorActivity : AppCompatActivity() {
                 showToast("无法加载视频: ${e.message}")
             }
             releaseVideo()
+        }
+    }
+
+    /** 按 unappliedRotationDegrees 交换宽高后摆放预览（E-I11，待真机验证） */
+    private fun adjustVideoAspectRatioForPlayer(player: ExoPlayer) {
+        val size = player.videoSize
+        val rotated = size.unappliedRotationDegrees == 90 ||
+            size.unappliedRotationDegrees == 270
+        if (rotated) {
+            adjustVideoAspectRatio(size.height, size.width)
+        } else {
+            adjustVideoAspectRatio(size.width, size.height)
         }
     }
 
@@ -802,8 +846,29 @@ class VideoEditorActivity : AppCompatActivity() {
         return if (sourceMs - frames[insert - 1] <= frames[insert] - sourceMs) insert - 1 else insert
     }
 
+    /**
+     * UI 就绪后异步补帧表：扫描期间检查取消，CancellationException 单独
+     * rethrow 不吞；Activity 已销毁时不操作 View。
+     */
+    private fun loadFrameTimestampsAsync(uri: Uri) {
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                val frames = loadFrameTimestamps(uri) { isActive }
+                withContext(Dispatchers.Main) {
+                    if (!isActive || isDestroyed || isFinishing) return@withContext
+                    frameTimestampsMs = frames
+                    updateTimeDisplay()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logger.w("VideoEditorActivity", "异步读取帧时间戳失败，退回平均帧率", e)
+            }
+        }
+    }
+
     /** 读取视频轨道每一帧的 PTS，转成相对视频开头的毫秒时间戳（升序） */
-    private fun loadFrameTimestamps(uri: Uri): LongArray {
+    private fun loadFrameTimestamps(uri: Uri, isActiveCheck: () -> Boolean = { true }): LongArray {
         val extractor = android.media.MediaExtractor()
         return try {
             extractor.setDataSource(this, uri, null)
@@ -819,18 +884,28 @@ class VideoEditorActivity : AppCompatActivity() {
             if (videoTrack < 0) return LongArray(0)
             extractor.selectTrack(videoTrack)
 
-            val timestamps = ArrayList<Long>()
-            var basePtsUs = -1L
-            while (timestamps.size < maxFrameSamples) {
+            // E-I12：基准取全部样本的最小 PTS，而非解码序首样本——B 帧时
+            // 首样本 PTS 不是最小值，以它为基准会让部分帧时间为负、整体偏移。
+            // 与播放器时间基（edit list/start_time）的一致性仍需真机验证。
+            val rawPtsUs = ArrayList<Long>()
+            while (rawPtsUs.size < maxFrameSamples) {
+                if (rawPtsUs.size % 1024 == 0 && !isActiveCheck()) {
+                    throw CancellationException("帧表扫描已取消")
+                }
                 val ptsUs = extractor.sampleTime
                 if (ptsUs < 0) break
-                if (basePtsUs < 0) basePtsUs = ptsUs
-                timestamps.add((ptsUs - basePtsUs) / 1000L)
+                rawPtsUs.add(ptsUs)
                 if (!extractor.advance()) break
             }
-            val result = timestamps.toLongArray()
+            if (rawPtsUs.isEmpty()) return LongArray(0)
+            val basePtsUs = rawPtsUs.minOrNull() ?: 0L
+            val result = LongArray(rawPtsUs.size) { i ->
+                (rawPtsUs[i] - basePtsUs) / 1000L
+            }
             result.sort()
             result
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             logger.w("VideoEditorActivity", "读取帧时间戳失败，退回平均帧率", e)
             LongArray(0)
@@ -1033,6 +1108,21 @@ class VideoEditorActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * 播放头钳制到 [0, 合成总时长-1]：恰等于总时长会触发 ENDED 回绕到开头；
+     * 总时长为 0 时归零，避免 coerceIn 空区间崩溃。
+     */
+    private fun clampPlayheadToComposition() {
+        val compDuration = clipManager.getCompositionDurationMs()
+        currentPositionMs = if (compDuration <= 0L) {
+            0L
+        } else {
+            currentPositionMs.coerceIn(0L, compDuration - 1L)
+        }
+        timelineView.setCurrentPosition(currentPositionMs)
+        updateTimeDisplay()
+    }
+
     private fun deleteSelectedSegment() {
         if (clipManager.getSegments().size <= 1) {
             showToast("当前只剩一个片段，无法删除（请先分割）")
@@ -1046,11 +1136,7 @@ class VideoEditorActivity : AppCompatActivity() {
 
         val success = clipManager.deleteSelectedSegment()
         if (success) {
-            // 确保当前播放位置在有效范围内（合成时间）
-            val compDuration = clipManager.getCompositionDurationMs()
-            if (currentPositionMs > compDuration) {
-                currentPositionMs = compDuration
-            }
+            clampPlayheadToComposition()
             rebuildMediaItems()
             updateTimelineSegments()
             updateUndoRedoButtons()
@@ -1065,7 +1151,11 @@ class VideoEditorActivity : AppCompatActivity() {
             return
         }
         videoUri?.let {
-            val intent = CropActivity.newIntent(this, it)
+            // 传已有裁剪作初始框，重开裁剪页不再全幅重做
+            val intent = CropActivity.newIntent(
+                this, it,
+                floatArrayOf(cropLeft, cropTop, cropRight, cropBottom)
+            )
             cropActivityLauncher.launch(intent)
         } ?: showToast("视频未加载")
     }
@@ -1098,6 +1188,7 @@ class VideoEditorActivity : AppCompatActivity() {
 
         val success = clipManager.undo()
         if (success) {
+            clampPlayheadToComposition()
             rebuildMediaItems()
             updateTimelineSegments()
             updateUndoRedoButtons()
@@ -1113,6 +1204,7 @@ class VideoEditorActivity : AppCompatActivity() {
 
         val success = clipManager.redo()
         if (success) {
+            clampPlayheadToComposition()
             rebuildMediaItems()
             updateTimelineSegments()
             updateUndoRedoButtons()

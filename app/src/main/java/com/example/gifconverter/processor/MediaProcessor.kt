@@ -7,257 +7,315 @@ import com.example.gifconverter.Logger
 import com.example.gifconverter.config.AppConfig
 import com.example.gifconverter.converter.ConversionStage
 import com.example.gifconverter.converter.VideoConverter
+import com.example.gifconverter.editor.TimeRange
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.sync.Mutex
 import java.io.BufferedReader
 import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
+import java.io.InputStream
 import java.io.InputStreamReader
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 class MediaProcessor(
-    private val context: Context,
+    appContext: Context,
     private val binaryManager: BinaryManager,
     private val logger: Logger
 ) {
-    
+
+    // 只持有 applicationContext，避免长生命周期持有 Activity 造成泄漏
+    private val context: Context = appContext.applicationContext
+
     companion object {
-        private const val BUFFER_SIZE = 8192
-        private const val PIPE_TIMEOUT_MS = 5 * 60 * 1000L
-        private const val THREAD_JOIN_TIMEOUT_MS = 1000L
-        private const val COMMAND_TIMEOUT_MS = 5 * 60 * 1000L
+        private const val BUFFER_SIZE = 64 * 1024
+        private const val THREAD_JOIN_TIMEOUT_MS = 500L
+        // 双进程统一总超时（不再管道/ffmpeg/gifski 各等 5 分钟叠加到约 15 分钟）
+        private const val TOTAL_TIMEOUT_MS = 5 * 60 * 1000L
+        private const val POLL_INTERVAL_MS = 50L
+        // destroy 后等待进程退出的宽限，超时强杀
+        private const val DESTROY_GRACE_MS = 2000L
+        private const val FORCE_KILL_GRACE_MS = 1000L
+        // stderr/stdout 只保留尾部，避免无上限累积 OOM
+        private const val MAX_TAIL_CHARS = 64 * 1024
         // GIF 规范允许的最小帧间隔为 1/100 秒
         private const val MAX_GIF_FPS = 50f
         // gifski 自身的宽度上限
         private const val MAX_GIF_WIDTH = 4096
-    }
 
-    // 当前正在运行的子进程，供取消操作主动结束
-    @Volatile
-    private var activeProcesses: List<Process> = emptyList()
+        // C-I3：转换状态进程级共享单飞。多个 MediaProcessor/VideoConverter
+        // 实例并发转换时互相覆盖登记、误清对方进程、截断同一输出，
+        // 故互斥锁与取消状态都放在 companion 中全局唯一。
+        private val conversionMutex = Mutex()
+
+        @Volatile
+        private var conversionRunning = false
+
+        @Volatile
+        private var cancelled = false
+
+        // 当前正在运行的子进程，供取消操作主动结束；只由运行中的转换登记/清理
+        @Volatile
+        private var activeProcesses: List<Process> = emptyList()
+    }
 
     /**
-     * 取消当前正在执行的转换，结束所有子进程
+     * 取消当前正在执行的转换：置取消标志并结束所有已登记子进程；
+     * 宽限期后仍未退出的进程在后台线程强杀，避免阻塞调用方（可能是主线程）。
+     * 无转换运行时不置标志，避免误杀下一次转换；
+     * 转换启动前的取消由协程 Job 取消覆盖（convertWithPipe 入口检查）。
      */
     fun cancelConversion() {
-        activeProcesses.forEach { process ->
-            runCatching { process.destroy() }
+        if (!conversionRunning) {
+            logger.d("MediaProcessor", "当前无转换运行，忽略取消请求")
+            return
         }
-        activeProcesses = emptyList()
+        cancelled = true
+        val processes = activeProcesses
+        processes.forEach { process -> runCatching { process.destroy() } }
+        if (processes.isNotEmpty()) {
+            Thread {
+                if (!awaitAllExitQuietly(processes, DESTROY_GRACE_MS)) {
+                    processes.forEach { process -> forceDestroy(process) }
+                    awaitAllExitQuietly(processes, FORCE_KILL_GRACE_MS)
+                }
+            }.apply {
+                isDaemon = true
+                name = "conversion-cancel"
+            }.start()
+        }
         logger.i("MediaProcessor", "已请求取消转换")
     }
-    
-    fun convertWithPipe(
+
+    /**
+     * 管道化转换（阻塞式，须在 IO 线程调用）。
+     * 取消语义：cancelConversion() 或调用方协程取消都会打断等待，
+     * 并抛 CancellationException（不报成转换失败）。
+     */
+    suspend fun convertWithPipe(
         inputPath: String,
         outputPath: String,
         startTime: Int,
         duration: Int,
         ffmpegConfig: AppConfig.FFmpegConfig,
         gifskiConfig: AppConfig.GifskiConfig,
-        segments: List<com.example.gifconverter.editor.TimeRange> = emptyList(),
+        segments: List<TimeRange> = emptyList(),
         onProgress: ((Float) -> Unit)? = null
     ) {
-        logger.i("MediaProcessor", "使用管道化 FFmpeg + Gifski 转换")
-        
-        validateFilePath(inputPath)
-        validateFilePath(outputPath)
-        
-        val outputFile = File(outputPath)
-        val outputDir = outputFile.parentFile
-        if (outputDir != null && !outputDir.exists()) {
-            outputDir.mkdirs()
-        }
-        // C-S2：gifski 先写同目录唯一临时文件，校验通过后才落盘到最终位置，
-        // 失败/取消时只删临时文件，不截断或覆盖已有的好文件。
-        // 临时文件与最终文件同目录，保证 rename 在同一文件系统内完成。
-        var tempOutputFile: File
-        do {
-            val tempName = "${outputFile.name}.${UUID.randomUUID()}.tmp"
-            tempOutputFile = if (outputDir != null) File(outputDir, tempName) else File(tempName)
-        } while (tempOutputFile.exists())
-        
-        val ffmpegPath = binaryManager.getFfmpegPath()
-        val gifskiPath = binaryManager.getGifskiPath()
-        
-        // 归一化片段：未提供片段时按 startTime/duration 生成单片段
-        val normalizedSegments = if (segments.isNotEmpty()) {
-            segments.filter { it.end > it.start }.sortedBy { it.start }
-        } else {
-            listOf(
-                com.example.gifconverter.editor.TimeRange(
-                    startTime.toLong() * 1000L,
-                    (startTime.toLong() + duration.toLong()) * 1000L
-                )
-            )
-        }
-        if (normalizedSegments.isEmpty()) {
+        val callerJob = currentCoroutineContext()[Job]
+        // C-I3：单飞，第二个转换直接报错而不是与第一个互相干扰
+        if (!conversionMutex.tryLock()) {
             throw VideoConverter.ConversionException(
-                "没有可转换的片段",
-                ConversionStage.VALIDATION
+                "已有转换正在进行，请等待其完成或先取消",
+                ConversionStage.PREPARATION
             )
         }
-        val totalDurationMs = normalizedSegments.sumOf { it.end - it.start }
-        
-        // 使用数组构建命令，避免字符串转义问题
-        val ffmpegCommandList = buildFrameExtractCommandArray(ffmpegPath, inputPath, normalizedSegments, ffmpegConfig)
-        val gifskiCommandList = buildGifskiCommandArray(gifskiPath, tempOutputFile.absolutePath, gifskiConfig, ffmpegConfig, inputPath)
-        
-        logger.i("MediaProcessor", "FFmpeg 命令: ${ffmpegCommandList.joinToString(" ")}")
-        logger.i("MediaProcessor", "Gifski 命令: ${gifskiCommandList.joinToString(" ")}")
-        
-        // 使用 ProcessBuilder 管道连接两个进程
-        val nativeLibPath = context.applicationInfo.nativeLibraryDir
-        
-        var ffmpegProcess: Process? = null
-        var gifskiProcess: Process? = null
-        var pipeThread: Thread? = null
-        var ffmpegErrorThread: Thread? = null
-        var gifskiErrorThread: Thread? = null
+        conversionRunning = true
+        cancelled = false
+        var tempOutputFile: File? = null
         // 临时文件是否已校验并落盘到最终位置；未落盘时 finally 负责删除临时文件
         var tempCommitted = false
-        
+        var ffmpegProcess: Process? = null
+        var gifskiProcess: Process? = null
+        var myProcesses: List<Process> = emptyList()
+        val readerThreads = mutableListOf<Thread>()
+
         try {
-            // 创建第一个进程（FFmpeg）
-            val ffmpegProcessBuilder = ProcessBuilder(ffmpegCommandList)
-            val ffmpegEnv = ffmpegProcessBuilder.environment()
-            val existingLdPath = ffmpegEnv["LD_LIBRARY_PATH"] ?: ""
-            val newLdPath = if (existingLdPath.isEmpty()) {
-                nativeLibPath
-            } else {
-                "$nativeLibPath:$existingLdPath"
+            throwIfCancelled(callerJob)
+            logger.i("MediaProcessor", "使用管道化 FFmpeg + Gifski 转换")
+
+            // C-I7：转换入口真正执行配置校验（含 NaN/Infinity、deband、crop）
+            val configErrors = AppConfig(ffmpegConfig, gifskiConfig).validate()
+            if (configErrors.isNotEmpty()) {
+                throw VideoConverter.ConversionException(
+                    "转换参数无效: ${configErrors.joinToString("；")}",
+                    ConversionStage.VALIDATION
+                )
             }
-            ffmpegEnv["LD_LIBRARY_PATH"] = newLdPath
-            ffmpegEnv["LD_PRELOAD"] = ""
-            
-            ffmpegProcess = ffmpegProcessBuilder.start()
-            
-            // 创建第二个进程（Gifski）
-            val gifskiProcessBuilder = ProcessBuilder(gifskiCommandList)
-            val gifskiEnv = gifskiProcessBuilder.environment()
-            val existingGifskiLdPath = gifskiEnv["LD_LIBRARY_PATH"] ?: ""
-            val newGifskiLdPath = if (existingGifskiLdPath.isEmpty()) {
-                nativeLibPath
-            } else {
-                "$nativeLibPath:$existingGifskiLdPath"
+
+            validateInputFile(inputPath)
+            val outputFile = validateOutputFile(inputPath, outputPath)
+            val outputDir = outputFile.parentFile
+
+            // C-I12：转换前预检二进制，失败给出明确原因而不是笼统的管道错误
+            binaryManager.checkBinaries()?.let { error ->
+                throw VideoConverter.ConversionException(error, ConversionStage.PREPARATION)
             }
-            gifskiEnv["LD_LIBRARY_PATH"] = newGifskiLdPath
-            gifskiEnv["LD_PRELOAD"] = ""
-            
-            gifskiProcess = gifskiProcessBuilder.start()
-            activeProcesses = listOfNotNull(ffmpegProcess, gifskiProcess)
-            
-            val ffmpegErrorBuffer = StringBuilder()
-            val gifskiOutputBuffer = StringBuilder()
-            
-            // 创建管道：FFmpeg 输出 -> Gifski 输入
-            pipeThread = Thread {
+
+            // C-S2：gifski 先写同目录唯一临时文件，校验通过后才落盘到最终位置，
+            // 失败/取消时只删临时文件，不截断或覆盖已有的好文件。
+            // 临时文件与最终文件同目录，保证 rename 在同一文件系统内完成。
+            var tempFile: File
+            do {
+                val tempName = "${outputFile.name}.${UUID.randomUUID()}.tmp"
+                tempFile = if (outputDir != null) File(outputDir, tempName) else File(tempName)
+            } while (tempFile.exists())
+            tempOutputFile = tempFile
+
+            val ffmpegPath = binaryManager.getFfmpegPath()
+            val gifskiPath = binaryManager.getGifskiPath()
+
+            // 归一化片段：未提供片段时按 startTime/duration 生成单片段；
+            // 负值钳到 0、排序并合并重叠，避免 trim 区间非法或重复编码
+            val normalizedSegments = if (segments.isNotEmpty()) {
+                normalizeSegments(segments)
+            } else {
+                if (startTime < 0 || duration <= 0) {
+                    throw VideoConverter.ConversionException(
+                        "片段时间无效",
+                        ConversionStage.VALIDATION
+                    )
+                }
+                normalizeSegments(
+                    listOf(
+                        TimeRange(
+                            startTime.toLong() * 1000L,
+                            (startTime.toLong() + duration.toLong()) * 1000L
+                        )
+                    )
+                )
+            }
+            if (normalizedSegments.isEmpty()) {
+                throw VideoConverter.ConversionException(
+                    "没有可转换的片段",
+                    ConversionStage.VALIDATION
+                )
+            }
+            val totalDurationMs = normalizedSegments.sumOf { it.end - it.start }
+
+            // 使用数组构建命令，避免字符串转义问题
+            val ffmpegCommandList =
+                buildFrameExtractCommandArray(ffmpegPath, inputPath, normalizedSegments, ffmpegConfig)
+            val gifskiCommandList =
+                buildGifskiCommandArray(gifskiPath, tempFile.absolutePath, gifskiConfig, ffmpegConfig, inputPath)
+
+            // 完整命令含文件路径，只记 DEBUG（release 日志不落盘）
+            logger.d("MediaProcessor", "FFmpeg 命令: ${ffmpegCommandList.joinToString(" ")}")
+            logger.d("MediaProcessor", "Gifski 命令: ${gifskiCommandList.joinToString(" ")}")
+
+            val nativeLibPath = context.applicationInfo.nativeLibraryDir
+
+            // 启动前再查一次取消，避免登记前取消被漏掉
+            throwIfCancelled(callerJob)
+            val ffmpeg = startProcess(ffmpegCommandList, nativeLibPath)
+            ffmpegProcess = ffmpeg
+            // ffmpeg 已加 -nostdin，且立即关闭其 stdin，双保险防交互等待
+            safeClose(ffmpeg.outputStream)
+            myProcesses = listOf(ffmpeg)
+            activeProcesses = myProcesses
+            throwIfCancelled(callerJob)
+
+            val gifski = startProcess(gifskiCommandList, nativeLibPath)
+            gifskiProcess = gifski
+            myProcesses = listOf(ffmpeg, gifski)
+            activeProcesses = myProcesses
+            throwIfCancelled(callerJob)
+
+            val ffmpegErrorTail = TailBuffer(MAX_TAIL_CHARS)
+            val gifskiErrorTail = TailBuffer(MAX_TAIL_CHARS)
+            val gifskiOutputTail = TailBuffer(MAX_TAIL_CHARS)
+
+            // 管道：FFmpeg stdout（原始帧）-> Gifski stdin
+            val pipeThread = Thread {
                 try {
                     val buffer = ByteArray(BUFFER_SIZE)
                     var bytesRead: Int
-                    val inputStream = ffmpegProcess?.inputStream ?: return@Thread
-                    val outputStream = gifskiProcess?.outputStream ?: return@Thread
+                    val inputStream = ffmpeg.inputStream
+                    val outputStream = gifski.outputStream
                     while (inputStream.read(buffer).also { bytesRead = it } != -1) {
                         outputStream.write(buffer, 0, bytesRead)
                         outputStream.flush()
                     }
                 } catch (e: IOException) {
-                    logger.e("MediaProcessor", "管道传输失败: ${e.message}", e)
+                    // gifski 先退出/被取消时写管道会 broken pipe，属预期路径
+                    logger.d("MediaProcessor", "管道传输结束: ${e.message}")
                 } finally {
-                    try {
-                        gifskiProcess?.outputStream?.close()
-                    } catch (e: IOException) {
-                    }
+                    safeClose(gifski.outputStream)
                 }
+            }.apply {
+                isDaemon = true
+                name = "ffmpeg-gifski-pipe"
             }
+            readerThreads.add(pipeThread)
             pipeThread.start()
-            
-            // 读取 FFmpeg 错误输出
-            ffmpegErrorThread = Thread {
-                val reader = BufferedReader(InputStreamReader(ffmpegProcess?.errorStream ?: return@Thread))
-                var lastProgress = 0f
-                try {
-                    while (true) {
-                        val line = reader.readLine() ?: break
-                        ffmpegErrorBuffer.append(line).append("\n")
-                        // 解析 ffmpeg -progress 输出，FFmpeg 阶段占整体进度的 0~80%
-                        // 只用 out_time_us（微秒）：out_time_ms 在 FFmpeg 6 之前是“微秒误命名”，
-                        // 之后才是真毫秒，同名不同量纲，混用会让进度跳变
-                        if (line.startsWith("out_time_us=")) {
-                            val micros = line.substringAfter('=').trim().toLongOrNull()
-                            if (micros != null && totalDurationMs > 0) {
-                                val percent = ((micros / 1000.0 / totalDurationMs).coerceIn(0.0, 1.0) * 0.8).toFloat()
-                                if (percent - lastProgress >= 0.01f) {
-                                    lastProgress = percent
-                                    onProgress?.invoke(percent)
-                                }
+
+            // 读取 FFmpeg stderr（进度 + 错误尾部）
+            var lastProgress = 0f
+            readerThreads.add(
+                startLineReader("ffmpeg-stderr", ffmpeg.errorStream, ffmpegErrorTail) { line ->
+                    // 解析 ffmpeg -progress 输出，FFmpeg 阶段占整体进度的 0~80%
+                    // 只用 out_time_us（微秒）：out_time_ms 在 FFmpeg 6 之前是“微秒误命名”，
+                    // 之后才是真毫秒，同名不同量纲，混用会让进度跳变
+                    if (line.startsWith("out_time_us=")) {
+                        val micros = line.substringAfter('=').trim().toLongOrNull()
+                        if (micros != null && totalDurationMs > 0) {
+                            val percent =
+                                ((micros / 1000.0 / totalDurationMs).coerceIn(0.0, 1.0) * 0.8).toFloat()
+                            // 进度只增不减且节流，避免回调风暴/倒退
+                            if (percent - lastProgress >= 0.01f) {
+                                lastProgress = percent
+                                reportProgress(onProgress, percent)
                             }
                         }
                     }
-                } catch (e: IOException) {
-                } finally {
-                    try {
-                        reader.close()
-                    } catch (e: IOException) {
-                    }
                 }
+            )
+
+            // 读取 Gifski stderr
+            readerThreads.add(
+                startLineReader("gifski-stderr", gifski.errorStream, gifskiErrorTail, null)
+            )
+
+            // C-I1：gifski stdout 也必须 drain，否则其日志填满管道会死锁
+            readerThreads.add(
+                startByteDrain("gifski-stdout", gifski.inputStream, gifskiOutputTail)
+            )
+
+            // C-I5：双进程统一轮询等待、统一总 deadline；
+            // 任一非零退出立即终止另一个，不再干等超时掩盖真实错误
+            val (ffmpegExitCode, gifskiExitCode) = waitForProcesses(
+                ffmpeg, gifski, callerJob
+            ) {
+                reportProgress(onProgress, 0.85f)
             }
-            ffmpegErrorThread.start()
-            
-            // 读取 Gifski 输出
-            gifskiErrorThread = Thread {
-                val reader = BufferedReader(InputStreamReader(gifskiProcess?.errorStream ?: return@Thread))
+
+            // 进程已退出，读取线程应随流 EOF 结束；限时 join，尾部缓冲线程安全，
+            // 即使个别线程未结束也可安全读取快照
+            readerThreads.forEach { thread ->
                 try {
-                    var line: String?
-                    while (reader.readLine().also { line = it } != null) {
-                        gifskiOutputBuffer.append(line).append("\n")
-                    }
-                } catch (e: IOException) {
-                } finally {
-                    try {
-                        reader.close()
-                    } catch (e: IOException) {
-                    }
+                    thread.join(THREAD_JOIN_TIMEOUT_MS)
+                } catch (e: InterruptedException) {
+                    Thread.currentThread().interrupt()
                 }
             }
-            gifskiErrorThread.start()
-            
-            // 等待管道传输完成
-            pipeThread.join(PIPE_TIMEOUT_MS)
-            if (pipeThread.isAlive) {
-                throw VideoConverter.ConversionException(
-                    "管道传输超时",
-                    ConversionStage.GIF_GENERATION
-                )
+
+            // 等待期间被取消时进程退出码非零，这里先还原为取消语义
+            throwIfCancelled(callerJob)
+
+            // 子进程原始输出可能含容器元数据，只记 DEBUG
+            if (ffmpegErrorTail.isNotEmpty()) {
+                logger.ffmpegOutput(ffmpegErrorTail.snapshot())
             }
-            
-            // 等待进程完成（带超时，避免 gifski 卡死导致永久挂起）
-            val ffmpegExitCode = waitForOrTimeout(ffmpegProcess, COMMAND_TIMEOUT_MS, "FFmpeg")
-            onProgress?.invoke(0.85f)
-            val gifskiExitCode = waitForOrTimeout(gifskiProcess, COMMAND_TIMEOUT_MS, "Gifski")
-            
-            // 等待错误读取线程
-            ffmpegErrorThread.join(THREAD_JOIN_TIMEOUT_MS)
-            gifskiErrorThread.join(THREAD_JOIN_TIMEOUT_MS)
-            
-            // 记录日志
-            if (ffmpegErrorBuffer.isNotEmpty()) {
-                logger.ffmpegOutput(ffmpegErrorBuffer.toString())
+            if (gifskiErrorTail.isNotEmpty()) {
+                logger.d("MediaProcessor", "Gifski stderr: ${gifskiErrorTail.snapshot()}")
             }
-            if (gifskiOutputBuffer.isNotEmpty()) {
-                logger.i("MediaProcessor", "Gifski 输出: $gifskiOutputBuffer")
+            if (gifskiOutputTail.isNotEmpty()) {
+                logger.d("MediaProcessor", "Gifski stdout: ${gifskiOutputTail.snapshot()}")
             }
-            
+
             logger.i("MediaProcessor", "FFmpeg 退出码: $ffmpegExitCode")
             logger.i("MediaProcessor", "Gifski 退出码: $gifskiExitCode")
-            
+
             if (ffmpegExitCode != 0) {
                 throw VideoConverter.ConversionException(
                     "FFmpeg 执行失败，退出码: $ffmpegExitCode",
                     ConversionStage.FRAME_EXTRACTION
                 )
             }
-            
             if (gifskiExitCode != 0) {
                 throw VideoConverter.ConversionException(
                     "Gifski 执行失败，退出码: $gifskiExitCode",
@@ -265,58 +323,394 @@ class MediaProcessor(
                 )
             }
 
+            // 落盘前最后确认未被取消，取消则不覆盖已有最终文件
+            throwIfCancelled(callerJob)
+
             // C-S2：退出码为 0 还不够，临时文件须非空且带合法 GIF 文件头才落盘；
             // 空文件/截断文件在此报错，不会报成功，也不会覆盖已有最终文件。
-            if (!isValidGifFile(tempOutputFile)) {
+            if (!isValidGifFile(tempFile)) {
                 throw VideoConverter.ConversionException(
                     "GIF生成失败，输出文件无效（不存在、为空或文件头不正确）",
                     ConversionStage.GIF_GENERATION
                 )
             }
-            commitTempOutput(tempOutputFile, outputFile)
+            commitTempOutput(tempFile, outputFile)
             tempCommitted = true
 
+            // 落盘前已校验临时文件（非空 + GIF 文件头），此处再确认最终文件非空
+            if (!outputFile.exists() || outputFile.length() <= 0L) {
+                throw VideoConverter.ConversionException(
+                    "GIF生成失败，输出文件不存在或为空",
+                    ConversionStage.GIF_GENERATION
+                )
+            }
+
+            logger.i(
+                "MediaProcessor",
+                "管道转换成功，输出文件: ${outputFile.name}, 大小: ${outputFile.length()} bytes"
+            )
+        } catch (e: CancellationException) {
+            // 取消不报成转换失败，向上抛由调用方按取消处理
+            logger.i("MediaProcessor", "转换已取消")
+            throw e
+        } catch (e: VideoConverter.ConversionException) {
+            throw e
         } catch (e: Exception) {
+            if (cancelled || callerJob?.isActive == false) {
+                throw CancellationException("转换已取消")
+            }
             logger.e("MediaProcessor", "管道转换失败: ${e.message}", e)
             throw VideoConverter.ConversionException(
                 "管道转换失败: ${e.message}",
                 ConversionStage.GIF_GENERATION
             )
         } finally {
-            activeProcesses = emptyList()
-            // 确保所有资源被释放
-            safeInterrupt(pipeThread)
-            safeInterrupt(ffmpegErrorThread)
-            safeInterrupt(gifskiErrorThread)
-            
-            safeDestroy(ffmpegProcess)
-            safeDestroy(gifskiProcess)
-            
+            // 只清自己的登记，不误清他人（单飞下本就唯一，此为防御）
+            if (activeProcesses === myProcesses) {
+                activeProcesses = emptyList()
+            }
+            // 确保子进程不残留：仍存活的 destroy 宽限后强杀
+            val aliveProcesses = listOfNotNull(ffmpegProcess, gifskiProcess)
+                .filter { exitCodeOrNull(it) == null }
+            if (aliveProcesses.isNotEmpty()) {
+                destroyAllAndWait(aliveProcesses)
+            }
+            // 关闭流以解除读取线程阻塞，线程均为 daemon 不拖住进程
             safeClose(ffmpegProcess?.inputStream)
             safeClose(ffmpegProcess?.errorStream)
             safeClose(ffmpegProcess?.outputStream)
-            
             safeClose(gifskiProcess?.inputStream)
             safeClose(gifskiProcess?.errorStream)
             safeClose(gifskiProcess?.outputStream)
+            readerThreads.forEach { safeInterrupt(it) }
 
             // C-S2：失败/取消/校验不过时删除临时文件，已有最终文件保持不动
-            if (!tempCommitted && tempOutputFile.exists()) {
-                if (!tempOutputFile.delete()) {
-                    logger.w("MediaProcessor", "删除临时输出文件失败: ${tempOutputFile.absolutePath}")
+            if (!tempCommitted) {
+                tempOutputFile?.let { temp ->
+                    if (temp.exists() && !temp.delete()) {
+                        logger.w("MediaProcessor", "删除临时输出文件失败: ${temp.name}")
+                    }
                 }
+            }
+            conversionRunning = false
+            cancelled = false
+            conversionMutex.unlock()
+        }
+    }
+
+    /** 已取消（标志或协程 Job）时抛 CancellationException。 */
+    private fun throwIfCancelled(callerJob: Job?) {
+        if (cancelled || callerJob?.isActive == false) {
+            throw CancellationException("转换已取消")
+        }
+    }
+
+    /** 进度回调异常不得杀死读取线程（否则 stderr 管道填满死锁）。 */
+    private fun reportProgress(onProgress: ((Float) -> Unit)?, percent: Float) {
+        try {
+            onProgress?.invoke(percent)
+        } catch (e: Exception) {
+            logger.w("MediaProcessor", "进度回调异常，已忽略: ${e.message}")
+        }
+    }
+
+    private fun startProcess(command: List<String>, nativeLibPath: String): Process {
+        val processBuilder = ProcessBuilder(command)
+        val env = processBuilder.environment()
+        val existingLdPath = env["LD_LIBRARY_PATH"] ?: ""
+        env["LD_LIBRARY_PATH"] = if (existingLdPath.isEmpty()) {
+            nativeLibPath
+        } else {
+            "$nativeLibPath:$existingLdPath"
+        }
+        env["LD_PRELOAD"] = ""
+        return processBuilder.start()
+    }
+
+    /**
+     * 按行读取子进程输出到尾部缓冲；onLine 回调（进度解析）异常被隔离，
+     * 不得中断 drain。线程为 daemon 并命名，便于排查。
+     */
+    private fun startLineReader(
+        name: String,
+        stream: InputStream,
+        tail: TailBuffer,
+        onLine: ((String) -> Unit)?
+    ): Thread {
+        val thread = Thread {
+            val reader = BufferedReader(InputStreamReader(stream))
+            try {
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    tail.appendLine(line)
+                    try {
+                        onLine?.invoke(line)
+                    } catch (e: Exception) {
+                        logger.w("MediaProcessor", "输出行处理异常，已忽略: ${e.message}")
+                    }
+                }
+            } catch (e: IOException) {
+                // 进程被结束/流被关闭时属预期路径
+            } finally {
+                safeClose(reader)
+            }
+        }.apply {
+            isDaemon = true
+            this.name = name
+        }
+        thread.start()
+        return thread
+    }
+
+    /** 按字节 drain 子进程输出（不假设行结构），只保留尾部文本。 */
+    private fun startByteDrain(name: String, stream: InputStream, tail: TailBuffer): Thread {
+        val thread = Thread {
+            val buffer = ByteArray(BUFFER_SIZE)
+            try {
+                while (true) {
+                    val read = stream.read(buffer)
+                    if (read < 0) break
+                    if (read > 0) {
+                        tail.appendText(String(buffer, 0, read, Charsets.UTF_8))
+                    }
+                }
+            } catch (e: IOException) {
+                // 进程被结束/流被关闭时属预期路径
+            } finally {
+                safeClose(stream)
+            }
+        }.apply {
+            isDaemon = true
+            this.name = name
+        }
+        thread.start()
+        return thread
+    }
+
+    /**
+     * 双进程轮询等待（C-I2/C-I5）：
+     * - 统一总 deadline，不叠加；
+     * - 任一进程非零退出立即 destroy 另一个，宽限后强杀，仍不退出则放弃等待；
+     * - 取消标志/协程取消/线程中断均能打断等待，结束子进程后抛
+     *   CancellationException，中断标志不被吞。
+     * @return ffmpeg 与 gifski 的退出码（被放弃等待的进程记 -1）
+     */
+    private fun waitForProcesses(
+        ffmpegProcess: Process,
+        gifskiProcess: Process,
+        callerJob: Job?,
+        onFfmpegDone: () -> Unit
+    ): Pair<Int, Int> {
+        val deadlineNanos =
+            System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(TOTAL_TIMEOUT_MS)
+        var ffmpegExit: Int? = null
+        var gifskiExit: Int? = null
+        var survivorDeadlineNanos: Long? = null
+        var forceKillSent = false
+
+        while (ffmpegExit == null || gifskiExit == null) {
+            if (cancelled || callerJob?.isActive == false) {
+                destroyAllAndWait(listOf(ffmpegProcess, gifskiProcess))
+                throw CancellationException("转换已取消")
+            }
+            val now = System.nanoTime()
+            if (now >= deadlineNanos) {
+                destroyAllAndWait(listOf(ffmpegProcess, gifskiProcess))
+                throw VideoConverter.ConversionException(
+                    "转换超时（${TOTAL_TIMEOUT_MS / 1000}秒）",
+                    ConversionStage.GIF_GENERATION
+                )
+            }
+
+            if (ffmpegExit == null) {
+                ffmpegExit = exitCodeOrNull(ffmpegProcess)
+                if (ffmpegExit != null) {
+                    if (ffmpegExit == 0) {
+                        runCatching { onFfmpegDone() }
+                    } else if (gifskiExit == null && survivorDeadlineNanos == null) {
+                        // ffmpeg 已失败，gifski 无帧可收，立即终止而不是干等
+                        runCatching { gifskiProcess.destroy() }
+                        survivorDeadlineNanos =
+                            now + TimeUnit.MILLISECONDS.toNanos(DESTROY_GRACE_MS)
+                    }
+                }
+            }
+            if (gifskiExit == null) {
+                gifskiExit = exitCodeOrNull(gifskiProcess)
+                if (gifskiExit != null && gifskiExit != 0 &&
+                    ffmpegExit == null && survivorDeadlineNanos == null
+                ) {
+                    // gifski 已失败，ffmpeg 继续写管道只会阻塞/破裂，立即终止
+                    runCatching { ffmpegProcess.destroy() }
+                    survivorDeadlineNanos =
+                        now + TimeUnit.MILLISECONDS.toNanos(DESTROY_GRACE_MS)
+                }
+            }
+            if (ffmpegExit != null && gifskiExit != null) {
+                break
+            }
+
+            val survivorDeadline = survivorDeadlineNanos
+            if (survivorDeadline != null && now >= survivorDeadline) {
+                if (!forceKillSent) {
+                    listOf(ffmpegProcess, gifskiProcess)
+                        .filter { exitCodeOrNull(it) == null }
+                        .forEach { forceDestroy(it) }
+                    forceKillSent = true
+                    survivorDeadlineNanos =
+                        now + TimeUnit.MILLISECONDS.toNanos(FORCE_KILL_GRACE_MS)
+                } else {
+                    // 强杀后仍不退出：放弃等待（finally 还会再尝试结束），
+                    // 不让真实错误被无限等待掩盖
+                    logger.w("MediaProcessor", "子进程强杀后仍未退出，放弃等待")
+                    if (ffmpegExit == null) ffmpegExit = -1
+                    if (gifskiExit == null) gifskiExit = -1
+                    break
+                }
+            }
+
+            try {
+                Thread.sleep(POLL_INTERVAL_MS)
+            } catch (e: InterruptedException) {
+                // 恢复中断标志，并结束子进程，避免留下孤儿进程
+                Thread.currentThread().interrupt()
+                destroyAllAndWait(listOf(ffmpegProcess, gifskiProcess))
+                throw CancellationException("转换等待被中断")
+            }
+        }
+        return (ffmpegExit ?: -1) to (gifskiExit ?: -1)
+    }
+
+    /** 进程已退出返回退出码，未退出返回 null（兼容 API 21，不用 isAlive/waitFor 超时版）。 */
+    private fun exitCodeOrNull(process: Process): Int? {
+        return try {
+            process.exitValue()
+        } catch (e: IllegalThreadStateException) {
+            null
+        }
+    }
+
+    /**
+     * 片段归一化：负值钳到 0、丢弃空片段、按起点排序、合并重叠/相邻片段。
+     * 不修改调用方传入的 TimeRange 对象。
+     */
+    private fun normalizeSegments(raw: List<TimeRange>): List<TimeRange> {
+        val cleaned = raw.mapNotNull { segment ->
+            val start = segment.start.coerceAtLeast(0L)
+            val end = segment.end.coerceAtLeast(0L)
+            if (end > start) TimeRange(start, end) else null
+        }.sortedBy { it.start }
+
+        val merged = mutableListOf<TimeRange>()
+        for (segment in cleaned) {
+            val last = merged.lastOrNull()
+            if (last != null && segment.start <= last.end) {
+                if (segment.end > last.end) {
+                    last.end = segment.end
+                }
+            } else {
+                merged.add(TimeRange(segment.start, segment.end))
+            }
+        }
+        return merged
+    }
+
+    /**
+     * 输入校验（C-I6）：命令经 ProcessBuilder 参数数组执行，无 shell 注入面，
+     * 故不做路径字符黑名单/.. 检查（会误杀 [字幕组]、a$b、my..video.mp4
+     * 等合法文件名），只校验文件存在、是普通文件、可读且非空。
+     */
+    private fun validateInputFile(path: String) {
+        if (path.isBlank()) {
+            throw VideoConverter.ConversionException(
+                "输入文件路径不能为空",
+                ConversionStage.VALIDATION
+            )
+        }
+        val file = File(path)
+        if (!file.isFile || !file.canRead()) {
+            throw VideoConverter.ConversionException(
+                "输入视频不存在或不可读",
+                ConversionStage.VALIDATION
+            )
+        }
+        if (file.length() <= 0L) {
+            throw VideoConverter.ConversionException(
+                "输入视频文件为空",
+                ConversionStage.VALIDATION
+            )
+        }
+    }
+
+    /**
+     * 输出校验：父目录不存在则创建并检查结果，须为可写目录；
+     * 输入与输出规范化后相同则拦截，防止毁掉源文件。
+     */
+    private fun validateOutputFile(inputPath: String, outputPath: String): File {
+        if (outputPath.isBlank()) {
+            throw VideoConverter.ConversionException(
+                "输出文件路径不能为空",
+                ConversionStage.VALIDATION
+            )
+        }
+        val outputFile = File(outputPath)
+        val outputDir = outputFile.parentFile
+        if (outputDir != null) {
+            if (!outputDir.exists() && !outputDir.mkdirs()) {
+                throw VideoConverter.ConversionException(
+                    "无法创建输出目录",
+                    ConversionStage.PREPARATION
+                )
+            }
+            if (!outputDir.isDirectory || !outputDir.canWrite()) {
+                throw VideoConverter.ConversionException(
+                    "输出目录不可写",
+                    ConversionStage.PREPARATION
+                )
+            }
+        }
+        val inputCanonical = runCatching { File(inputPath).canonicalPath }.getOrNull()
+        val outputCanonical = runCatching { outputFile.canonicalPath }.getOrNull()
+        if (inputCanonical != null && inputCanonical == outputCanonical) {
+            throw VideoConverter.ConversionException(
+                "输出文件不能与输入文件相同",
+                ConversionStage.VALIDATION
+            )
+        }
+        return outputFile
+    }
+
+    /**
+     * 线程安全的尾部缓冲：只保留最后 maxChars 字符，
+     * 读取线程追加、主线程取快照互不干扰，也不会无上限增长 OOM。
+     */
+    private class TailBuffer(private val maxChars: Int) {
+        private val buffer = StringBuilder()
+
+        @Synchronized
+        fun appendLine(line: String) {
+            buffer.append(line).append('\n')
+            trimIfNeeded()
+        }
+
+        @Synchronized
+        fun appendText(text: String) {
+            buffer.append(text)
+            trimIfNeeded()
+        }
+
+        private fun trimIfNeeded() {
+            // 超过上限两倍才裁剪，避免每行都做大块 memmove
+            if (buffer.length > maxChars * 2) {
+                buffer.delete(0, buffer.length - maxChars)
             }
         }
 
-        // 落盘前已校验临时文件（非空 + GIF 文件头），此处再确认最终文件非空
-        if (!outputFile.exists() || outputFile.length() <= 0L) {
-            throw VideoConverter.ConversionException(
-                "GIF生成失败，输出文件不存在或为空: $outputPath",
-                ConversionStage.GIF_GENERATION
-            )
-        }
-        
-        logger.i("MediaProcessor", "管道转换成功，输出文件: $outputPath, 大小: ${outputFile.length()} bytes")
+        @Synchronized
+        fun snapshot(): String = buffer.toString()
+
+        @Synchronized
+        fun isNotEmpty(): Boolean = buffer.isNotEmpty()
     }
 
     /**
@@ -334,7 +728,7 @@ class MediaProcessor(
             val filterGraph = buildBaseFilters(config, inputPath).joinToString(",")
             return listOf(
                 ffmpegPath,
-                "-y",
+                "-nostdin", "-y",
                 "-ss", formatSeconds(segment.start),
                 "-t", formatSeconds(segment.end - segment.start),
                 "-progress", "pipe:2", "-nostats",
@@ -369,7 +763,7 @@ class MediaProcessor(
 
         return listOf(
             ffmpegPath,
-            "-y",
+            "-nostdin", "-y",
             "-ss", formatSeconds(earliest),
             "-t", formatSeconds(latest - earliest),
             "-progress", "pipe:2", "-nostats",
@@ -454,7 +848,8 @@ class MediaProcessor(
     ): List<String> {
         // GIF 播放速度：帧按 ffmpeg 的 fps 采样，gifski 的输出时间轴乘以速度倍率
         // GIF 帧间隔最小 1/100 秒，高于 50fps 会被播放器按 50fps 解释，这里直接钳制
-        val effectiveFps = (ffmpegConfig.fps * gifskiConfig.speed).coerceAtMost(MAX_GIF_FPS)
+        val effectiveFps = (ffmpegConfig.fps * gifskiConfig.speed)
+            .coerceIn(0.5f, MAX_GIF_FPS)
         val fpsText = if (effectiveFps % 1f == 0f) {
             effectiveFps.toInt().toString()
         } else {
@@ -514,11 +909,17 @@ class MediaProcessor(
             filters.add("unsharp=${sharpen.lumaSizeX}:${sharpen.lumaSizeY}:${sharpen.lumaAmount}:${sharpen.chromaSizeX}:${sharpen.chromaSizeY}:${sharpen.chromaAmount}")
         }
         config.filters.deband?.let { deband ->
-            // deband 没有 threshold 位置参数，必须按 1thr~4thr 命名传入，否则会错位
+            // deband 没有 threshold 位置参数，必须按 1thr~4thr 命名传入，否则会错位。
+            // 参数钳制：threshold 钳到 ffmpeg deband 上限 0.5（设置页滑杆可到 1.0），
+            // range 钳到 1-64、grain 钳到 0-100；非有限值已在入口校验拦截。
+            val threshold = String.format(
+                Locale.US, "%.4f", deband.threshold.coerceIn(0f, 0.5f)
+            )
             filters.add(
-                "deband=1thr=${deband.threshold}:2thr=${deband.threshold}:" +
-                    "3thr=${deband.threshold}:4thr=${deband.threshold}:" +
-                    "range=${deband.range}:grain=${deband.grain}"
+                "deband=1thr=$threshold:2thr=$threshold:" +
+                    "3thr=$threshold:4thr=$threshold:" +
+                    "range=${deband.range.coerceIn(1, 64)}:" +
+                    "grain=${deband.grain.coerceIn(0, 100)}"
             )
         }
         if (config.filters.gradfun) {
@@ -558,10 +959,14 @@ class MediaProcessor(
     }
 
     private fun buildUserCropFilter(config: AppConfig.FFmpegConfig): String {
-        val cropLeft = config.cropLeft
-        val cropTop = config.cropTop
-        val cropRight = config.cropRight
-        val cropBottom = config.cropBottom
+        // 入口校验已拦截非有限/顺序颠倒的裁剪，这里再钳制到 0-1 做防御
+        val cropLeft = config.cropLeft.coerceIn(0f, 1f)
+        val cropTop = config.cropTop.coerceIn(0f, 1f)
+        val cropRight = config.cropRight.coerceIn(0f, 1f)
+        val cropBottom = config.cropBottom.coerceIn(0f, 1f)
+        if (cropRight <= cropLeft || cropBottom <= cropTop) {
+            return ""
+        }
 
         if (cropLeft <= 0.001f && cropTop <= 0.001f && cropRight >= 0.999f && cropBottom >= 0.999f) {
             return ""
@@ -578,101 +983,57 @@ class MediaProcessor(
     }
 
     /**
-     * 带超时等待进程结束，超时后强制结束进程并抛出异常。
-     * 返回进程退出码（与原实现一致，调用方据此判断成败）。
-     *
-     * C-S1：Process.waitFor(timeout, TimeUnit) 是 API 26+ 方法，minSdk 21 的
-     * Android 5.0–7.1 调用会抛 NoSuchMethodError（Error，catch Exception 接不住）。
-     * 故 API 26+ 用原方法，低版本轮询 exitValue() 做兼容等待。
+     * 并行结束一组进程：先全部 destroy，宽限后对仍存活者强杀再等一轮。
+     * 强杀 destroyForcibly 是 API 26+，低版本回退为再次 destroy 并轮询等待
+     * （C-S1 兼容，不调用 API 26+ 的 waitFor(timeout, TimeUnit)）。
      */
-    private fun waitForOrTimeout(process: Process?, timeoutMs: Long, name: String): Int {
-        if (process == null) {
-            throw VideoConverter.ConversionException("$name 进程未启动", ConversionStage.GIF_GENERATION)
-        }
-        val finished = try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
-            } else {
-                awaitExitCompat(process, timeoutMs)
-            }
-        } catch (e: InterruptedException) {
-            // 恢复中断标志，并结束子进程，避免留下孤儿进程
-            Thread.currentThread().interrupt()
-            destroyAndWait(process)
-            throw VideoConverter.ConversionException(
-                "$name 等待被中断",
-                ConversionStage.GIF_GENERATION
-            )
-        }
-        if (!finished) {
-            destroyAndWait(process)
-            throw VideoConverter.ConversionException(
-                "$name 执行超时（${timeoutMs / 1000}秒）",
-                ConversionStage.GIF_GENERATION
-            )
-        }
-        return process.exitValue()
-    }
-
-    /**
-     * API 26 以下的兼容等待：轮询 exitValue()，进程未结束时抛
-     * IllegalThreadStateException，捕获后短暂 sleep 直至超时。
-     * 进程在超时前结束返回 true，超时返回 false；
-     * 等待被中断时恢复中断标志并抛 InterruptedException，由调用方处理。
-     */
-    private fun awaitExitCompat(process: Process, timeoutMs: Long): Boolean {
-        val deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
-        while (true) {
-            try {
-                process.exitValue()
-                return true
-            } catch (e: IllegalThreadStateException) {
-                val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime())
-                if (remainingMs <= 0L) {
-                    return false
-                }
-                try {
-                    Thread.sleep(minOf(50L, remainingMs))
-                } catch (ie: InterruptedException) {
-                    Thread.currentThread().interrupt()
-                    throw ie
-                }
-            }
-        }
-    }
-
-    /**
-     * 结束进程并短暂等待其真正退出，必要时再次强杀，避免留下孤儿进程。
-     * 全程用兼容轮询等待，不调用 API 26+ 的 waitFor(timeout, TimeUnit)；
-     * destroyForcibly 同为 API 26+，仅在高版本分支内调用。
-     */
-    private fun destroyAndWait(process: Process) {
-        runCatching { process.destroy() }
-        if (awaitExitQuietly(process, 2000L)) {
+    private fun destroyAllAndWait(processes: List<Process>) {
+        val alive = processes.filter { exitCodeOrNull(it) == null }
+        if (alive.isEmpty()) {
             return
         }
+        alive.forEach { process -> runCatching { process.destroy() } }
+        if (awaitAllExitQuietly(alive, DESTROY_GRACE_MS)) {
+            return
+        }
+        alive.filter { exitCodeOrNull(it) == null }
+            .forEach { process -> forceDestroy(process) }
+        if (!awaitAllExitQuietly(alive, FORCE_KILL_GRACE_MS)) {
+            logger.w("MediaProcessor", "进程在 destroy 后仍未退出")
+        }
+    }
+
+    /** 强杀进程：API 26+ 用 destroyForcibly，低版本只能再次 destroy。 */
+    private fun forceDestroy(process: Process) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             runCatching { process.destroyForcibly() }
         } else {
             runCatching { process.destroy() }
         }
-        if (!awaitExitQuietly(process, 1000L)) {
-            logger.w("MediaProcessor", "进程在 destroy 后仍未退出")
-        }
     }
 
-    /**
-     * destroy 后的短暂等待，不抛异常。
-     * 先清掉中断标志再等（否则 sleep 立即抛异常、等待被跳过、可能留孤儿进程），
-     * 等待结束后恢复中断标志。
-     */
-    private fun awaitExitQuietly(process: Process, timeoutMs: Long): Boolean {
+    /** 等待一组进程全部退出，超时返回 false；不吞中断标志。 */
+    private fun awaitAllExitQuietly(processes: List<Process>, timeoutMs: Long): Boolean {
         var restoreInterrupt = Thread.interrupted()
         try {
-            return awaitExitCompat(process, timeoutMs)
-        } catch (e: InterruptedException) {
-            restoreInterrupt = true
-            return false
+            val deadlineNanos =
+                System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+            while (true) {
+                if (processes.all { exitCodeOrNull(it) != null }) {
+                    return true
+                }
+                val remainingMs =
+                    TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime())
+                if (remainingMs <= 0L) {
+                    return processes.all { exitCodeOrNull(it) != null }
+                }
+                try {
+                    Thread.sleep(minOf(POLL_INTERVAL_MS, remainingMs))
+                } catch (e: InterruptedException) {
+                    restoreInterrupt = true
+                    return processes.all { exitCodeOrNull(it) != null }
+                }
+            }
         } finally {
             if (restoreInterrupt) {
                 Thread.currentThread().interrupt()
@@ -717,7 +1078,7 @@ class MediaProcessor(
         if (tempFile.renameTo(outputFile)) {
             return
         }
-        logger.w("MediaProcessor", "临时文件 rename 失败，改用复制落盘: ${tempFile.absolutePath}")
+        logger.w("MediaProcessor", "临时文件 rename 失败，改用复制落盘: ${tempFile.name}")
         val expectedLength = tempFile.length()
         tempFile.inputStream().use { input ->
             outputFile.outputStream().use { output ->
@@ -731,20 +1092,13 @@ class MediaProcessor(
             )
         }
         if (!tempFile.delete()) {
-            logger.w("MediaProcessor", "删除临时输出文件失败: ${tempFile.absolutePath}")
+            logger.w("MediaProcessor", "删除临时输出文件失败: ${tempFile.name}")
         }
     }
 
     private fun safeInterrupt(thread: Thread?) {
         try {
             thread?.interrupt()
-        } catch (e: Exception) {
-        }
-    }
-    
-    private fun safeDestroy(process: Process?) {
-        try {
-            process?.destroy()
         } catch (e: Exception) {
         }
     }
@@ -756,43 +1110,4 @@ class MediaProcessor(
         }
     }
 
-    private fun validateFilePath(path: String) {
-        if (path.isBlank()) {
-            throw VideoConverter.ConversionException(
-                "文件路径不能为空",
-                ConversionStage.VALIDATION
-            )
-        }
-        
-        val dangerousChars = charArrayOf(';', '|', '&', '`', '$', '<', '>', '?', '*', '[', ']', '{', '}', '\n', '\r', '\t', '\u0000')
-        for (ch in dangerousChars) {
-            if (path.contains(ch)) {
-                logger.e("MediaProcessor", "路径包含危险字符: '$ch' in $path")
-                throw VideoConverter.ConversionException(
-                    "文件路径包含非法字符",
-                    ConversionStage.VALIDATION
-                )
-            }
-        }
-        
-        if (path.contains("..")) {
-            logger.e("MediaProcessor", "路径包含目录遍历: $path")
-            throw VideoConverter.ConversionException(
-                "文件路径包含非法目录遍历",
-                ConversionStage.VALIDATION
-            )
-        }
-        
-        val file = File(path)
-        try {
-            val canonicalPath = file.canonicalPath
-            val normalizedPath = file.normalize().absolutePath
-            
-            if (canonicalPath != normalizedPath) {
-                logger.w("MediaProcessor", "路径规范化不一致: $canonicalPath vs $normalizedPath")
-            }
-        } catch (e: Exception) {
-            logger.w("MediaProcessor", "路径规范化检查失败: ${e.message}")
-        }
-    }
 }
