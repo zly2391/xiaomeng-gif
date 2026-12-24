@@ -154,6 +154,7 @@ class MainActivity : AppCompatActivity() {
         
         setupWindow()
         setContentView(R.layout.activity_main)
+        findViewById<View>(R.id.bottom_bar).applyBottomSystemBarPadding()
 
         logger = Logger.getInstance(this)
         binaryManager = BinaryManager(this)

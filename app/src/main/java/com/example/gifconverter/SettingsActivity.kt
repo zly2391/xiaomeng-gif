@@ -194,6 +194,7 @@ class SettingsActivity : AppCompatActivity() {
         logger.d("SettingsActivity", "onCreate started")
         try {
             setContentView(R.layout.activity_settings)
+            findViewById<View>(R.id.bottom_bar).applyBottomSystemBarPadding()
             logger.d("SettingsActivity", "setContentView completed")
 
             initViews()
