@@ -1,0 +1,61 @@
+FFmpeg version: 9.1
+Source: https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz
+Source SHA256: 1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433
+ABI: arm64-v8a  API level: 21  NDK: 30.0.16248370
+Configure args:
+  --prefix=/home/runner/work/xiaomeng-gif/xiaomeng-gif/third_party/ffmpeg/build/build-arm64-v8a-api21/install
+  --target-os=android
+  --arch=aarch64
+  --cpu=armv8-a
+  --enable-cross-compile
+  --sysroot=/usr/local/lib/android/sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/sysroot
+  --cc=/usr/local/lib/android/sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android21-clang
+  --cxx=/usr/local/lib/android/sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android21-clang++
+  --ar=/usr/local/lib/android/sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar
+  --ranlib=/usr/local/lib/android/sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ranlib
+  --strip=/usr/local/lib/android/sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip
+  --enable-static
+  --disable-shared
+  --enable-pic
+  --enable-pthreads
+  --enable-runtime-cpudetect
+  --enable-asm
+  --enable-gpl
+  --disable-nonfree
+  --disable-version3
+  --disable-autodetect
+  --enable-zlib
+  --enable-ffmpeg
+  --disable-ffplay
+  --disable-ffprobe
+  --disable-doc
+  --disable-debug
+  --disable-network
+  --disable-iconv
+  --disable-avdevice
+  --disable-indevs
+  --disable-outdevs
+  --enable-avcodec
+  --enable-avformat
+  --enable-avfilter
+  --enable-avutil
+  --enable-swscale
+  --enable-swresample
+  --disable-everything
+  --enable-protocol=file,pipe
+  --enable-demuxer=mov,matroska,avi,mpegts,mpegps,flv,asf,ogg,ivf,gif,rm,mxf
+  --enable-decoder=h264,hevc,vp8,vp9,av1,vvc,mpeg4,mpeg2video,mpeg1video,mjpeg,h263,flv,vp6f,vc1,wmv3,theora,prores,dnxhd,gif,png,qtrle,cinepak,rawvideo
+  --enable-parser=h264,hevc,vp8,vp9,av1,vvc,mpeg4video,mpegvideo,mjpeg,vc1,aac,ac3,mpegaudio,opus,vorbis,flac
+  --enable-muxer=yuv4mpegpipe
+  --enable-encoder=rawvideo
+  --enable-bsf=extract_extradata,av1_frame_merge,vp9_superframe,null
+  --enable-filter=buffer,buffersink,format,null,trim,setpts,fps,concat,crop,scale,setsar,transpose,hflip,vflip,eq,hue,colorchannelmixer,hqdn3d,unsharp,deband,gradfun
+  --extra-cflags=-O3 -ffile-prefix-map=/home/runner/work/xiaomeng-gif/xiaomeng-gif/third_party/ffmpeg/build/ffmpeg-9.1=ffmpeg-src -Wdate-time
+  --extra-ldflags=-Wl,-z,max-page-size=16384 -Wl,--build-id=none
+Output: app/src/main/jniLibs/arm64-v8a/libffmpeg.so
+Output size: 8207576 bytes
+Output SHA256: e5e2e56a695dd4bfea38606537af15dba210ed2057c363b7aecc0438c1e2fa86
+DT_NEEDED:
+  libm.so
+  libz.so
+  libc.so
