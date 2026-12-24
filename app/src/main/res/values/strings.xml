@@ -1,0 +1,100 @@
+<resources>
+    <string name="app_name">小萌GIF</string>
+    <string name="processing">处理中...</string>
+    <string name="success">转换成功</string>
+    <string name="error">转换失败</string>
+    <string name="permission_denied">权限被拒绝</string>
+    <string name="select_video_first">请先选择视频</string>
+    <string name="crop">裁剪</string>
+    <string name="close">关闭</string>
+    <string name="confirm">确认</string>
+    <string name="aspect_free">自由</string>
+    <string name="aspect_1_1">1:1</string>
+    <string name="aspect_4_3">4:3</string>
+    <string name="aspect_16_9">16:9</string>
+    <string name="aspect_9_16">9:16</string>
+    <string name="save">保存</string>
+    <string name="crop_done">裁剪完成</string>
+
+    <!-- 主界面 -->
+    <string name="main_empty_title">选择视频开始制作GIF</string>
+    <string name="main_empty_subtitle">支持裁剪、调整参数，制作高质量GIF</string>
+    <string name="main_drag_hint">拖拽视频到此处也可导入</string>
+    <string name="btn_select_video">选择视频</string>
+    <string name="btn_generate_gif">生成GIF</string>
+    <string name="converting">正在转换...</string>
+    <string name="please_wait">请稍候</string>
+    <string name="cancel">取消</string>
+    <string name="settings">设置</string>
+
+    <!-- 设置界面 -->
+    <string name="settings_title">高级设置</string>
+    <string name="action_prev_frame">上一帧</string>
+    <string name="action_next_frame">下一帧</string>
+    <string name="settings_preset_title">参数预设</string>
+    <string name="settings_preset_small">小体积</string>
+    <string name="settings_preset_standard">标准</string>
+    <string name="settings_preset_high">高画质</string>
+    <string name="settings_original_resolution">使用原视频分辨率</string>
+    <string name="settings_ffmpeg_section">FFmpeg 设置</string>
+    <string name="settings_ffmpeg_section_desc">影响视频帧提取质量和速度</string>
+    <string name="settings_scale_algorithm">缩放算法</string>
+    <string name="settings_output_aspect">输出宽高比</string>
+    <string name="settings_threads">滤镜线程数</string>
+    <string name="settings_frame_rate">帧率</string>
+    <string name="settings_resolution">分辨率</string>
+    <string name="settings_denoise_filter">降噪滤镜</string>
+    <string name="settings_denoise_luma_noise">亮度噪声减少量</string>
+    <string name="settings_denoise_chroma_noise">色度噪声减少量</string>
+    <string name="settings_denoise_luma_threshold">亮度阈值</string>
+    <string name="settings_denoise_chroma_threshold">色度阈值</string>
+    <string name="settings_sharpen_filter">锐化滤镜</string>
+    <string name="settings_sharpen_luma_size_x">亮度矩阵大小X</string>
+    <string name="settings_sharpen_luma_size_y">亮度矩阵大小Y</string>
+    <string name="settings_sharpen_luma_amount">亮度锐化强度</string>
+    <string name="settings_sharpen_chroma_size_x">色度矩阵大小X</string>
+    <string name="settings_sharpen_chroma_size_y">色度矩阵大小Y</string>
+    <string name="settings_sharpen_chroma_amount">色度锐化强度</string>
+    <string name="settings_deband_filter">去色带滤镜</string>
+    <string name="settings_deband_threshold">阈值</string>
+    <string name="settings_deband_range">范围</string>
+    <string name="settings_deband_grain">颗粒</string>
+    <string name="settings_color_adjust_filter">调色滤镜</string>
+    <string name="settings_brightness">亮度</string>
+    <string name="settings_contrast">对比度</string>
+    <string name="settings_saturation">饱和度</string>
+    <string name="settings_gamma">伽马</string>
+    <string name="settings_hue">色调</string>
+    <string name="settings_gain">增益</string>
+    <string name="settings_gradfun">渐变修复</string>
+    <string name="settings_gradfun_strength">强度</string>
+    <string name="settings_gradfun_radius">半径</string>
+    <string name="settings_export_section">导出设置</string>
+    <string name="settings_export_section_desc">设置GIF导出文件夹位置</string>
+    <string name="settings_custom_export_path">使用自定义导出路径</string>
+    <string name="settings_default_export_path">使用默认路径</string>
+    <string name="btn_select_export_folder">选择导出文件夹</string>
+    <string name="settings_gifski_section">Gifski 设置</string>
+    <string name="settings_gifski_section_desc">影响GIF生成质量和文件大小</string>
+    <string name="settings_fast_mode">快速模式</string>
+    <string name="settings_playback_speed">播放速度</string>
+    <string name="settings_loop_count">循环次数</string>
+    <string name="settings_infinite">无限</string>
+    <string name="settings_quality">质量</string>
+    <string name="settings_lossy_quality">有损质量</string>
+    <string name="settings_motion_quality">运动质量</string>
+    <string name="btn_reset_settings">恢复默认设置</string>
+    <string name="btn_save_settings">保存设置</string>
+
+    <!-- 视频编辑界面 -->
+    <string name="editor_title">剪辑</string>
+    <string name="editor_split">分割</string>
+    <string name="editor_delete">删除</string>
+
+    <!-- 无障碍操作 -->
+    <string name="action_back">返回</string>
+    <string name="action_undo">撤销</string>
+    <string name="action_redo">重做</string>
+    <string name="action_fullscreen">全屏</string>
+    <string name="action_play">播放</string>
+</resources>

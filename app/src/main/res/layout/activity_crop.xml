@@ -1,0 +1,206 @@
+<?xml version="1.0" encoding="utf-8"?>
+<androidx.appcompat.widget.LinearLayoutCompat
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:background="@color/light"
+    android:fitsSystemWindows="true">
+
+    <!-- 顶部工具栏 -->
+    <androidx.appcompat.widget.LinearLayoutCompat
+        android:layout_width="match_parent"
+        android:layout_height="56dp"
+        android:gravity="center_vertical"
+        android:paddingHorizontal="@dimen/spacing_small">
+
+        <ImageButton
+            android:id="@+id/btn_close"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:src="@drawable/ic_close"
+            app:tint="@color/dark"
+            android:contentDescription="@string/close"/>
+
+        <androidx.appcompat.widget.LinearLayoutCompat
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:gravity="center"
+            android:orientation="vertical">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/crop"
+                android:textSize="@dimen/text_title"
+                android:textStyle="bold"
+                android:textColor="@color/dark"/>
+
+        </androidx.appcompat.widget.LinearLayoutCompat>
+
+        <TextView
+            android:id="@+id/btn_save"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="@dimen/spacing_small"
+            android:paddingHorizontal="@dimen/spacing_medium"
+            android:paddingVertical="@dimen/spacing_small"
+            android:text="@string/save"
+            android:textSize="@dimen/text_button"
+            android:textStyle="bold"
+            android:textColor="@color/dark"
+            android:background="@drawable/save_button_bg"
+            android:clickable="true"
+            android:focusable="true"
+            android:contentDescription="@string/save"/>
+
+    </androidx.appcompat.widget.LinearLayoutCompat>
+
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="1dp"
+        android:background="@color/color_divider"/>
+
+    <!-- 视频预览区域 -->
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:paddingStart="@dimen/spacing_medium"
+        android:paddingEnd="@dimen/spacing_medium"
+        android:paddingTop="@dimen/spacing_small"
+        android:paddingBottom="@dimen/spacing_small"
+        android:background="@color/video_background">
+
+        <!-- 视频 Surface -->
+        <SurfaceView
+            android:id="@+id/surface_view"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:layout_gravity="center"/>
+
+        <!-- 自定义裁剪视图 -->
+        <com.example.gifconverter.editor.CropView
+            android:id="@+id/crop_view"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:layout_gravity="center"/>
+
+        <!-- 播放/暂停按钮 -->
+        <ImageButton
+            android:id="@+id/btn_play_pause"
+            android:layout_width="56dp"
+            android:layout_height="56dp"
+            android:layout_gravity="center"
+            android:src="@drawable/ic_play"
+            android:background="@drawable/play_button_bg"
+            app:tint="@color/white"
+            android:contentDescription="@string/action_play"/>
+
+    </FrameLayout>
+
+    <!-- 底部宽高比选择 -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="12dp"
+        android:paddingBottom="24dp"
+        android:background="@color/light">
+
+        <!-- 宽高比按钮组 -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center"
+            android:weightSum="5">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btn_aspect_free"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="@string/aspect_free"
+                android:textSize="@dimen/text_caption"
+                android:textColor="@color/dark"
+                android:singleLine="true"
+                android:paddingHorizontal="@dimen/spacing_xxsmall"
+                android:paddingVertical="@dimen/spacing_small"
+                app:strokeColor="@color/green_dark"
+                app:cornerRadius="8dp"
+                android:layout_marginHorizontal="@dimen/spacing_xxsmall"/>
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btn_aspect_1_1"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="@string/aspect_1_1"
+                android:textSize="@dimen/text_caption"
+                android:textColor="@color/dark"
+                android:singleLine="true"
+                android:paddingHorizontal="@dimen/spacing_xxsmall"
+                android:paddingVertical="@dimen/spacing_small"
+                app:strokeColor="@color/grey"
+                app:cornerRadius="8dp"
+                android:layout_marginHorizontal="@dimen/spacing_xxsmall"/>
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btn_aspect_4_3"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="@string/aspect_4_3"
+                android:textSize="@dimen/text_caption"
+                android:textColor="@color/dark"
+                android:singleLine="true"
+                android:paddingHorizontal="@dimen/spacing_xxsmall"
+                android:paddingVertical="@dimen/spacing_small"
+                app:strokeColor="@color/grey"
+                app:cornerRadius="8dp"
+                android:layout_marginHorizontal="@dimen/spacing_xxsmall"/>
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btn_aspect_16_9"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="@string/aspect_16_9"
+                android:textSize="@dimen/text_caption"
+                android:textColor="@color/dark"
+                android:singleLine="true"
+                android:paddingHorizontal="@dimen/spacing_xxsmall"
+                android:paddingVertical="@dimen/spacing_small"
+                app:strokeColor="@color/grey"
+                app:cornerRadius="8dp"
+                android:layout_marginHorizontal="@dimen/spacing_xxsmall"/>
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btn_aspect_9_16"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="@string/aspect_9_16"
+                android:textSize="@dimen/text_caption"
+                android:textColor="@color/dark"
+                android:singleLine="true"
+                android:paddingHorizontal="@dimen/spacing_xxsmall"
+                android:paddingVertical="@dimen/spacing_small"
+                app:strokeColor="@color/grey"
+                app:cornerRadius="8dp"
+                android:layout_marginHorizontal="@dimen/spacing_xxsmall"/>
+
+        </LinearLayout>
+
+    </LinearLayout>
+
+</androidx.appcompat.widget.LinearLayoutCompat>

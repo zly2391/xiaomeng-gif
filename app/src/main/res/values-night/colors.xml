@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 深色模式仅覆盖语义色 -->
+    <color name="color_background">#121212</color>
+    <color name="color_surface">#1E1E1E</color>
+    <color name="color_text_primary">#E6E6E6</color>
+    <color name="color_text_secondary">#A8B0B8</color>
+    <color name="color_divider">#2C2C2C</color>
+    <color name="color_accent">#FF8A8A</color>
+</resources>

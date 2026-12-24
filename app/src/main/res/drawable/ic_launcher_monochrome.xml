@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 屏幕为实心，播放三角挖空 -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M41,30h26a9,9 0 0 1 9,9v18a9,9 0 0 1 -9,9h-26a9,9 0 0 1 -9,-9v-18a9,9 0 0 1 9,-9zM48,37L65,48L48,59z" />
+    <!-- 帧指示点 -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M46,74m-3.5,0a3.5,3.5 0 1,0 7,0a3.5,3.5 0 1,0 -7,0M54,74m-3.5,0a3.5,3.5 0 1,0 7,0a3.5,3.5 0 1,0 -7,0M62,74m-3.5,0a3.5,3.5 0 1,0 7,0a3.5,3.5 0 1,0 -7,0" />
+</vector>

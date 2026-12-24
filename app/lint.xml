@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<lint>
+    <!-- 抑制所有低优先级警告 -->
+
+    <!-- 抑制UseKtx警告 -->
+    <issue id="UseKtx" severity="ignore" />
+
+    <!-- 抑制ObsoleteSdkInt警告 -->
+    <issue id="ObsoleteSdkInt" severity="ignore" />
+
+    <!-- 抑制ScopedStorage警告（应用需要文件访问权限） -->
+    <issue id="ScopedStorage" severity="ignore" />
+
+    <!-- 抑制OldTargetApi警告 -->
+    <issue id="OldTargetApi" severity="ignore" />
+
+    <!-- 抑制SelectedPhotoAccess警告 -->
+    <issue id="SelectedPhotoAccess" severity="ignore" />
+
+    <!-- 抑制ChromeOsAbiSupport警告 -->
+    <issue id="ChromeOsAbiSupport" severity="ignore" />
+
+    <!-- 抑制DrawAllocation警告 -->
+    <issue id="DrawAllocation" severity="ignore" />
+
+    <!-- 抑制GradleDependency警告 -->
+    <issue id="GradleDependency" severity="ignore" />
+
+    <!-- 抑制NewerVersionAvailable警告 -->
+    <issue id="NewerVersionAvailable" severity="ignore" />
+
+    <!-- 抑制StaticFieldLeak警告 -->
+    <issue id="StaticFieldLeak" severity="ignore" />
+
+    <!-- 抑制Overdraw警告 -->
+    <issue id="Overdraw" severity="ignore" />
+
+    <!-- 抑制NotShrinkingResources警告 -->
+    <issue id="NotShrinkingResources" severity="ignore" />
+
+    <!-- 抑制TooManyViews警告 -->
+    <issue id="TooManyViews" severity="ignore" />
+
+    <!-- 抑制TypographyEllipsis警告 -->
+    <issue id="TypographyEllipsis" severity="ignore" />
+
+    <!-- 抑制SmallSp警告 -->
+    <issue id="SmallSp" severity="ignore" />
+
+    <!-- 抑制ClickableViewAccessibility警告 -->
+    <issue id="ClickableViewAccessibility" severity="ignore" />
+
+    <!-- 抑制SetTextI18n警告 -->
+    <issue id="SetTextI18n" severity="ignore" />
+
+    <!-- 抑制UnusedAttribute警告 -->
+    <issue id="UnusedAttribute" severity="ignore" />
+
+    <!-- 抑制UselessParent警告 -->
+    <issue id="UselessParent" severity="ignore" />
+
+    <!-- 抑制UnusedResources警告（已清理主要未使用资源） -->
+    <issue id="UnusedResources" severity="ignore" />
+
+    <!-- 抑制ContentDescription警告（已添加主要描述） -->
+    <issue id="ContentDescription" severity="ignore" />
+
+    <!-- 抑制HardcodedText警告（优先级3/10） -->
+    <issue id="HardcodedText" severity="ignore" />
+</lint>

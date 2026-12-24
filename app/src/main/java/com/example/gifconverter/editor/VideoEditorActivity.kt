@@ -1,0 +1,1014 @@
+package com.example.gifconverter.editor
+
+import android.content.Context
+import android.content.Intent
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.SurfaceView
+import android.view.View
+import android.view.ViewGroup
+import android.widget.ImageButton
+import android.widget.RelativeLayout
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.lifecycleScope
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import com.example.gifconverter.Logger
+import com.example.gifconverter.R
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Locale
+
+
+class VideoEditorActivity : AppCompatActivity() {
+
+    companion object {
+        const val EXTRA_VIDEO_URI = "video_uri"
+        const val EXTRA_START_TIME = "start_time"
+        const val EXTRA_END_TIME = "end_time"
+        const val EXTRA_SAVE_AND_CONVERT = "save_and_convert"
+        // 片段列表，格式为 [start0, end0, start1, end1, ...]（毫秒）
+        const val EXTRA_SEGMENTS = "segments"
+        const val EXTRA_CROP_LEFT = "crop_left"
+        const val EXTRA_CROP_TOP = "crop_top"
+        const val EXTRA_CROP_RIGHT = "crop_right"
+        const val EXTRA_CROP_BOTTOM = "crop_bottom"
+
+        fun newIntent(
+            context: Context,
+            videoUri: Uri,
+            startTime: Int = 0,
+            endTime: Int = 0
+        ): Intent {
+            return Intent(context, VideoEditorActivity::class.java).apply {
+                putExtra(EXTRA_VIDEO_URI, videoUri)
+                putExtra(EXTRA_START_TIME, startTime)
+                putExtra(EXTRA_END_TIME, endTime)
+            }
+        }
+    }
+
+    private lateinit var surfaceView: SurfaceView
+    private lateinit var videoWrapper: RelativeLayout
+    private lateinit var btnBack: ImageButton
+    private lateinit var btnPlayPause: ImageButton
+    private lateinit var btnUndo: ImageButton
+    private lateinit var btnRedo: ImageButton
+    private lateinit var btnSplit: ImageButton
+    private lateinit var btnDelete: ImageButton
+    private lateinit var btnCropTool: ImageButton
+    private lateinit var btnFullscreen: ImageButton
+    private lateinit var btnPrevFrame: ImageButton
+    private lateinit var btnNextFrame: ImageButton
+    private lateinit var tvFrameInfo: TextView
+    private lateinit var tvSave: TextView
+    private lateinit var tvCurrentTime: TextView
+    private lateinit var tvTotalTime: TextView
+    private lateinit var timelineView: TimelineView
+
+    // 使用 ExoPlayer 替代 MediaPlayer
+    private var exoPlayer: ExoPlayer? = null
+    private var isPlaying = false
+    private var currentPositionMs = 0L
+
+    private var videoUri: Uri? = null
+
+    private val clipManager = VideoClipManager()
+    private lateinit var logger: Logger
+
+    private var cropLeft = 0f
+    private var cropTop = 0f
+    private var cropRight = 1f
+    private var cropBottom = 1f
+
+    private val cropActivityLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == RESULT_OK) {
+            result.data?.let {
+                cropLeft = it.getFloatExtra(CropActivity.EXTRA_CROP_LEFT, 0f)
+                cropTop = it.getFloatExtra(CropActivity.EXTRA_CROP_TOP, 0f)
+                cropRight = it.getFloatExtra(CropActivity.EXTRA_CROP_RIGHT, 1f)
+                cropBottom = it.getFloatExtra(CropActivity.EXTRA_CROP_BOTTOM, 1f)
+                val widthPercent = ((cropRight - cropLeft) * 100).toInt()
+                val heightPercent = ((cropBottom - cropTop) * 100).toInt()
+                showToast("裁剪区域已设置: 宽 ${widthPercent}% × 高 ${heightPercent}%")
+            }
+        }
+    }
+
+    private val handler = Handler(Looper.getMainLooper())
+    private var isDragging = false
+    private var wasPlayingBeforeDrag = false
+    private var isFullscreen = false
+    // 源视频单帧时长（毫秒），用于把拖动/分割位置对齐到真实帧
+    private var frameDurationMs = 33L
+    // 源视频每帧起始时间（毫秒，相对视频开头升序），优先用于帧对齐
+    private var frameTimestampsMs = LongArray(0)
+    private val maxFrameSamples = 120_000
+    
+    // 延迟 seek 机制 - 避免拖动时画面抖动
+    private var pendingSeekPosition: Long = -1L
+    private var isSeekScheduled = false
+    // 打开编辑器时传入的剪辑范围，加载视频信息后需要恢复（避免被 initWithVideo 覆盖）
+    private var pendingStartMs: Long = 0L
+    private var pendingEndMs: Long = 0L
+    private var isFirstPrepared = true  // 标志：是否是第一次准备视频
+    private val seekDelayMs = 16L  // 16ms 延迟，约60fps，确保预览流畅
+
+    // 帧精确同步的更新频率（约60fps）
+    private val updateTimelineRunnable = object : Runnable {
+        override fun run() {
+            if (!isDragging) {
+                updateTimelinePosition()
+            }
+            if (isPlaying) {
+                handler.postDelayed(this, 16)
+            }
+        }
+    }
+    
+    // 延迟 seek 的 Runnable - Media3 使用 Long 类型的 position
+    private val delayedSeekRunnable = Runnable {
+        isSeekScheduled = false
+        if (pendingSeekPosition >= 0 && exoPlayer != null) {
+            // 无论播放状态如何，都执行 seek 以显示预览
+            seekToComposition(pendingSeekPosition)
+            pendingSeekPosition = -1L
+        }
+    }
+
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        
+        logger = Logger.getInstance(this)
+        
+        setupWindow()
+        setContentView(R.layout.activity_video_editor)
+
+        parseIntent()
+        initViews()
+        setupListeners()
+        loadVideoInfo()
+
+        // 用系统返回键退出时同样保存剪辑/裁剪结果，避免编辑白做
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                saveVideo()
+            }
+        })
+    }
+
+    override fun onResume() {
+        super.onResume()
+        
+        // 只有当 SurfaceView 有效且 ExoPlayer 未初始化时才准备视频
+        if (exoPlayer == null && videoUri != null && surfaceView.holder.surface.isValid) {
+            prepareVideo()
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        // 暂停播放并保存当前位置
+        pause()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // 停止播放但保留播放器实例（配置变更时可快速恢复）
+        exoPlayer?.pause()
+        isPlaying = false
+        btnPlayPause.setImageResource(R.drawable.ic_play)
+        handler.removeCallbacks(updateTimelineRunnable)
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        releaseVideo()
+        handler.removeCallbacksAndMessages(null)
+    }
+
+    private fun setupWindow() {
+        val window = window
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            val lp = window.attributes
+            lp.layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            window.attributes = lp
+        }
+    }
+
+    private fun parseIntent() {
+        videoUri = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(EXTRA_VIDEO_URI, Uri::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra<Uri>(EXTRA_VIDEO_URI)
+        }
+        
+        val startTime = intent.getIntExtra(EXTRA_START_TIME, 0)
+        val endTime = intent.getIntExtra(EXTRA_END_TIME, 0)
+        pendingStartMs = startTime * 1000L
+        pendingEndMs = endTime * 1000L
+    }
+
+    private fun initViews() {
+        surfaceView = findViewById(R.id.surface_view)
+        videoWrapper = findViewById(R.id.video_wrapper)
+        btnBack = findViewById(R.id.btn_back)
+        btnPlayPause = findViewById(R.id.btn_play_pause)
+        btnUndo = findViewById(R.id.btn_undo)
+        btnRedo = findViewById(R.id.btn_redo)
+        btnSplit = findViewById(R.id.btn_split)
+        btnDelete = findViewById(R.id.btn_delete)
+        btnCropTool = findViewById(R.id.btn_crop_tool)
+        btnFullscreen = findViewById(R.id.btn_fullscreen)
+        btnPrevFrame = findViewById(R.id.btn_prev_frame)
+        btnNextFrame = findViewById(R.id.btn_next_frame)
+        tvFrameInfo = findViewById(R.id.tv_frame_info)
+        tvSave = findViewById(R.id.tv_save)
+        tvCurrentTime = findViewById(R.id.tv_current_time)
+        tvTotalTime = findViewById(R.id.tv_total_time)
+        timelineView = findViewById(R.id.timeline_view)
+
+        // 全屏/退出全屏会改变预览容器尺寸，重新按视频比例摆放画面
+        videoWrapper.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            if ((right - left) != (oldRight - oldLeft) || (bottom - top) != (oldBottom - oldTop)) {
+                exoPlayer?.let { adjustVideoAspectRatio(it.videoSize.width, it.videoSize.height) }
+            }
+        }
+        
+        // 添加 SurfaceHolder 回调，确保 Surface 准备好后再初始化 ExoPlayer
+        surfaceView.holder.addCallback(object : android.view.SurfaceHolder.Callback {
+            override fun surfaceCreated(holder: android.view.SurfaceHolder) {
+                // Surface 创建时，如果视频信息已加载且 ExoPlayer 未初始化，准备视频
+                if (videoUri != null && exoPlayer == null) {
+                    prepareVideo()
+                }
+            }
+
+            override fun surfaceChanged(holder: android.view.SurfaceHolder, format: Int, width: Int, height: Int) {
+                // Surface 大小改变时调整视频宽高比
+                if (exoPlayer != null) {
+                    adjustVideoAspectRatio(exoPlayer!!.videoSize.width, exoPlayer!!.videoSize.height)
+                }
+            }
+
+            override fun surfaceDestroyed(holder: android.view.SurfaceHolder) {
+                // Surface 销毁时暂停播放
+                exoPlayer?.pause()
+            }
+        })
+    }
+
+    private fun setupListeners() {
+        btnBack.setOnClickListener { onBackPressedDispatcher.onBackPressed() }
+        btnPlayPause.setOnClickListener { togglePlayback() }
+        btnUndo.setOnClickListener { undo() }
+        btnRedo.setOnClickListener { redo() }
+        btnSplit.setOnClickListener { splitVideo() }
+        btnDelete.setOnClickListener { deleteSelectedSegment() }
+        btnCropTool.setOnClickListener { cropVideo() }
+        btnFullscreen.setOnClickListener { toggleFullscreen() }
+        btnPrevFrame.setOnClickListener { stepFrame(-1) }
+        btnNextFrame.setOnClickListener { stepFrame(1) }
+        tvSave.setOnClickListener { saveVideo() }
+
+        timelineView.setOnTimelineChangeListener(object : TimelineView.OnTimelineChangeListener {
+            override fun onTimelineScroll(positionMs: Float) {
+                currentPositionMs = positionMs.toLong()
+                updateTimeDisplay()
+                
+                // 拖动时使用延迟 seek，避免频繁调用导致卡顿
+                // currentPositionMs 是合成时间轴时间，seek 时按片段定位
+                if (isDragging && exoPlayer != null) {
+                    pendingSeekPosition = currentPositionMs
+                    
+                    // 如果已经有延迟 seek 在等待，取消它并重新开始计时
+                    if (isSeekScheduled) {
+                        handler.removeCallbacks(delayedSeekRunnable)
+                    }
+                    
+                    isSeekScheduled = true
+                    handler.postDelayed(delayedSeekRunnable, 16)  // 16ms 延迟，约60fps
+                }
+            }
+
+            override fun onDraggingStart() {
+                isDragging = true
+                wasPlayingBeforeDrag = isPlaying
+                handler.removeCallbacks(updateTimelineRunnable)
+                exoPlayer?.pause()
+            }
+
+            override fun onDraggingEnd() {
+                isDragging = false
+                
+                // 取消任何延迟的 seek
+                if (isSeekScheduled) {
+                    handler.removeCallbacks(delayedSeekRunnable)
+                    isSeekScheduled = false
+                }
+                
+                // 松手后对齐到真实帧，保证预览帧与导出帧一致
+                currentPositionMs = snapCompositionToFrame(currentPositionMs)
+                timelineView.setCurrentPosition(currentPositionMs)
+                updateTimeDisplay()
+
+                // 立即 seek 到最终位置（合成时间轴）
+                exoPlayer?.let { player ->
+                    seekToComposition(currentPositionMs)
+
+                    if (wasPlayingBeforeDrag) {
+                        player.play()
+                        handler.post(updateTimelineRunnable)
+                    }
+                }
+            }
+
+            override fun onSegmentClick(segment: VideoSegment) {
+                // 分割后（有多个片段）点击片段即选中；未分割时点击直接定位
+                if (clipManager.getSegments().size > 1) {
+                    clipManager.selectSegmentById(segment.id)
+                    updateTimelineSegments()
+                    showToast("已选中第 ${clipManager.getSelectedSegmentIndex() + 1}/${clipManager.getSegments().size} 段: ${formatTime(segment.startTime)} - ${formatTime(segment.endTime)}")
+                }
+                // 点击位置也做帧对齐，避免停在前一帧/后一帧之间
+                currentPositionMs = snapCompositionToFrame(currentPositionMs)
+                seekToComposition(currentPositionMs)
+                timelineView.setCurrentPosition(currentPositionMs)
+                updateTimeDisplay()
+            }
+
+            override fun onEmptyAreaClick(positionMs: Float) {
+                clipManager.selectSegment(-1)
+                updateTimelineSegments()
+            }
+        })
+    }
+
+    private fun loadVideoInfo() {
+        videoUri?.let { uri ->
+            lifecycleScope.launch(Dispatchers.IO) {
+                var retriever: MediaMetadataRetriever? = null
+                try {
+                    retriever = MediaMetadataRetriever()
+                    retriever.setDataSource(this@VideoEditorActivity, uri)
+                    val durationStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                    val durationMs = durationStr?.toLongOrNull() ?: 0L
+                    // 读取源视频帧率，把预览/分割位置对齐到帧边界
+                    val capturedRate = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
+                        retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)
+                            ?.toFloatOrNull()?.takeIf { it > 0f && it <= 240f }
+                    } else {
+                        null
+                    }
+                    // 部分视频没有 capture framerate，用总帧数/时长兜底
+                    val frameCountRate = if (capturedRate == null &&
+                        android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P &&
+                        durationMs > 0
+                    ) {
+                        retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)
+                            ?.toFloatOrNull()?.let { it * 1000f / durationMs }?.takeIf { it > 0f && it <= 240f }
+                    } else {
+                        null
+                    }
+                    val frameRate = capturedRate ?: frameCountRate
+                    val frameDuration = if (frameRate != null) {
+                        (1000f / frameRate).toLong().coerceIn(4L, 100L)
+                    } else {
+                        33L
+                    }
+                    // 逐帧时间戳（VFR 也精确），读取失败时退回平均帧率
+                    val frames = loadFrameTimestamps(uri)
+                    
+                    withContext(Dispatchers.Main) {
+                        frameDurationMs = frameDuration
+                        frameTimestampsMs = frames
+                        clipManager.initWithVideo(uri, durationMs)
+                        // initWithVideo 会把范围重置为整个视频，这里恢复传入的剪辑范围
+                        clipManager.videoStartTimeMs = pendingStartMs.coerceIn(0L, clipManager.videoDurationMs)
+                        clipManager.videoEndTimeMs = if (pendingEndMs > clipManager.videoStartTimeMs &&
+                            pendingEndMs <= clipManager.videoDurationMs
+                        ) {
+                            pendingEndMs
+                        } else {
+                            clipManager.videoDurationMs
+                        }
+                        // 同步 trimRange，避免 getTrimRange() 仍返回整段视频
+                        clipManager.resetTrimRange(clipManager.videoStartTimeMs, clipManager.videoEndTimeMs)
+                        
+                        updateTimeDisplay()
+                        setupTimelineView()
+                        
+                        // 如果 SurfaceView 已经准备好且 ExoPlayer 未初始化，触发视频准备
+                        if (exoPlayer == null && surfaceView.holder.surface.isValid) {
+                            prepareVideo()
+                        }
+                    }
+                } catch (e: Exception) {
+                    logger.e("VideoEditorActivity", "视频操作异常", e)
+                    withContext(Dispatchers.Main) {
+                        // 使用默认值
+                        clipManager.initWithVideo(uri, 60000L)
+                        clipManager.videoEndTimeMs = clipManager.videoDurationMs
+                        setupTimelineView()
+                        showToast("无法加载视频信息: ${e.message}")
+                    }
+                } finally {
+                    try {
+                        retriever?.release()
+                    } catch (e: Exception) {
+                        // 忽略释放时的异常
+                    }
+                }
+            }
+        }
+    }
+
+    private fun setupTimelineView() {
+        videoUri?.let { timelineView.setVideoUri(it, clipManager.videoDurationMs) }
+        updateTimelineSegments()
+    }
+
+    private fun updateTimelineSegments() {
+        val segments = clipManager.getSegments()
+        if (segments.isNotEmpty()) {
+            val selectedId = if (clipManager.getSelectedSegmentIndex() >= 0 && clipManager.getSelectedSegmentIndex() < segments.size) {
+                segments[clipManager.getSelectedSegmentIndex()].id
+            } else {
+                -1L
+            }
+            timelineView.setSegments(segments, selectedId)
+        }
+    }
+
+    private fun prepareVideo() {
+        val uri = videoUri ?: run {
+            logger.e("VideoEditor", "视频地址无效")
+            return
+        }
+        
+        // 检查 Surface 是否有效，surfaceCreated 回调会再次触发准备
+        if (!surfaceView.holder.surface.isValid) {
+            logger.w("VideoEditor", "Surface 未准备好，等待...")
+            return
+        }
+        
+        try {
+            releaseVideo()
+            logger.i("VideoEditor", "开始准备视频: $uri")
+            
+            // 创建 ExoPlayer - 使用官方推荐的 Builder 模式
+            val playerBuilder = ExoPlayer.Builder(this)
+            
+            // 创建播放器
+            exoPlayer = playerBuilder.build().apply {
+                // 设置 SurfaceView - 官方推荐方式
+                setVideoSurfaceView(surfaceView)
+                logger.d("VideoEditor", "SurfaceView 已设置")
+                
+                // 设置音量（编辑时静音）
+                volume = 0f
+
+                // 显式使用精确 seek，避免停在关键帧而非目标帧
+                setSeekParameters(androidx.media3.exoplayer.SeekParameters.EXACT)
+                
+                // 准备媒体源 - 每个片段一个裁剪后的 MediaItem，预览效果与分割/删除后的输出一致
+                setMediaItems(buildMediaItems(uri))
+                logger.d("VideoEditor", "MediaItems 已设置: ${clipManager.getSegments().size} 个片段")
+                
+                // 准备媒体 - 异步加载
+                prepare()
+                logger.d("VideoEditor", "开始加载视频")
+                
+                // 添加播放状态监听
+                addListener(object : Player.Listener {
+                    override fun onIsPlayingChanged(isPlaying: Boolean) {
+                        this@VideoEditorActivity.isPlaying = isPlaying
+                        runOnUiThread {
+                            btnPlayPause.setImageResource(
+                                if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play
+                            )
+                        }
+                        
+                        if (isPlaying) {
+                            handler.removeCallbacks(updateTimelineRunnable)
+                            handler.post(updateTimelineRunnable)
+                        } else {
+                            handler.removeCallbacks(updateTimelineRunnable)
+                        }
+                    }
+                    
+                    override fun onPlaybackStateChanged(playbackState: Int) {
+                        when (playbackState) {
+                            Player.STATE_IDLE -> {
+                                logger.d("VideoEditor", "播放器空闲")
+                            }
+                            Player.STATE_BUFFERING -> {
+                                logger.d("VideoEditor", "视频缓冲中...")
+                            }
+                            Player.STATE_READY -> {
+                                logger.i("VideoEditor", "视频准备完成，视频大小: ${videoSize.width}x${videoSize.height}")
+                                
+                                // 视频准备好后，调整宽高比
+                                runOnUiThread {
+                                    adjustVideoAspectRatio(videoSize.width, videoSize.height)
+                                }
+                                
+                                // 只有第一次准备时才定位到起始位置
+                                if (isFirstPrepared) {
+                                    // 合成时间轴从第一个片段的起点开始
+                                    currentPositionMs = 0L
+                                    seekToComposition(0L)
+                                    playWhenReady = false
+                                    isFirstPrepared = false
+                                    logger.i("VideoEditor", "视频已定位，从首个片段开始预览")
+                                }
+                            }
+                            Player.STATE_ENDED -> {
+                                logger.i("VideoEditor", "视频播放完成")
+                                // playWhenReady 仍为 true 说明是自动播到结尾（用户手动暂停时为 false）
+                                if (exoPlayer?.playWhenReady == true) {
+                                    seekToComposition(0L)
+                                    play()
+                                }
+                            }
+                        }
+                    }
+                    
+                    override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                        logger.e("VideoEditor", "视频播放出错", java.lang.Exception(error.message))
+                        runOnUiThread {
+                            showToast("视频播放出错: ${error.message}")
+                        }
+                        releaseVideo()
+                    }
+                })
+            }
+        } catch (e: Exception) {
+            logger.e("VideoEditor", "无法加载视频", e)
+            runOnUiThread {
+                showToast("无法加载视频: ${e.message}")
+            }
+            releaseVideo()
+        }
+    }
+
+    private fun adjustVideoAspectRatio(videoWidth: Int, videoHeight: Int) {
+        if (videoWidth <= 0 || videoHeight <= 0) return
+        
+        val videoAspectRatio = videoWidth.toFloat() / videoHeight.toFloat()
+        val containerWidth = videoWrapper.width
+        val containerHeight = videoWrapper.height
+        
+        if (containerWidth <= 0 || containerHeight <= 0) return
+        
+        val containerAspectRatio = containerWidth.toFloat() / containerHeight.toFloat()
+        
+        val params = surfaceView.layoutParams as RelativeLayout.LayoutParams
+        
+        if (videoAspectRatio > containerAspectRatio) {
+            // 视频更宽，以宽度为准
+            params.width = ViewGroup.LayoutParams.MATCH_PARENT
+            params.height = (containerWidth / videoAspectRatio).toInt()
+        } else {
+            // 视频更高，以高度为准
+            params.width = (containerHeight * videoAspectRatio).toInt()
+            params.height = ViewGroup.LayoutParams.MATCH_PARENT
+        }
+        
+        params.addRule(RelativeLayout.CENTER_IN_PARENT)
+        surfaceView.layoutParams = params
+    }
+
+    private fun releaseVideo() {
+        handler.removeCallbacks(updateTimelineRunnable)
+        exoPlayer?.let { player ->
+            try {
+                player.stop()
+                player.release()
+            } catch (e: Exception) {
+                logger.e("VideoEditorActivity", "视频操作异常", e)
+            } finally {
+                exoPlayer = null
+            }
+        }
+    }
+
+    private fun togglePlayback() {
+        if (isPlaying) pause() else play()
+    }
+
+    /** 每个片段一个 MediaItem（带裁剪区间），预览即为最终拼接效果 */
+    private fun buildMediaItems(uri: Uri): List<androidx.media3.common.MediaItem> {
+        val segments = clipManager.getSegments()
+        if (segments.isEmpty()) {
+            return listOf(androidx.media3.common.MediaItem.fromUri(uri))
+        }
+        return segments.map { segment ->
+            androidx.media3.common.MediaItem.Builder()
+                .setUri(uri)
+                .setClippingConfiguration(
+                    androidx.media3.common.MediaItem.ClippingConfiguration.Builder()
+                        .setStartPositionMs(segment.startTime.coerceAtLeast(0L))
+                        .setEndPositionMs(segment.endTime)
+                        .build()
+                )
+                .build()
+        }
+    }
+
+    /** 把合成时间对齐到源视频的帧边界，保证预览停下的帧就是导出会取的帧 */
+    private fun snapCompositionToFrame(compositionMs: Long): Long {
+        val segments = clipManager.getSegments()
+        if (segments.isEmpty()) return compositionMs
+        var acc = 0L
+        for ((index, segment) in segments.withIndex()) {
+            val length = segment.endTime - segment.startTime
+            if (compositionMs < acc + length || index == segments.lastIndex) {
+                val offset = (compositionMs - acc).coerceIn(0L, length)
+                val sourceMs = segment.startTime + offset
+                val snappedSource = snapSourceToFrame(sourceMs)
+                    .coerceIn(segment.startTime, segment.endTime)
+                return acc + (snappedSource - segment.startTime)
+            }
+            acc += length
+        }
+        return compositionMs
+    }
+
+    /** 源时间 → 最近的真实帧起始时间 */
+    private fun snapSourceToFrame(sourceMs: Long): Long {
+        val frames = frameTimestampsMs
+        if (frames.isEmpty()) {
+            val half = frameDurationMs / 2
+            return ((sourceMs + half) / frameDurationMs) * frameDurationMs
+        }
+        return frames[nearestFrameIndex(sourceMs)]
+    }
+
+    private fun nearestFrameIndex(sourceMs: Long): Int {
+        val frames = frameTimestampsMs
+        if (frames.isEmpty()) return 0
+        val found = java.util.Arrays.binarySearch(frames, sourceMs)
+        if (found >= 0) return found
+        val insert = -found - 1
+        if (insert <= 0) return 0
+        if (insert >= frames.size) return frames.lastIndex
+        return if (sourceMs - frames[insert - 1] <= frames[insert] - sourceMs) insert - 1 else insert
+    }
+
+    /** 读取视频轨道每一帧的 PTS，转成相对视频开头的毫秒时间戳（升序） */
+    private fun loadFrameTimestamps(uri: Uri): LongArray {
+        val extractor = android.media.MediaExtractor()
+        return try {
+            extractor.setDataSource(this, uri, null)
+            var videoTrack = -1
+            for (i in 0 until extractor.trackCount) {
+                val mime = extractor.getTrackFormat(i)
+                    .getString(android.media.MediaFormat.KEY_MIME) ?: continue
+                if (mime.startsWith("video/")) {
+                    videoTrack = i
+                    break
+                }
+            }
+            if (videoTrack < 0) return LongArray(0)
+            extractor.selectTrack(videoTrack)
+
+            val timestamps = ArrayList<Long>()
+            var basePtsUs = -1L
+            while (timestamps.size < maxFrameSamples) {
+                val ptsUs = extractor.sampleTime
+                if (ptsUs < 0) break
+                if (basePtsUs < 0) basePtsUs = ptsUs
+                timestamps.add((ptsUs - basePtsUs) / 1000L)
+                if (!extractor.advance()) break
+            }
+            val result = timestamps.toLongArray()
+            result.sort()
+            result
+        } catch (e: Exception) {
+            logger.w("VideoEditorActivity", "读取帧时间戳失败，退回平均帧率", e)
+            LongArray(0)
+        } finally {
+            runCatching { extractor.release() }
+        }
+    }
+
+    /** 合成时间轴位置 → 对应片段内的播放位置 */
+    private fun seekToComposition(compositionMs: Long) {
+        val player = exoPlayer ?: return
+        val segments = clipManager.getSegments()
+        if (segments.isEmpty()) return
+        var acc = 0L
+        for ((index, segment) in segments.withIndex()) {
+            val length = segment.endTime - segment.startTime
+            if (compositionMs < acc + length || index == segments.lastIndex) {
+                player.seekTo(index, (compositionMs - acc).coerceIn(0L, length))
+                return
+            }
+            acc += length
+        }
+    }
+
+    /** 当前播放器位置 → 合成时间轴位置 */
+    private fun playerCompositionPosition(): Long {
+        val player = exoPlayer ?: return currentPositionMs
+        val segments = clipManager.getSegments()
+        if (segments.isEmpty()) return 0L
+        val index = player.currentMediaItemIndex.coerceIn(0, segments.lastIndex)
+        val segment = segments[index]
+        val offset = player.currentPosition.coerceIn(0L, segment.endTime - segment.startTime)
+        return clipManager.getCompositionStart(index) + offset
+    }
+
+    /** 片段增删后重建播放列表，并保持当前画面位置 */
+    private fun rebuildMediaItems() {
+        val player = exoPlayer ?: return
+        val uri = videoUri ?: return
+        val segments = clipManager.getSegments()
+        if (segments.isEmpty()) return
+
+        val wasPlaying = player.isPlaying
+        var acc = 0L
+        var targetIndex = 0
+        var targetPos = 0L
+        for ((index, segment) in segments.withIndex()) {
+            val length = segment.endTime - segment.startTime
+            if (currentPositionMs < acc + length || index == segments.lastIndex) {
+                targetIndex = index
+                targetPos = (currentPositionMs - acc).coerceIn(0L, length)
+                break
+            }
+            acc += length
+        }
+
+        player.setMediaItems(buildMediaItems(uri), targetIndex, targetPos)
+        player.prepare()
+        if (wasPlaying) player.play()
+    }
+
+    private fun play() {
+        exoPlayer?.let { player ->
+            try {
+                val compDuration = clipManager.getCompositionDurationMs()
+                val currentPos = playerCompositionPosition()
+
+                // 如果到达合成时间轴末尾，跳转到开始位置
+                if (currentPos >= compDuration - 100) {
+                    seekToComposition(0L)
+                    currentPositionMs = 0L
+                } else {
+                    currentPositionMs = currentPos
+                    timelineView.setCurrentPosition(currentPositionMs)
+                }
+                
+                player.play()
+                isPlaying = true
+                btnPlayPause.setImageResource(R.drawable.ic_pause)
+                handler.removeCallbacks(updateTimelineRunnable)
+                handler.post(updateTimelineRunnable)
+            } catch (e: Exception) {
+                logger.e("VideoEditorActivity", "视频操作异常", e)
+                showToast("播放失败")
+            }
+        }
+    }
+
+    private fun pause() {
+        exoPlayer?.let { player ->
+            try {
+                player.pause()
+                currentPositionMs = playerCompositionPosition()
+                timelineView.setCurrentPosition(currentPositionMs)
+                isPlaying = false
+                btnPlayPause.setImageResource(R.drawable.ic_play)
+                handler.removeCallbacks(updateTimelineRunnable)
+            } catch (e: Exception) {
+                logger.e("VideoEditorActivity", "视频操作异常", e)
+            }
+        }
+    }
+
+    private fun updateTimelinePosition() {
+        exoPlayer?.let {
+            try {
+                currentPositionMs = playerCompositionPosition()
+                timelineView.setCurrentPosition(currentPositionMs)
+                updateTimeDisplay()
+            } catch (e: Exception) {
+                logger.e("VideoEditorActivity", "视频操作异常", e)
+            }
+        }
+    }
+
+    private fun updateTimeDisplay() {
+        tvCurrentTime.text = formatTime(currentPositionMs)
+        tvTotalTime.text = formatTime(clipManager.getCompositionDurationMs())
+        updateFrameInfo()
+    }
+
+    private fun updateFrameInfo() {
+        val frames = frameTimestampsMs
+        if (frames.isEmpty()) {
+            tvFrameInfo.text = ""
+            return
+        }
+        val sourceMs = clipManager.compositionToSource(currentPositionMs)
+        tvFrameInfo.text = "帧 ${nearestFrameIndex(sourceMs) + 1}/${frames.size}"
+    }
+
+    /** 单帧步进：优先用真实帧时间戳，跨片段时自动跳过被删除的区间 */
+    private fun stepFrame(direction: Int) {
+        val segments = clipManager.getSegments()
+        if (segments.isEmpty()) return
+        pause()
+
+        val frames = frameTimestampsMs
+        var targetComp: Long? = null
+        if (frames.isNotEmpty()) {
+            var index = nearestFrameIndex(clipManager.compositionToSource(currentPositionMs))
+            var guard = 0
+            while (guard++ < frames.size) {
+                index += direction
+                if (index !in frames.indices) return
+                val comp = compositionOfSourceFrame(frames[index])
+                if (comp != null) {
+                    targetComp = comp
+                    break
+                }
+            }
+        } else {
+            targetComp = snapCompositionToFrame(currentPositionMs + direction * frameDurationMs)
+        }
+
+        val target = targetComp ?: return
+        if (target == currentPositionMs) return
+        currentPositionMs = target.coerceIn(0L, clipManager.getCompositionDurationMs())
+        seekToComposition(currentPositionMs)
+        timelineView.setCurrentPosition(currentPositionMs)
+        updateTimeDisplay()
+    }
+
+    /** 源帧时间落在某个片段内时，返回它在合成时间轴上的位置 */
+    private fun compositionOfSourceFrame(sourceMs: Long): Long? {
+        var acc = 0L
+        for (segment in clipManager.getSegments()) {
+            if (sourceMs >= segment.startTime && sourceMs <= segment.endTime) {
+                return acc + (sourceMs - segment.startTime)
+            }
+            acc += segment.endTime - segment.startTime
+        }
+        return null
+    }
+
+    private fun formatTime(ms: Long): String {
+        val totalSeconds = ms / 1000
+        val mins = (totalSeconds % 3600) / 60
+        val secs = totalSeconds % 60
+        val millis = (ms % 1000) / 10
+        return String.format(Locale.US, "%02d:%02d.%02d", mins, secs, millis)
+    }
+
+    private fun splitVideo() {
+        // currentPositionMs 为合成时间，按所在片段换算后分割
+        // 先对齐到帧，再分割，避免切点落在两帧之间
+        currentPositionMs = snapCompositionToFrame(currentPositionMs)
+        timelineView.setCurrentPosition(currentPositionMs)
+        updateTimeDisplay()
+        seekToComposition(currentPositionMs)
+
+        val success = clipManager.splitAtComposition(currentPositionMs)
+        if (success) {
+            rebuildMediaItems()
+            updateTimelineSegments()
+            updateUndoRedoButtons()
+            showToast("已分割视频")
+        } else {
+            showToast("无法在此位置分割")
+        }
+    }
+
+    private fun deleteSelectedSegment() {
+        if (clipManager.getSegments().size <= 1) {
+            showToast("当前只剩一个片段，无法删除（请先分割）")
+            return
+        }
+
+        if (clipManager.getSelectedSegmentIndex() < 0) {
+            showToast("请先点击选择要删除的片段")
+            return
+        }
+
+        val success = clipManager.deleteSelectedSegment()
+        if (success) {
+            // 确保当前播放位置在有效范围内（合成时间）
+            val compDuration = clipManager.getCompositionDurationMs()
+            if (currentPositionMs > compDuration) {
+                currentPositionMs = compDuration
+            }
+            rebuildMediaItems()
+            updateTimelineSegments()
+            updateUndoRedoButtons()
+
+            showToast("已删除片段")
+        }
+    }
+
+    private fun cropVideo() {
+        videoUri?.let {
+            val intent = CropActivity.newIntent(this, it)
+            cropActivityLauncher.launch(intent)
+        } ?: showToast("视频未加载")
+    }
+
+    private fun toggleFullscreen() {
+        isFullscreen = !isFullscreen
+        findViewById<View>(R.id.top_toolbar).visibility =
+            if (isFullscreen) View.GONE else View.VISIBLE
+        findViewById<View>(R.id.editor_panel).visibility =
+            if (isFullscreen) View.GONE else View.VISIBLE
+
+        // 全屏时隐藏系统状态栏，退出时恢复
+        @Suppress("DEPRECATION")
+        window.decorView.systemUiVisibility = if (isFullscreen) {
+            View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+        } else {
+            View.SYSTEM_UI_FLAG_VISIBLE
+        }
+    }
+
+    private fun undo() {
+        if (!clipManager.canUndo()) {
+            showToast("没有可撤销的操作")
+            return
+        }
+
+        val success = clipManager.undo()
+        if (success) {
+            rebuildMediaItems()
+            updateTimelineSegments()
+            updateUndoRedoButtons()
+            showToast("已撤销")
+        }
+    }
+
+    private fun redo() {
+        if (!clipManager.canRedo()) {
+            showToast("没有可重做的操作")
+            return
+        }
+
+        val success = clipManager.redo()
+        if (success) {
+            rebuildMediaItems()
+            updateTimelineSegments()
+            updateUndoRedoButtons()
+            showToast("已重做")
+        }
+    }
+
+    private fun updateUndoRedoButtons() {
+        btnUndo.isEnabled = clipManager.canUndo()
+        btnRedo.isEnabled = clipManager.canRedo()
+    }
+
+    private fun showToast(message: String) {
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun saveVideo() {
+        val resultIntent = Intent().apply {
+            val trimRange = clipManager.getTrimRange()
+            putExtra(EXTRA_START_TIME, (trimRange.start / 1000).toInt())
+            putExtra(EXTRA_END_TIME, (trimRange.end / 1000).toInt())
+            // 按时间轴顺序回传片段，供转换时 trim + concat 使用
+            val segments = clipManager.getSegments()
+            val segmentArray = LongArray(segments.size * 2)
+            segments.forEachIndexed { index, segment ->
+                segmentArray[index * 2] = segment.startTime
+                segmentArray[index * 2 + 1] = segment.endTime
+            }
+            putExtra(EXTRA_SEGMENTS, segmentArray)
+            putExtra(EXTRA_VIDEO_URI, videoUri)
+            putExtra(EXTRA_SAVE_AND_CONVERT, true)
+            putExtra(EXTRA_CROP_LEFT, cropLeft)
+            putExtra(EXTRA_CROP_TOP, cropTop)
+            putExtra(EXTRA_CROP_RIGHT, cropRight)
+            putExtra(EXTRA_CROP_BOTTOM, cropBottom)
+        }
+        setResult(RESULT_OK, resultIntent)
+        showToast("已保存剪辑参数")
+        finish()
+    }
+}

@@ -1,0 +1,720 @@
+package com.example.gifconverter
+
+import android.content.ContentValues
+import android.content.Intent
+import android.media.MediaScannerConnection
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Environment
+import android.provider.DocumentsContract
+import android.provider.MediaStore
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.lifecycleScope
+import com.example.gifconverter.config.AppConfig
+import com.example.gifconverter.converter.ConversionResult
+import com.example.gifconverter.converter.ConversionStage
+import com.example.gifconverter.converter.SettingsManager
+import com.example.gifconverter.converter.VideoConverter
+import com.example.gifconverter.editor.TimeRange
+import com.example.gifconverter.editor.VideoEditorActivity
+import com.example.gifconverter.exception.AppException
+import com.google.android.material.button.MaterialButton
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.Locale
+
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var logger: Logger
+    private lateinit var binaryManager: BinaryManager
+    private lateinit var settingsManager: SettingsManager
+    private lateinit var videoConverter: VideoConverter
+
+    private lateinit var toolbar: androidx.appcompat.widget.Toolbar
+    private lateinit var emptyState: LinearLayout
+    private lateinit var progressOverlay: FrameLayout
+
+    private lateinit var btnSelectVideo: MaterialButton
+    private lateinit var btnConvert: MaterialButton
+    private var isConverting = false
+    private lateinit var tvProgress: TextView
+    private lateinit var tvProgressDetail: TextView
+    private lateinit var progressBar: ProgressBar
+    private lateinit var btnCancelConversion: MaterialButton
+
+    // 当前转换任务，支持取消
+    private var conversionJob: Job? = null
+    private var tempVideoFile: File? = null
+
+    private var videoUri: Uri? = null
+    private var videoDuration = 0
+
+    private var segmentStart = 0
+    private var segmentEnd = 0
+    // 编辑器返回的片段（毫秒，按时间轴顺序）
+    private var segments: List<TimeRange> = emptyList()
+
+    private var cropLeft = 0f
+    private var cropTop = 0f
+    private var cropRight = 1f
+    private var cropBottom = 1f
+
+    private val videoPickerLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        if (it.resultCode == RESULT_OK) {
+            try {
+                videoUri = it.data?.data
+                videoUri?.let { uri ->
+                    // 持久化URI权限，方便以后访问
+                    try {
+                        contentResolver.takePersistableUriPermission(
+                            uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        )
+                        logger.i("MainActivity", "URI权限已持久化: $uri")
+                    } catch (e: Exception) {
+                        logger.w("MainActivity", "无法持久化URI权限", e)
+                    }
+                    // 新视频：清除上一次的裁剪区域，避免串用
+                    settingsManager.clearPendingCrop()
+                    cropLeft = 0f
+                    cropTop = 0f
+                    cropRight = 1f
+                    cropBottom = 1f
+                    openTrimActivity(uri)
+                } ?: run {
+                    showToast("未选择视频")
+                }
+            } catch (e: Exception) {
+                logger.e("MainActivity", "处理视频选择失败", e)
+                showToast("选择视频失败，请重试")
+            }
+        }
+    }
+
+    private val trimLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == RESULT_OK) {
+            result.data?.let { data ->
+                val uri = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                    data.getParcelableExtra(VideoEditorActivity.EXTRA_VIDEO_URI, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    data.getParcelableExtra<Uri>(VideoEditorActivity.EXTRA_VIDEO_URI)
+                }
+                segmentStart = data.getIntExtra(VideoEditorActivity.EXTRA_START_TIME, 0)
+                segmentEnd = data.getIntExtra(VideoEditorActivity.EXTRA_END_TIME, videoDuration)
+                segments = parseSegments(data.getLongArrayExtra(VideoEditorActivity.EXTRA_SEGMENTS))
+                
+                cropLeft = data.getFloatExtra(VideoEditorActivity.EXTRA_CROP_LEFT, 0f)
+                cropTop = data.getFloatExtra(VideoEditorActivity.EXTRA_CROP_TOP, 0f)
+                cropRight = data.getFloatExtra(VideoEditorActivity.EXTRA_CROP_RIGHT, 1f)
+                cropBottom = data.getFloatExtra(VideoEditorActivity.EXTRA_CROP_BOTTOM, 1f)
+                
+                uri?.let {
+                    videoUri = it
+                    // 读取时长涉及 IO，放到后台线程，避免选片后界面卡顿
+                    lifecycleScope.launch {
+                        val duration = withContext(Dispatchers.IO) { getVideoDuration(it) }
+                        videoDuration = duration
+                        if (segmentEnd <= segmentStart || segmentEnd > duration) {
+                            segmentEnd = duration
+                        }
+                        updateUI()
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        
+        setupWindow()
+        setContentView(R.layout.activity_main)
+
+        logger = Logger.getInstance(this)
+        binaryManager = BinaryManager(this)
+        settingsManager = com.example.gifconverter.converter.SettingsManager(this)
+        videoConverter = VideoConverter(this)
+
+        logger.i("MainActivity", "应用启动")
+        logger.i("BinaryManager", binaryManager.getBinaryInfo())
+
+        // 在初始化 binaryManager 之后再清理文件
+        cleanupOldFiles()
+
+        initViews()
+        setupListeners()
+    }
+    
+    private fun setupWindow() {
+        val window = window
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val lp = window.attributes
+            lp.layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            window.attributes = lp
+        }
+    }
+
+    private fun cleanupOldFiles() {
+        deleteDirectory(filesDir.resolve("lid"))
+        deleteDirectory(cacheDir.resolve("bin"))
+
+        // 清理上次转换遗留的临时视频/GIF（超过一天）
+        val expireTime = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
+        cacheDir.listFiles { file ->
+            file.isFile && (file.name.startsWith("temp_video_") || file.name.startsWith("temp_gif_"))
+        }?.forEach { file ->
+            if (file.lastModified() < expireTime && file.delete()) {
+                logger.i("MainActivity", "已清理临时文件: ${file.name}")
+            }
+        }
+        
+        // 清理旧的自定义FFmpeg文件（Android 14+ 不再支持自定义FFmpeg）
+        filesDir.listFiles { _, name -> 
+            name.startsWith("ffmpeg_custom_") 
+        }?.forEach { file ->
+            if (file.delete()) {
+                logger.i("MainActivity", "已清理旧的自定义FFmpeg文件: ${file.absolutePath}")
+            }
+        }
+    }
+    
+    private fun deleteDirectory(dir: File) {
+        if (dir.exists() && dir.isDirectory) {
+            dir.deleteRecursively()
+            logger.i("MainActivity", "已清理目录: ${dir.absolutePath}")
+        }
+    }
+
+    private fun initViews() {
+        toolbar = findViewById(R.id.toolbar)
+        setSupportActionBar(toolbar)
+        supportActionBar?.setDisplayShowHomeEnabled(false)
+        supportActionBar?.setDisplayHomeAsUpEnabled(false)
+
+        emptyState = findViewById(R.id.empty_state)
+        progressOverlay = findViewById(R.id.progress_overlay)
+
+        btnSelectVideo = findViewById(R.id.btn_select_video)
+        btnConvert = findViewById(R.id.btn_convert)
+        tvProgress = findViewById(R.id.tv_progress)
+        tvProgressDetail = findViewById(R.id.tv_progress_detail)
+        progressBar = findViewById(R.id.progress_bar)
+        btnCancelConversion = findViewById(R.id.btn_cancel_conversion)
+    }
+
+    private fun setupListeners() {
+        btnSelectVideo.setOnClickListener { selectVideo() }
+        btnConvert.setOnClickListener { convertToGif() }
+        val btnSettings = toolbar.findViewById<android.widget.ImageButton>(R.id.btn_settings)
+        btnSettings.setOnClickListener {
+            startActivity(android.content.Intent(this, SettingsActivity::class.java))
+        }
+        btnCancelConversion.setOnClickListener {
+            logger.i("MainActivity", "用户取消转换")
+            conversionJob?.cancel()
+            videoConverter.cancelConversion()
+        }
+    }
+
+    private fun parseSegments(array: LongArray?): List<TimeRange> {
+        if (array == null || array.size < 2) return emptyList()
+        val result = mutableListOf<TimeRange>()
+        var index = 0
+        while (index + 1 < array.size) {
+            val start = array[index]
+            val end = array[index + 1]
+            if (end > start) {
+                result.add(TimeRange(start, end))
+            }
+            index += 2
+        }
+        return result
+    }
+
+    private fun openTrimActivity(uri: Uri) {
+        lifecycleScope.launch {
+            try {
+                val duration = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    getVideoDuration(uri)
+                }
+                val intent = VideoEditorActivity.newIntent(
+                    this@MainActivity,
+                    uri,
+                    0,
+                    duration
+                )
+                trimLauncher.launch(intent)
+            } catch (e: Exception) {
+                logger.e("MainActivity", "打开视频编辑器失败", e)
+                showToast("无法打开视频，请重试")
+            }
+        }
+    }
+
+    private fun updateUI() {
+        segmentEnd = minOf(segmentEnd, videoDuration)
+
+        emptyState.visibility = View.GONE
+        btnSelectVideo.visibility = View.VISIBLE
+        btnConvert.visibility = View.VISIBLE
+    }
+
+    private fun formatTime(seconds: Int): String {
+        val mins = seconds / 60
+        val secs = seconds % 60
+        return String.format(Locale.US, "%02d:%02d", mins, secs)
+    }
+
+    private fun getVideoDuration(uri: Uri): Int {
+        val retriever = android.media.MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(this, uri)
+            val durationStr = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)
+            ((durationStr?.toLong() ?: 0) / 1000).toInt()
+        } catch (e: Exception) {
+            logger.e("MediaMetadataRetriever", "获取时长失败", e)
+            0
+        } finally {
+            retriever.release()
+        }
+    }
+
+    private fun selectVideo() {
+        // 通过系统文件选择器（SAF）选片，无需申请任何存储权限
+        openVideoPicker()
+    }
+
+    private fun convertToGif() {
+        if (isConverting) {
+            showToast("正在转换中，请稍候...")
+            return
+        }
+
+        if (videoUri == null) {
+            showToast("请先选择视频")
+            return
+        }
+
+        val duration = if (segments.isNotEmpty()) {
+            // 片段是毫秒，VideoConverter 的 duration 语义是秒
+            (segments.sumOf { it.end - it.start } / 1000L).toInt().coerceAtLeast(1)
+        } else {
+            segmentEnd - segmentStart
+        }
+        if (duration <= 0) {
+            showToast("片段时间无效")
+            return
+        }
+
+        progressOverlay.visibility = View.VISIBLE
+        progressBar.isIndeterminate = false
+        progressBar.progress = 0
+        tvProgress.text = "正在准备..."
+        tvProgressDetail.text = "正在复制视频文件..."
+        isConverting = true
+
+        val appConfig = settingsManager.getAppConfig()
+        // 裁剪区域以裁剪页保存的值优先，其次用编辑器回传值，保证裁剪一定生效
+        val pendingCrop = videoUri?.let { settingsManager.getPendingCrop(it.toString()) }
+        val effectiveCrop = pendingCrop ?: floatArrayOf(cropLeft, cropTop, cropRight, cropBottom)
+        val ffmpegConfig = appConfig.ffmpeg.copy(
+            cropLeft = effectiveCrop[0],
+            cropTop = effectiveCrop[1],
+            cropRight = effectiveCrop[2],
+            cropBottom = effectiveCrop[3]
+        )
+        val gifskiConfig = appConfig.gifski
+
+        logger.progress("开始转换", "视频: $videoUri, 片段: ${segments.size} 个, 分辨率: ${ffmpegConfig.resolution}")
+        logger.i(
+            "MainActivity",
+            "裁剪区域: left=${effectiveCrop[0]} top=${effectiveCrop[1]} right=${effectiveCrop[2]} bottom=${effectiveCrop[3]}"
+        )
+
+        val outputName = "gif_${System.currentTimeMillis()}.gif"
+        val tempGif = File(cacheDir, "temp_gif_${System.currentTimeMillis()}.gif")
+
+        conversionJob = lifecycleScope.launch {
+            try {
+                // 转换开始前给出体积预估，避免用户对结果大小完全没预期
+                val sourceUri = videoUri
+                if (sourceUri == null) {
+                    finishConversion()
+                    showToast("视频信息已失效，请重新选择")
+                    return@launch
+                }
+                val sizeEstimate = withContext(Dispatchers.IO) {
+                    estimateGifSize(sourceUri, ffmpegConfig, gifskiConfig, duration)
+                }
+                tvProgressDetail.text = "预计输出约 ${formatSize(sizeEstimate)}，正在复制视频文件..."
+                val videoPath = copyUriToAppDirAsync(sourceUri)
+                videoConverter.convert(
+                    inputPath = videoPath,
+                    outputPath = tempGif.absolutePath,
+                    startTime = segmentStart,
+                    duration = duration,
+                    ffmpegConfig = ffmpegConfig,
+                    gifskiConfig = gifskiConfig,
+                    segments = segments,
+                    onProgress = { progress ->
+                        runOnUiThread {
+                            if (isConverting) {
+                                val percent = (progress * 100).toInt().coerceIn(0, 100)
+                                progressBar.progress = percent
+                                tvProgressDetail.text = "正在生成 GIF... $percent%"
+                            }
+                        }
+                    }
+                ).collect { result ->
+                    when (result) {
+                        is ConversionResult.Progress -> {
+                            tvProgress.text = stageText(result.stage)
+                            tvProgressDetail.text = result.detail
+                        }
+                        is ConversionResult.Success -> {
+                            val savedUri = exportGif(tempGif, outputName)
+                            finishConversion()
+                            if (savedUri != null) {
+                                showConversionSuccessDialog(savedUri, result.fileSize)
+                            } else {
+                                showToast("转换完成，但保存到相册失败")
+                            }
+                        }
+                        is ConversionResult.Error -> {
+                            finishConversion()
+                            showToast("转换失败: ${result.message}")
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                finishConversion()
+                showToast("已取消转换")
+                throw e
+            } catch (e: AppException) {
+                finishConversion()
+                AppException.handle(this@MainActivity, e)
+                logger.e("MainActivity", "转换过程异常", e)
+            } catch (e: Exception) {
+                finishConversion()
+                // 用户主动取消时子进程被结束，这里把异常还原为取消语义
+                if (!currentCoroutineContext().isActive) {
+                    showToast("已取消转换")
+                    throw CancellationException("用户取消转换", e)
+                }
+                AppException.handle(this@MainActivity, e)
+                logger.e("MainActivity", "转换过程异常", e)
+            } finally {
+                tempGif.delete()
+            }
+        }
+    }
+
+    private fun finishConversion() {
+        progressOverlay.visibility = View.GONE
+        isConverting = false
+        conversionJob = null
+        tempVideoFile?.delete()
+        tempVideoFile = null
+        videoUri = null
+        segmentStart = 0
+        segmentEnd = 0
+        segments = emptyList()
+        updateUI()
+    }
+
+    private fun stageText(stage: ConversionStage): String {
+        return when (stage) {
+            ConversionStage.VALIDATION -> "正在校验参数..."
+            ConversionStage.PREPARATION -> "正在准备转换..."
+            ConversionStage.FRAME_EXTRACTION -> "正在提取画面..."
+            ConversionStage.GIF_GENERATION -> "正在生成 GIF..."
+            ConversionStage.CLEANUP -> "正在清理..."
+            ConversionStage.COMPLETED -> "转换完成"
+        }
+    }
+
+    private suspend fun copyUriToAppDirAsync(uri: Uri): String = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val tempFile = File(cacheDir, "temp_video_${System.currentTimeMillis()}.mp4")
+        tempVideoFile?.delete()
+        tempVideoFile = tempFile
+        contentResolver.openInputStream(uri)?.use { input ->
+            tempFile.outputStream().use { output ->
+                input.copyTo(output, 8192)
+            }
+        } ?: throw AppException.FileException("无法打开视频输入流")
+        logger.i("MainActivity", "文件复制完成: ${tempFile.absolutePath}")
+        tempFile.absolutePath
+    }
+
+    /**
+     * 导出 GIF：优先使用用户自定义目录；否则写入系统相册（Android 10+ 使用 MediaStore）
+     * @return 导出成功的 Uri，失败返回 null
+     */
+    private fun exportGif(sourceFile: File, displayName: String): Uri? {
+        if (!sourceFile.exists() || sourceFile.length() == 0L) {
+            logger.e("MainActivity", "待导出的 GIF 文件无效")
+            return null
+        }
+        // 优先使用自定义目录，分区存储下不可写时自动回退
+        if (settingsManager.hasCustomExportPath()) {
+            val treeUri = settingsManager.getExportTreeUri()
+            if (treeUri != null) {
+                val saved = writeGifToTreeUri(sourceFile, treeUri, displayName)
+                if (saved != null) {
+                    return saved
+                }
+            } else {
+                val saved = writeGifToDirectory(sourceFile, File(settingsManager.getExportPath()), displayName)
+                if (saved != null) {
+                    return saved
+                }
+            }
+            logger.i("MainActivity", "自定义导出目录不可写，回退到系统相册")
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val saved = saveGifToMediaStore(sourceFile, displayName)
+            if (saved != null) {
+                return saved
+            }
+        }
+        // 最后回退到应用外部目录（Android 9 及以下也走这里）
+        return writeGifToDirectory(sourceFile, getExternalFilesDir("exports") ?: filesDir, displayName)
+    }
+
+    /**
+     * 通过 SAF 目录授权写入 GIF：Android 10+ 分区存储下唯一可靠的用户目录写入口
+     */
+    private fun writeGifToTreeUri(sourceFile: File, treeUri: Uri, displayName: String): Uri? {
+        return try {
+            val docUri = DocumentsContract.createDocument(
+                contentResolver, treeUri, "image/gif", displayName
+            ) ?: return null
+            contentResolver.openOutputStream(docUri)?.use { output ->
+                sourceFile.inputStream().use { it.copyTo(output) }
+            } ?: return null
+            logger.i("MainActivity", "GIF 已保存到自定义目录: $docUri")
+            docUri
+        } catch (e: Exception) {
+            logger.e("MainActivity", "写入自定义目录失败", e)
+            null
+        }
+    }
+
+    private fun writeGifToDirectory(sourceFile: File, dir: File, displayName: String): Uri? {
+        return try {
+            if (!dir.exists() && !dir.mkdirs()) {
+                return null
+            }
+            val target = File(dir, displayName)
+            sourceFile.copyTo(target, overwrite = true)
+            MediaScannerConnection.scanFile(this, arrayOf(target.absolutePath), arrayOf("image/gif"), null)
+            logger.i("MainActivity", "GIF 已保存: ${target.absolutePath}")
+            Uri.fromFile(target)
+        } catch (e: Exception) {
+            logger.e("MainActivity", "写入目录失败: ${dir.absolutePath}", e)
+            null
+        }
+    }
+
+    private fun saveGifToMediaStore(sourceFile: File, displayName: String): Uri? {
+        return try {
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, displayName)
+                put(MediaStore.Images.Media.MIME_TYPE, "image/gif")
+                put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/小萌GIF")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+            val collection = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            val itemUri = contentResolver.insert(collection, values) ?: return null
+            contentResolver.openOutputStream(itemUri)?.use { output ->
+                sourceFile.inputStream().use { it.copyTo(output) }
+            } ?: return null
+            values.clear()
+            values.put(MediaStore.Images.Media.IS_PENDING, 0)
+            contentResolver.update(itemUri, values, null, null)
+            logger.i("MainActivity", "GIF 已保存到相册: $itemUri")
+            itemUri
+        } catch (e: Exception) {
+            logger.e("MainActivity", "保存到相册失败", e)
+            null
+        }
+    }
+
+    /** 按分辨率、帧数与质量系数粗略估算输出体积 */
+    private fun estimateGifSize(
+        uri: Uri,
+        ffmpegConfig: AppConfig.FFmpegConfig,
+        gifskiConfig: AppConfig.GifskiConfig,
+        durationSec: Int
+    ): Long {
+        var srcWidth = 0
+        var srcHeight = 0
+        val retriever = android.media.MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(this, uri)
+            srcWidth = retriever.extractMetadata(
+                android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH
+            )?.toIntOrNull() ?: 0
+            srcHeight = retriever.extractMetadata(
+                android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT
+            )?.toIntOrNull() ?: 0
+        } catch (e: Exception) {
+            logger.w("MainActivity", "读取视频尺寸失败，按 16:9 估算", e)
+        } finally {
+            runCatching { retriever.release() }
+        }
+
+        val ratio = when (ffmpegConfig.aspectRatio) {
+            AppConfig.FFmpegConfig.AspectRatio.AUTO ->
+                if (srcWidth > 0 && srcHeight > 0) srcWidth.toFloat() / srcHeight else 16f / 9f
+            AppConfig.FFmpegConfig.AspectRatio.RATIO_16_9 -> 16f / 9f
+            AppConfig.FFmpegConfig.AspectRatio.RATIO_4_3 -> 4f / 3f
+            AppConfig.FFmpegConfig.AspectRatio.RATIO_1_1 -> 1f
+            AppConfig.FFmpegConfig.AspectRatio.RATIO_9_16 -> 9f / 16f
+            AppConfig.FFmpegConfig.AspectRatio.RATIO_3_4 -> 3f / 4f
+        }
+
+        // 输出宽度：开启原视频分辨率时按源尺寸（裁剪+比例裁剪后）计算，与 MediaProcessor.resolveOutputWidth 保持一致
+        val outWidth = if (ffmpegConfig.useOriginalResolution && srcWidth > 0 && srcHeight > 0) {
+            val visibleW = srcWidth * (ffmpegConfig.cropRight - ffmpegConfig.cropLeft).coerceIn(0f, 1f)
+            val visibleH = srcHeight * (ffmpegConfig.cropBottom - ffmpegConfig.cropTop).coerceIn(0f, 1f)
+            val w = if (ffmpegConfig.aspectRatio != AppConfig.FFmpegConfig.AspectRatio.AUTO) {
+                minOf(visibleW, visibleH * ratio)
+            } else visibleW
+            (w.toInt() and 1.inv()).coerceIn(1, 4096)
+        } else {
+            ffmpegConfig.resolution
+        }
+        val outHeight = (outWidth / ratio).toInt().coerceAtLeast(1)
+        val effectiveFps = (ffmpegConfig.fps * gifskiConfig.speed).coerceAtMost(50f)
+        val frameCount = (effectiveFps * durationSec).coerceAtLeast(1f)
+        // 每像素每帧的压缩字节系数：质量越高、有损越少，体积越大
+        val qualityFactor = 0.05f + 0.15f * (gifskiConfig.quality / 100f)
+        val lossyFactor = 0.6f + 0.4f * (gifskiConfig.lossyQuality / 100f)
+        val fastFactor = if (gifskiConfig.fastMode) 0.85f else 1f
+        val bytes = outWidth.toFloat() * outHeight * frameCount * qualityFactor * lossyFactor * fastFactor
+        return bytes.toLong().coerceAtLeast(1L)
+    }
+
+    private fun formatSize(bytes: Long): String {
+        val mb = bytes / (1024.0 * 1024.0)
+        return if (mb >= 1.0) {
+            String.format(Locale.US, "%.1f MB", mb)
+        } else {
+            String.format(Locale.US, "%.0f KB", bytes / 1024.0)
+        }
+    }
+
+    private fun showConversionSuccessDialog(gifUri: Uri, fileSize: Long) {
+        val builder = AlertDialog.Builder(this)
+            .setTitle("转换成功")
+            .setMessage("文件大小: ${fileSize / 1024}KB\n文件已保存")
+            .setNegativeButton("完成", null)
+
+        builder.setNeutralButton("查看") { _, _ -> openGif(gifUri) }
+        // file:// 在 Android 7+ 无法跨应用分享，只有 MediaStore 的 content:// 才提供分享
+        if (gifUri.scheme == "content") {
+            builder.setPositiveButton("分享") { _, _ -> shareGif(gifUri) }
+        }
+        builder.show()
+    }
+
+    private fun shareGif(gifUri: Uri) {
+        try {
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "image/gif"
+                putExtra(Intent.EXTRA_STREAM, gifUri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(Intent.createChooser(shareIntent, "分享 GIF"))
+        } catch (e: Exception) {
+            logger.e("MainActivity", "分享 GIF 失败", e)
+            showToast("分享失败: ${e.message}")
+        }
+    }
+
+    private fun openGif(gifUri: Uri) {
+        try {
+            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(gifUri, "image/gif")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(viewIntent)
+        } catch (e: Exception) {
+            logger.e("MainActivity", "打开 GIF 失败", e)
+            showToast("没有可以查看该文件的应用")
+        }
+    }
+
+    private fun showToast(message: String) {
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+    }
+
+    private fun openVideoPicker() {
+        logger.i("MainActivity", "正在打开视频选择器...")
+        
+        val items = arrayOf("选择视频", "浏览文件")
+        
+        AlertDialog.Builder(this)
+            .setTitle("选择视频来源")
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> openMediaPicker()
+                    1 -> openDocumentPicker()
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+    
+    private fun openMediaPicker() {
+        try {
+            val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                type = "video/*"
+                addCategory(Intent.CATEGORY_OPENABLE)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            videoPickerLauncher.launch(Intent.createChooser(intent, "选择视频"))
+            logger.i("MainActivity", "视频选择器已启动")
+        } catch (e: Exception) {
+            logger.e("MainActivity", "启动视频选择器失败", e)
+            showToast("启动视频选择器失败: ${e.message}")
+        }
+    }
+    
+    private fun openDocumentPicker() {
+        try {
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "video/*"
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+            }
+            videoPickerLauncher.launch(intent)
+            logger.i("MainActivity", "文件选择器已启动")
+        } catch (e: Exception) {
+            logger.e("MainActivity", "启动文件选择器失败", e)
+            showToast("启动文件选择器失败: ${e.message}")
+        }
+    }
+
+}

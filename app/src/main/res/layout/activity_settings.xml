@@ -1,0 +1,1642 @@
+<?xml version="1.0" encoding="utf-8"?>
+<androidx.coordinatorlayout.widget.CoordinatorLayout
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/color_background">
+
+    <!-- 顶部应用栏 -->
+    <com.google.android.material.appbar.AppBarLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@color/primary"
+        android:elevation="4dp">
+
+        <androidx.appcompat.widget.Toolbar
+            android:id="@+id/toolbar"
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            app:title="@string/settings_title"
+            app:titleTextColor="@color/white"
+            app:navigationIcon="@drawable/ic_back"/>
+
+    </com.google.android.material.appbar.AppBarLayout>
+
+    <!-- 主内容区域 -->
+    <androidx.core.widget.NestedScrollView
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        app:layout_behavior="@string/appbar_scrolling_view_behavior"
+        android:fillViewport="true">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:padding="@dimen/spacing_medium">
+
+            <!-- 参数预设 -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:layout_marginBottom="@dimen/spacing_medium">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/settings_preset_title"
+                    android:textSize="@dimen/text_body"
+                    android:textColor="@color/color_text_secondary"
+                    android:layout_marginBottom="@dimen/spacing_small"/>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal"
+                    android:weightSum="3">
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btn_preset_small"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="@string/settings_preset_small"
+                        android:textSize="@dimen/text_caption"
+                        android:singleLine="true"
+                        android:paddingHorizontal="@dimen/spacing_xxsmall"
+                        app:cornerRadius="8dp"
+                        android:layout_marginHorizontal="@dimen/spacing_xxsmall"/>
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btn_preset_standard"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="@string/settings_preset_standard"
+                        android:textSize="@dimen/text_caption"
+                        android:singleLine="true"
+                        android:paddingHorizontal="@dimen/spacing_xxsmall"
+                        app:cornerRadius="8dp"
+                        android:layout_marginHorizontal="@dimen/spacing_xxsmall"/>
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btn_preset_high"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="@string/settings_preset_high"
+                        android:textSize="@dimen/text_caption"
+                        android:singleLine="true"
+                        android:paddingHorizontal="@dimen/spacing_xxsmall"
+                        app:cornerRadius="8dp"
+                        android:layout_marginHorizontal="@dimen/spacing_xxsmall"/>
+
+                </LinearLayout>
+
+            </LinearLayout>
+
+            <!-- FFmpeg 设置卡片 - 仅保留GIF相关设置 -->
+            <androidx.cardview.widget.CardView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="@dimen/spacing_medium"
+                app:cardCornerRadius="12dp"
+                app:cardElevation="2dp">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:padding="@dimen/spacing_medium">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/settings_ffmpeg_section"
+                        android:textSize="@dimen/text_title"
+                        android:textStyle="bold"
+                        android:textColor="@color/primary"
+                        android:layout_marginBottom="@dimen/spacing_small"/>
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/settings_ffmpeg_section_desc"
+                        android:textSize="@dimen/text_caption"
+                        android:textColor="@color/text_hint"
+                        android:layout_marginBottom="@dimen/spacing_medium"/>
+
+                    <!-- 缩放算法 -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:gravity="center_vertical"
+                        android:layout_marginBottom="@dimen/spacing_medium">
+
+                        <TextView
+                            android:layout_width="100dp"
+                            android:layout_height="wrap_content"
+                            android:text="@string/settings_scale_algorithm"
+                            android:textSize="@dimen/text_body"
+                            android:textColor="@color/color_text_secondary"/>
+
+                        <Spinner
+                            android:id="@+id/spinner_scale_algo"
+                            android:layout_width="0dp"
+                            android:layout_height="48dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/time_display_bg"/>
+
+                    </LinearLayout>
+
+                    <!-- 输出宽高比 -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:gravity="center_vertical"
+                        android:layout_marginBottom="@dimen/spacing_medium">
+
+                        <TextView
+                            android:layout_width="100dp"
+                            android:layout_height="wrap_content"
+                            android:text="@string/settings_output_aspect"
+                            android:textSize="@dimen/text_body"
+                            android:textColor="@color/color_text_secondary"/>
+
+                        <Spinner
+                            android:id="@+id/spinner_aspect_ratio"
+                            android:layout_width="0dp"
+                            android:layout_height="48dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/time_display_bg"/>
+
+                    </LinearLayout>
+
+                    <!-- 线程数 -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:gravity="center_vertical"
+                        android:layout_marginBottom="@dimen/spacing_medium">
+
+                        <TextView
+                            android:layout_width="100dp"
+                            android:layout_height="wrap_content"
+                            android:text="@string/settings_threads"
+                            android:textSize="@dimen/text_body"
+                            android:textColor="@color/color_text_secondary"/>
+
+                        <com.google.android.material.slider.Slider
+                            android:id="@+id/slider_threads"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:valueFrom="1"
+                            android:valueTo="8"
+                            android:stepSize="1"
+                            android:value="4"/>
+
+                        <TextView
+                            android:id="@+id/tv_threads_value"
+                            android:layout_width="50dp"
+                            android:layout_height="wrap_content"
+                            android:gravity="end"
+                            android:text="4"
+                            android:textSize="@dimen/text_body"
+                            android:textColor="@color/primary"
+                            android:textStyle="bold"/>
+
+                    </LinearLayout>
+
+                    <!-- 帧率 -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:gravity="center_vertical"
+                        android:layout_marginBottom="@dimen/spacing_medium">
+
+                        <TextView
+                            android:layout_width="100dp"
+                            android:layout_height="wrap_content"
+                            android:text="@string/settings_frame_rate"
+                            android:textSize="@dimen/text_body"
+                            android:textColor="@color/color_text_secondary"/>
+
+                        <com.google.android.material.slider.Slider
+                            android:id="@+id/slider_fps"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:valueFrom="5"
+                            android:valueTo="30"
+                            android:stepSize="1"
+                            android:value="15"/>
+
+                        <TextView
+                            android:id="@+id/tv_fps_value"
+                            android:layout_width="50dp"
+                            android:layout_height="wrap_content"
+                            android:gravity="end"
+                            android:text="15"
+                            android:textSize="@dimen/text_body"
+                            android:textColor="@color/primary"
+                            android:textStyle="bold"/>
+
+                    </LinearLayout>
+
+                    <!-- 原视频分辨率开关 -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:gravity="center_vertical"
+                        android:layout_marginBottom="@dimen/spacing_small">
+
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="@string/settings_original_resolution"
+                            android:textSize="@dimen/text_body"
+                            android:textColor="@color/color_text_primary"/>
+
+                        <com.google.android.material.switchmaterial.SwitchMaterial
+                            android:id="@+id/switch_use_original_resolution"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content" />
+
+                    </LinearLayout>
+
+                    <!-- 分辨率 -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:gravity="center_vertical"
+                        android:layout_marginBottom="@dimen/spacing_medium">
+
+                        <TextView
+                            android:layout_width="100dp"
+                            android:layout_height="wrap_content"
+                            android:text="@string/settings_resolution"
+                            android:textSize="@dimen/text_body"
+                            android:textColor="@color/color_text_secondary"/>
+
+                        <com.google.android.material.slider.Slider
+                            android:id="@+id/slider_resolution"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:valueFrom="240"
+                            android:valueTo="1080"
+                            android:stepSize="40"
+                            android:value="480"/>
+
+                        <TextView
+                            android:id="@+id/tv_resolution_value"
+                            android:layout_width="50dp"
+                            android:layout_height="wrap_content"
+                            android:gravity="end"
+                            android:text="480"
+                            android:textSize="@dimen/text_body"
+                            android:textColor="@color/primary"
+                            android:textStyle="bold"/>
+
+                    </LinearLayout>
+
+                    <!-- 降噪滤镜 -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:gravity="center_vertical"
+                        android:layout_marginBottom="@dimen/spacing_medium">
+
+                        <TextView
+                            android:layout_width="100dp"
+                            android:layout_height="wrap_content"
+                            android:text="@string/settings_denoise_filter"
+                            android:textSize="@dimen/text_body"
+                            android:textColor="@color/color_text_secondary"/>
+
+                        <com.google.android.material.switchmaterial.SwitchMaterial
+                            android:id="@+id/switch_denoise"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:checked="false"/>
+
+                    </LinearLayout>
+
+                    <!-- 降噪详细设置 -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:paddingLeft="@dimen/spacing_large"
+                        android:paddingRight="@dimen/spacing_large"
+                        android:layout_marginBottom="@dimen/spacing_medium">
+
+                        <!-- 亮度噪声减少量 -->
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal"
+                            android:gravity="center_vertical"
+                            android:layout_marginBottom="@dimen/spacing_small">
+
+                            <TextView
+                                android:layout_width="120dp"
+                                android:layout_height="wrap_content"
+                                android:text="@string/settings_denoise_luma_noise"
+                                android:textSize="@dimen/text_body"
+                                android:textColor="@color/color_text_secondary"/>
+
+                            <com.google.android.material.slider.Slider
+                                android:id="@+id/slider_denoise_luma_noise"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:valueFrom="0.0"
+                                android:valueTo="1.0"
+                                android:stepSize="0.1"
+                                android:value="0.1"
+                                android:enabled="false"/>
+
+                            <TextView
+                                android:id="@+id/tv_denoise_luma_noise_value"
+                                android:layout_width="50dp"
+                                android:layout_height="wrap_content"
+                                android:gravity="end"
+                                android:text="0.1"
+                                android:textSize="@dimen/text_body"
+                                android:textColor="@color/primary"
+                                android:textStyle="bold"/>
+
+                        </LinearLayout>
+
+                        <!-- 色度噪声减少量 -->
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal"
+                            android:gravity="center_vertical"
+                            android:layout_marginBottom="@dimen/spacing_small">
+
+                            <TextView
+                                android:layout_width="120dp"
+                                android:layout_height="wrap_content"
+                                android:text="@string/settings_denoise_chroma_noise"
+                                android:textSize="@dimen/text_body"
+                                android:textColor="@color/color_text_secondary"/>
+
+                            <com.google.android.material.slider.Slider
+                                android:id="@+id/slider_denoise_chroma_noise"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:valueFrom="0.0"
+                                android:valueTo="1.0"
+                                android:stepSize="0.1"
+                                android:value="0.1"
+                                android:enabled="false"/>
+
+                            <TextView
+                                android:id="@+id/tv_denoise_chroma_noise_value"
+                                android:layout_width="50dp"
+                                android:layout_height="wrap_content"
+                                android:gravity="end"
+                                android:text="0.1"
+                                android:textSize="@dimen/text_body"
+                                android:textColor="@color/primary"
+                                android:textStyle="bold"/>
+
+                        </LinearLayout>
+
+                        <!-- 亮度阈值 -->
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal"
+                            android:gravity="center_vertical"
+                            android:layout_marginBottom="@dimen/spacing_small">
+
+                            <TextView
+                                android:layout_width="120dp"
+                                android:layout_height="wrap_content"
+                                android:text="@string/settings_denoise_luma_threshold"
+                                android:textSize="@dimen/text_body"
+                                android:textColor="@color/color_text_secondary"/>
+
+                            <com.google.android.material.slider.Slider
+                                android:id="@+id/slider_denoise_luma_threshold"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:valueFrom="0.0"
+                                android:valueTo="1.0"
+                                android:stepSize="0.1"
+                                android:value="0.1"
+                                android:enabled="false"/>
+
+                            <TextView
+                                android:id="@+id/tv_denoise_luma_threshold_value"
+                                android:layout_width="50dp"
+                                android:layout_height="wrap_content"
+                                android:gravity="end"
+                                android:text="0.1"
+                                android:textSize="@dimen/text_body"
+                                android:textColor="@color/primary"
+                                android:textStyle="bold"/>
+
+                        </LinearLayout>
+
+                        <!-- 色度阈值 -->
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal"
+                            android:gravity="center_vertical">
+
+                            <TextView
+                                android:layout_width="120dp"
+                                android:layout_height="wrap_content"
+                                android:text="@string/settings_denoise_chroma_threshold"
+                                android:textSize="@dimen/text_body"
+                                android:textColor="@color/color_text_secondary"/>
+
+                            <com.google.android.material.slider.Slider
+                                android:id="@+id/slider_denoise_chroma_threshold"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:valueFrom="0.0"
+                                android:valueTo="1.0"
+                                android:stepSize="0.1"
+                                android:value="0.1"
+                                android:enabled="false"/>
+
+                            <TextView
+                                android:id="@+id/tv_denoise_chroma_threshold_value"
+                                android:layout_width="50dp"
+                                android:layout_height="wrap_content"
+                                android:gravity="end"
+                                android:text="0.1"
+                                android:textSize="@dimen/text_body"
+                                android:textColor="@color/primary"
+                                android:textStyle="bold"/>
+
+                        </LinearLayout>
+
+                    </LinearLayout>
+
+                    <!-- 锐化滤镜 -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:gravity="center_vertical"
+                        android:layout_marginBottom="@dimen/spacing_medium">
+
+                        <TextView
+                            android:layout_width="100dp"
+                            android:layout_height="wrap_content"
+                            android:text="@string/settings_sharpen_filter"
+                            android:textSize="@dimen/text_body"
+                            android:textColor="@color/color_text_secondary"/>
+
+                        <com.google.android.material.switchmaterial.SwitchMaterial
+                            android:id="@+id/switch_sharpen"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:checked="false"/>
+
+                    </LinearLayout>
+
+                    <!-- 锐化详细设置 -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:paddingLeft="@dimen/spacing_large"
+                        android:paddingRight="@dimen/spacing_large"
+                        android:layout_marginBottom="@dimen/spacing_medium">
+
+                        <!-- 亮度通道矩阵大小X -->
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal"
+                            android:gravity="center_vertical"
+                            android:layout_marginBottom="@dimen/spacing_small">
+
+                            <TextView
+                                android:layout_width="120dp"
+                                android:layout_height="wrap_content"
+                                android:text="@string/settings_sharpen_luma_size_x"
+                                android:textSize="@dimen/text_body"
+                                android:textColor="@color/color_text_secondary"/>
+
+                            <com.google.android.material.slider.Slider
+                                android:id="@+id/slider_sharpen_luma_size_x"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:valueFrom="1.0"
+                                android:valueTo="11.0"
+                                android:stepSize="2.0"
+                                android:value="5.0"
+                                android:enabled="false"/>
+
+                            <TextView
+                                android:id="@+id/tv_sharpen_luma_size_x_value"
+                                android:layout_width="50dp"
+                                android:layout_height="wrap_content"
+                                android:gravity="end"
+                                android:text="5"
+                                android:textSize="@dimen/text_body"
+                                android:textColor="@color/primary"
+                                android:textStyle="bold"/>
+
+                        </LinearLayout>
+
+                        <!-- 亮度通道矩阵大小Y -->
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal"
+                            android:gravity="center_vertical"
+                            android:layout_marginBottom="@dimen/spacing_small">
+
+                            <TextView
+                                android:layout_width="120dp"
+                                android:layout_height="wrap_content"
+                                android:text="@string/settings_sharpen_luma_size_y"
+                                android:textSize="@dimen/text_body"
+                                android:textColor="@color/color_text_secondary"/>
+
+                            <com.google.android.material.slider.Slider
+                                android:id="@+id/slider_sharpen_luma_size_y"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:valueFrom="1.0"
+                                android:valueTo="11.0"
+                                android:stepSize="2.0"
+                                android:value="5.0"
+                                android:enabled="false"/>
+
+                            <TextView
+                                android:id="@+id/tv_sharpen_luma_size_y_value"
+                                android:layout_width="50dp"
+                                android:layout_height="wrap_content"
+                                android:gravity="end"
+                                android:text="5"
+                                android:textSize="@dimen/text_body"
+                                android:textColor="@color/primary"
+                                android:textStyle="bold"/>
+
+                        </LinearLayout>
+
+                        <!-- 亮度通道锐化强度 -->
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal"
+                            android:gravity="center_vertical"
+                            android:layout_marginBottom="@dimen/spacing_small">
+
+                            <TextView
+                                android:layout_width="120dp"
+                                android:layout_height="wrap_content"
+                                android:text="@string/settings_sharpen_luma_amount"
+                                android:textSize="@dimen/text_body"
+                                android:textColor="@color/color_text_secondary"/>
+
+                            <com.google.android.material.slider.Slider
+                                android:id="@+id/slider_sharpen_luma_amount"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:valueFrom="0.0"
+                                android:valueTo="2.0"
+                                android:stepSize="0.1"
+                                android:value="0.8"
+                                android:enabled="false"/>
+
+                            <TextView
+                                android:id="@+id/tv_sharpen_luma_amount_value"
+                                android:layout_width="50dp"
+                                android:layout_height="wrap_content"
+                                android:gravity="end"
+                                android:text="0.8"
+                                android:textSize="@dimen/text_body"
+                                android:textColor="@color/primary"
+                                android:textStyle="bold"/>
+
+                        </LinearLayout>
+
+                        <!-- 色度通道矩阵大小X -->
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal"
+                            android:gravity="center_vertical"
+                            android:layout_marginBottom="@dimen/spacing_small">
+
+                            <TextView
+                                android:layout_width="120dp"
+                                android:layout_height="wrap_content"
+                                android:text="@string/settings_sharpen_chroma_size_x"
+                                android:textSize="@dimen/text_body"
+                                android:textColor="@color/color_text_secondary"/>
+
+                            <com.google.android.material.slider.Slider
+                                android:id="@+id/slider_sharpen_chroma_size_x"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:valueFrom="1.0"
+                                android:valueTo="11.0"
+                                android:stepSize="2.0"
+                                android:value="3.0"
+                                android:enabled="false"/>
+
+                            <TextView
+                                android:id="@+id/tv_sharpen_chroma_size_x_value"
+                                android:layout_width="50dp"
+                                android:layout_height="wrap_content"
+                                android:gravity="end"
+                                android:text="3"
+                                android:textSize="@dimen/text_body"
+                                android:textColor="@color/primary"
+                                android:textStyle="bold"/>
+
+                        </LinearLayout>
+
+                        <!-- 色度通道矩阵大小Y -->
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal"
+                            android:gravity="center_vertical"
+                            android:layout_marginBottom="@dimen/spacing_small">
+
+                            <TextView
+                                android:layout_width="120dp"
+                                android:layout_height="wrap_content"
+                                android:text="@string/settings_sharpen_chroma_size_y"
+                                android:textSize="@dimen/text_body"
+                                android:textColor="@color/color_text_secondary"/>
+
+                            <com.google.android.material.slider.Slider
+                                android:id="@+id/slider_sharpen_chroma_size_y"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:valueFrom="1.0"
+                                android:valueTo="11.0"
+                                android:stepSize="2.0"
+                                android:value="3.0"
+                                android:enabled="false"/>
+
+                            <TextView
+                                android:id="@+id/tv_sharpen_chroma_size_y_value"
+                                android:layout_width="50dp"
+                                android:layout_height="wrap_content"
+                                android:gravity="end"
+                                android:text="3"
+                                android:textSize="@dimen/text_body"
+                                android:textColor="@color/primary"
+                                android:textStyle="bold"/>
+
+                        </LinearLayout>
+
+                        <!-- 色度通道锐化强度 -->
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal"
+                            android:gravity="center_vertical">
+
+                            <TextView
+                                android:layout_width="120dp"
+                                android:layout_height="wrap_content"
+                                android:text="@string/settings_sharpen_chroma_amount"
+                                android:textSize="@dimen/text_body"
+                                android:textColor="@color/color_text_secondary"/>
+
+                            <com.google.android.material.slider.Slider
+                                android:id="@+id/slider_sharpen_chroma_amount"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:valueFrom="0.0"
+                                android:valueTo="2.0"
+                                android:stepSize="0.1"
+                                android:value="0.4"
+                                android:enabled="false"/>
+
+                            <TextView
+                                android:id="@+id/tv_sharpen_chroma_amount_value"
+                                android:layout_width="50dp"
+                                android:layout_height="wrap_content"
+                                android:gravity="end"
+                                android:text="0.4"
+                                android:textSize="@dimen/text_body"
+                                android:textColor="@color/primary"
+                                android:textStyle="bold"/>
+
+                        </LinearLayout>
+
+                    </LinearLayout>
+
+                    <!-- 去色带滤镜 -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:gravity="center_vertical"
+                        android:layout_marginBottom="@dimen/spacing_medium">
+
+                        <TextView
+                            android:layout_width="100dp"
+                            android:layout_height="wrap_content"
+                            android:text="@string/settings_deband_filter"
+                            android:textSize="@dimen/text_body"
+                            android:textColor="@color/color_text_secondary"/>
+
+                        <com.google.android.material.switchmaterial.SwitchMaterial
+                            android:id="@+id/switch_deband"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:checked="false"/>
+
+                    </LinearLayout>
+
+                    <!-- 去色带详细设置 -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:paddingLeft="@dimen/spacing_large"
+                        android:paddingRight="@dimen/spacing_large"
+                        android:layout_marginBottom="@dimen/spacing_medium">
+
+                        <!-- 阈值 -->
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal"
+                            android:gravity="center_vertical"
+                            android:layout_marginBottom="@dimen/spacing_small">
+
+                            <TextView
+                                android:layout_width="120dp"
+                                android:layout_height="wrap_content"
+                                android:text="@string/settings_deband_threshold"
+                                android:textSize="@dimen/text_body"
+                                android:textColor="@color/color_text_secondary"/>
+
+                            <com.google.android.material.slider.Slider
+                                android:id="@+id/slider_deband_threshold"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:valueFrom="0.0"
+                                android:valueTo="1.0"
+                                android:stepSize="0.1"
+                                android:value="0.5"
+                                android:enabled="false"/>
+
+                            <TextView
+                                android:id="@+id/tv_deband_threshold_value"
+                                android:layout_width="50dp"
+                                android:layout_height="wrap_content"
+                                android:gravity="end"
+                                android:text="0.5"
+                                android:textSize="@dimen/text_body"
+                                android:textColor="@color/primary"
+                                android:textStyle="bold"/>
+
+                        </LinearLayout>
+
+                        <!-- 范围 -->
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal"
+                            android:gravity="center_vertical"
+                            android:layout_marginBottom="@dimen/spacing_small">
+
+                            <TextView
+                                android:layout_width="120dp"
+                                android:layout_height="wrap_content"
+                                android:text="@string/settings_deband_range"
+                                android:textSize="@dimen/text_body"
+                                android:textColor="@color/color_text_secondary"/>
+
+                            <com.google.android.material.slider.Slider
+                                android:id="@+id/slider_deband_range"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:valueFrom="1.0"
+                                android:valueTo="20.0"
+                                android:stepSize="1.0"
+                                android:value="10.0"
+                                android:enabled="false"/>
+
+                            <TextView
+                                android:id="@+id/tv_deband_range_value"
+                                android:layout_width="50dp"
+                                android:layout_height="wrap_content"
+                                android:gravity="end"
+                                android:text="10"
+                                android:textSize="@dimen/text_body"
+                                android:textColor="@color/primary"
+                                android:textStyle="bold"/>
+
+                        </LinearLayout>
+
+                        <!-- 颗粒 -->
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal"
+                            android:gravity="center_vertical">
+
+                            <TextView
+                                android:layout_width="120dp"
+                                android:layout_height="wrap_content"
+                                android:text="@string/settings_deband_grain"
+                                android:textSize="@dimen/text_body"
+                                android:textColor="@color/color_text_secondary"/>
+
+                            <com.google.android.material.slider.Slider
+                                android:id="@+id/slider_deband_grain"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:valueFrom="0.0"
+                                android:valueTo="100.0"
+                                android:stepSize="1.0"
+                                android:value="0.0"
+                                android:enabled="false"/>
+
+                            <TextView
+                                android:id="@+id/tv_deband_grain_value"
+                                android:layout_width="50dp"
+                                android:layout_height="wrap_content"
+                                android:gravity="end"
+                                android:text="0"
+                                android:textSize="@dimen/text_body"
+                                android:textColor="@color/primary"
+                                android:textStyle="bold"/>
+
+                        </LinearLayout>
+
+                    </LinearLayout>
+
+                    <!-- 调色滤镜 -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:gravity="center_vertical"
+                        android:layout_marginBottom="@dimen/spacing_medium">
+
+                        <TextView
+                            android:layout_width="100dp"
+                            android:layout_height="wrap_content"
+                            android:text="@string/settings_color_adjust_filter"
+                            android:textSize="@dimen/text_body"
+                            android:textColor="@color/color_text_secondary"/>
+
+                        <com.google.android.material.switchmaterial.SwitchMaterial
+                            android:id="@+id/switch_color_adjust"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:checked="false"/>
+
+                    </LinearLayout>
+
+                    <!-- 调色详细设置 -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:paddingLeft="@dimen/spacing_large"
+                        android:paddingRight="@dimen/spacing_large"
+                        android:layout_marginBottom="@dimen/spacing_medium">
+
+                        <!-- 亮度 -->
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal"
+                            android:gravity="center_vertical"
+                            android:layout_marginBottom="@dimen/spacing_small">
+
+                            <TextView
+                                android:layout_width="120dp"
+                                android:layout_height="wrap_content"
+                                android:text="@string/settings_brightness"
+                                android:textSize="@dimen/text_body"
+                                android:textColor="@color/color_text_secondary"/>
+
+                            <com.google.android.material.slider.Slider
+                                android:id="@+id/slider_brightness"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:valueFrom="-1.0"
+                                android:valueTo="1.0"
+                                android:stepSize="0.01"
+                                android:value="0.0"
+                                android:enabled="false"/>
+
+                            <TextView
+                                android:id="@+id/tv_brightness_value"
+                                android:layout_width="50dp"
+                                android:layout_height="wrap_content"
+                                android:gravity="end"
+                                android:text="0.0"
+                                android:textSize="@dimen/text_body"
+                                android:textColor="@color/primary"
+                                android:textStyle="bold"/>
+
+                        </LinearLayout>
+
+                        <!-- 对比度 -->
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal"
+                            android:gravity="center_vertical"
+                            android:layout_marginBottom="@dimen/spacing_small">
+
+                            <TextView
+                                android:layout_width="120dp"
+                                android:layout_height="wrap_content"
+                                android:text="@string/settings_contrast"
+                                android:textSize="@dimen/text_body"
+                                android:textColor="@color/color_text_secondary"/>
+
+                            <com.google.android.material.slider.Slider
+                                android:id="@+id/slider_contrast"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:valueFrom="0.0"
+                                android:valueTo="3.0"
+                                android:stepSize="0.01"
+                                android:value="1.0"
+                                android:enabled="false"/>
+
+                            <TextView
+                                android:id="@+id/tv_contrast_value"
+                                android:layout_width="50dp"
+                                android:layout_height="wrap_content"
+                                android:gravity="end"
+                                android:text="1.0"
+                                android:textSize="@dimen/text_body"
+                                android:textColor="@color/primary"
+                                android:textStyle="bold"/>
+
+                        </LinearLayout>
+
+                        <!-- 饱和度 -->
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal"
+                            android:gravity="center_vertical"
+                            android:layout_marginBottom="@dimen/spacing_small">
+
+                            <TextView
+                                android:layout_width="120dp"
+                                android:layout_height="wrap_content"
+                                android:text="@string/settings_saturation"
+                                android:textSize="@dimen/text_body"
+                                android:textColor="@color/color_text_secondary"/>
+
+                            <com.google.android.material.slider.Slider
+                                android:id="@+id/slider_saturation"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:valueFrom="0.0"
+                                android:valueTo="3.0"
+                                android:stepSize="0.01"
+                                android:value="1.0"
+                                android:enabled="false"/>
+
+                            <TextView
+                                android:id="@+id/tv_saturation_value"
+                                android:layout_width="50dp"
+                                android:layout_height="wrap_content"
+                                android:gravity="end"
+                                android:text="1.0"
+                                android:textSize="@dimen/text_body"
+                                android:textColor="@color/primary"
+                                android:textStyle="bold"/>
+
+                        </LinearLayout>
+
+                        <!-- 伽马 -->
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal"
+                            android:gravity="center_vertical"
+                            android:layout_marginBottom="@dimen/spacing_small">
+
+                            <TextView
+                                android:layout_width="120dp"
+                                android:layout_height="wrap_content"
+                                android:text="@string/settings_gamma"
+                                android:textSize="@dimen/text_body"
+                                android:textColor="@color/color_text_secondary"/>
+
+                            <com.google.android.material.slider.Slider
+                                android:id="@+id/slider_gamma"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:valueFrom="0.1"
+                                android:valueTo="3.0"
+                                android:stepSize="0.01"
+                                android:value="1.0"
+                                android:enabled="false"/>
+
+                            <TextView
+                                android:id="@+id/tv_gamma_value"
+                                android:layout_width="50dp"
+                                android:layout_height="wrap_content"
+                                android:gravity="end"
+                                android:text="1.0"
+                                android:textSize="@dimen/text_body"
+                                android:textColor="@color/primary"
+                                android:textStyle="bold"/>
+
+                        </LinearLayout>
+
+                        <!-- 色调 -->
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal"
+                            android:gravity="center_vertical"
+                            android:layout_marginBottom="@dimen/spacing_small">
+
+                            <TextView
+                                android:layout_width="120dp"
+                                android:layout_height="wrap_content"
+                                android:text="@string/settings_hue"
+                                android:textSize="@dimen/text_body"
+                                android:textColor="@color/color_text_secondary"/>
+
+                            <com.google.android.material.slider.Slider
+                                android:id="@+id/slider_hue"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:valueFrom="-180.0"
+                                android:valueTo="180.0"
+                                android:stepSize="1.0"
+                                android:value="0.0"
+                                android:enabled="false"/>
+
+                            <TextView
+                                android:id="@+id/tv_hue_value"
+                                android:layout_width="50dp"
+                                android:layout_height="wrap_content"
+                                android:gravity="end"
+                                android:text="0.0"
+                                android:textSize="@dimen/text_body"
+                                android:textColor="@color/primary"
+                                android:textStyle="bold"/>
+
+                        </LinearLayout>
+
+                        <!-- 增益 -->
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal"
+                            android:gravity="center_vertical">
+
+                            <TextView
+                                android:layout_width="120dp"
+                                android:layout_height="wrap_content"
+                                android:text="@string/settings_gain"
+                                android:textSize="@dimen/text_body"
+                                android:textColor="@color/color_text_secondary"/>
+
+                            <com.google.android.material.slider.Slider
+                                android:id="@+id/slider_gain"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:valueFrom="0.0"
+                                android:valueTo="3.0"
+                                android:stepSize="0.01"
+                                android:value="1.0"
+                                android:enabled="false"/>
+
+                            <TextView
+                                android:id="@+id/tv_gain_value"
+                                android:layout_width="50dp"
+                                android:layout_height="wrap_content"
+                                android:gravity="end"
+                                android:text="1.0"
+                                android:textSize="@dimen/text_body"
+                                android:textColor="@color/primary"
+                                android:textStyle="bold"/>
+
+                        </LinearLayout>
+
+                    </LinearLayout>
+
+                    <!-- 渐变修复（gradfun） -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:gravity="center_vertical"
+                        android:layout_marginBottom="@dimen/spacing_small">
+
+                        <TextView
+                            android:layout_width="100dp"
+                            android:layout_height="wrap_content"
+                            android:text="@string/settings_gradfun"
+                            android:textSize="@dimen/text_body"
+                            android:textColor="@color/color_text_secondary"/>
+
+                        <com.google.android.material.switchmaterial.SwitchMaterial
+                            android:id="@+id/switch_gradfun"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:checked="true"/>
+
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:gravity="center_vertical"
+                        android:layout_marginBottom="@dimen/spacing_small">
+
+                        <TextView
+                            android:layout_width="120dp"
+                            android:layout_height="wrap_content"
+                            android:text="@string/settings_gradfun_strength"
+                            android:textSize="@dimen/text_body"
+                            android:textColor="@color/color_text_secondary"/>
+
+                        <com.google.android.material.slider.Slider
+                            android:id="@+id/slider_gradfun_strength"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:valueFrom="0.6"
+                            android:valueTo="16.0"
+                            android:stepSize="0.1"
+                            android:value="1.2"/>
+
+                        <TextView
+                            android:id="@+id/tv_gradfun_strength_value"
+                            android:layout_width="50dp"
+                            android:layout_height="wrap_content"
+                            android:gravity="end"
+                            android:text="1.2"
+                            android:textSize="@dimen/text_body"
+                            android:textColor="@color/primary"
+                            android:textStyle="bold"/>
+
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:gravity="center_vertical">
+
+                        <TextView
+                            android:layout_width="120dp"
+                            android:layout_height="wrap_content"
+                            android:text="@string/settings_gradfun_radius"
+                            android:textSize="@dimen/text_body"
+                            android:textColor="@color/color_text_secondary"/>
+
+                        <com.google.android.material.slider.Slider
+                            android:id="@+id/slider_gradfun_radius"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:valueFrom="8"
+                            android:valueTo="32"
+                            android:stepSize="1"
+                            android:value="10"/>
+
+                        <TextView
+                            android:id="@+id/tv_gradfun_radius_value"
+                            android:layout_width="50dp"
+                            android:layout_height="wrap_content"
+                            android:gravity="end"
+                            android:text="10"
+                            android:textSize="@dimen/text_body"
+                            android:textColor="@color/primary"
+                            android:textStyle="bold"/>
+
+                    </LinearLayout>
+
+                </LinearLayout>
+
+            </androidx.cardview.widget.CardView>
+
+            <!-- 导出设置卡片 -->
+            <androidx.cardview.widget.CardView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="@dimen/spacing_medium"
+                app:cardCornerRadius="12dp"
+                app:cardElevation="2dp">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:padding="@dimen/spacing_medium">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/settings_export_section"
+                        android:textSize="@dimen/text_title"
+                        android:textStyle="bold"
+                        android:textColor="@color/primary"
+                        android:layout_marginBottom="@dimen/spacing_small"/>
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/settings_export_section_desc"
+                        android:textSize="@dimen/text_caption"
+                        android:textColor="@color/text_hint"
+                        android:layout_marginBottom="@dimen/spacing_medium"/>
+
+                    <!-- 使用自定义导出路径开关 -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:gravity="center_vertical"
+                        android:layout_marginBottom="@dimen/spacing_medium">
+
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="@string/settings_custom_export_path"
+                            android:textSize="@dimen/text_body"
+                            android:textColor="@color/color_text_secondary"/>
+
+                        <com.google.android.material.switchmaterial.SwitchMaterial
+                            android:id="@+id/switch_custom_export"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:checked="false"/>
+
+                    </LinearLayout>
+
+                    <!-- 当前导出路径显示 -->
+                    <TextView
+                        android:id="@+id/tv_export_path"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/settings_default_export_path"
+                        android:textSize="@dimen/text_caption"
+                        android:textColor="@color/color_text_secondary"
+                        android:layout_marginBottom="@dimen/spacing_medium"
+                        android:padding="12dp"
+                        android:background="@drawable/time_display_bg"
+                        android:maxLines="2"
+                        android:ellipsize="middle"
+                        android:enabled="false"/>
+
+                    <!-- 选择导出路径按钮 -->
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btn_select_export_path"
+                        android:layout_width="match_parent"
+                        android:layout_height="48dp"
+                        android:text="@string/btn_select_export_folder"
+                        android:textSize="@dimen/text_body"
+                        android:textColor="@color/white"
+                        app:backgroundTint="@color/primary"
+                        app:cornerRadius="24dp"
+                        android:enabled="false"/>
+
+                </LinearLayout>
+
+            </androidx.cardview.widget.CardView>
+
+            <!-- Gifski 设置卡片 -->
+            <androidx.cardview.widget.CardView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="@dimen/spacing_medium"
+                app:cardCornerRadius="12dp"
+                app:cardElevation="2dp">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:padding="@dimen/spacing_medium">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/settings_gifski_section"
+                        android:textSize="@dimen/text_title"
+                        android:textStyle="bold"
+                        android:textColor="@color/accent"
+                        android:layout_marginBottom="@dimen/spacing_small"/>
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/settings_gifski_section_desc"
+                        android:textSize="@dimen/text_caption"
+                        android:textColor="@color/text_hint"
+                        android:layout_marginBottom="@dimen/spacing_medium"/>
+
+                    <!-- 快速模式 -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:gravity="center_vertical"
+                        android:layout_marginBottom="@dimen/spacing_medium">
+
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="@string/settings_fast_mode"
+                            android:textSize="@dimen/text_body"
+                            android:textColor="@color/color_text_secondary"/>
+
+                        <com.google.android.material.switchmaterial.SwitchMaterial
+                            android:id="@+id/switch_fast"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:checked="false"/>
+
+                    </LinearLayout>
+
+                    <!-- 播放速度 -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:gravity="center_vertical"
+                        android:layout_marginBottom="@dimen/spacing_medium">
+
+                        <TextView
+                            android:layout_width="100dp"
+                            android:layout_height="wrap_content"
+                            android:text="@string/settings_playback_speed"
+                            android:textSize="@dimen/text_body"
+                            android:textColor="@color/color_text_secondary"/>
+
+                        <com.google.android.material.slider.Slider
+                            android:id="@+id/slider_speed"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:valueFrom="0.5"
+                            android:valueTo="3.0"
+                            android:stepSize="0.1"
+                            android:value="1.0"/>
+
+                        <TextView
+                            android:id="@+id/tv_speed_value"
+                            android:layout_width="60dp"
+                            android:layout_height="wrap_content"
+                            android:gravity="end"
+                            android:text="1.0x"
+                            android:textSize="@dimen/text_body"
+                            android:textColor="@color/primary"
+                            android:textStyle="bold"/>
+
+                    </LinearLayout>
+
+                    <!-- 循环次数 -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:gravity="center_vertical"
+                        android:layout_marginBottom="@dimen/spacing_medium">
+
+                        <TextView
+                            android:layout_width="100dp"
+                            android:layout_height="wrap_content"
+                            android:text="@string/settings_loop_count"
+                            android:textSize="@dimen/text_body"
+                            android:textColor="@color/color_text_secondary"/>
+
+                        <com.google.android.material.slider.Slider
+                            android:id="@+id/slider_repeat"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:valueFrom="0"
+                            android:valueTo="10"
+                            android:stepSize="1"
+                            android:value="0"/>
+
+                        <TextView
+                            android:id="@+id/tv_repeat_value"
+                            android:layout_width="60dp"
+                            android:layout_height="wrap_content"
+                            android:gravity="end"
+                            android:text="@string/settings_infinite"
+                            android:textSize="@dimen/text_body"
+                            android:textColor="@color/primary"
+                            android:textStyle="bold"/>
+
+                    </LinearLayout>
+
+                    <!-- 质量 -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:gravity="center_vertical"
+                        android:layout_marginBottom="@dimen/spacing_medium">
+
+                        <TextView
+                            android:layout_width="100dp"
+                            android:layout_height="wrap_content"
+                            android:text="@string/settings_quality"
+                            android:textSize="@dimen/text_body"
+                            android:textColor="@color/color_text_secondary"/>
+
+                        <com.google.android.material.slider.Slider
+                            android:id="@+id/slider_gifski_quality"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:valueFrom="50"
+                            android:valueTo="100"
+                            android:stepSize="5"
+                            android:value="90"/>
+
+                        <TextView
+                            android:id="@+id/tv_gifski_quality_value"
+                            android:layout_width="50dp"
+                            android:layout_height="wrap_content"
+                            android:gravity="end"
+                            android:text="90"
+                            android:textSize="@dimen/text_body"
+                            android:textColor="@color/primary"
+                            android:textStyle="bold"/>
+
+                    </LinearLayout>
+
+                    <!-- 有损压缩 -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:gravity="center_vertical"
+                        android:layout_marginBottom="@dimen/spacing_medium">
+
+                        <TextView
+                            android:layout_width="100dp"
+                            android:layout_height="wrap_content"
+                            android:text="@string/settings_lossy_quality"
+                            android:textSize="@dimen/text_body"
+                            android:textColor="@color/color_text_secondary"/>
+
+                        <com.google.android.material.slider.Slider
+                            android:id="@+id/slider_lossy"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:valueFrom="0"
+                            android:valueTo="100"
+                            android:stepSize="10"
+                            android:value="100"/>
+
+                        <TextView
+                            android:id="@+id/tv_lossy_value"
+                            android:layout_width="60dp"
+                            android:layout_height="wrap_content"
+                            android:gravity="end"
+                            android:text="100"
+                            android:textSize="@dimen/text_body"
+                            android:textColor="@color/primary"
+                            android:textStyle="bold"/>
+
+                    </LinearLayout>
+
+                    <!-- 运动质量 -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:gravity="center_vertical">
+
+                        <TextView
+                            android:layout_width="100dp"
+                            android:layout_height="wrap_content"
+                            android:text="@string/settings_motion_quality"
+                            android:textSize="@dimen/text_body"
+                            android:textColor="@color/color_text_secondary"/>
+
+                        <com.google.android.material.slider.Slider
+                            android:id="@+id/slider_motion_quality"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:valueFrom="50"
+                            android:valueTo="100"
+                            android:stepSize="5"
+                            android:value="100"/>
+
+                        <TextView
+                            android:id="@+id/tv_motion_quality_value"
+                            android:layout_width="50dp"
+                            android:layout_height="wrap_content"
+                            android:gravity="end"
+                            android:text="100"
+                            android:textSize="@dimen/text_body"
+                            android:textColor="@color/primary"
+                            android:textStyle="bold"/>
+
+                    </LinearLayout>
+
+                </LinearLayout>
+
+            </androidx.cardview.widget.CardView>
+
+            <!-- 重置按钮 -->
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btn_reset"
+                android:layout_width="match_parent"
+                android:layout_height="56dp"
+                android:text="@string/btn_reset_settings"
+                android:textSize="@dimen/text_button"
+                android:textColor="@color/color_text_secondary"
+                app:backgroundTint="@color/color_background"
+                app:cornerRadius="28dp"
+                app:strokeColor="@color/text_hint"
+                app:strokeWidth="1dp"/>
+
+            <!-- 底部占位 -->
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="80dp"/>
+
+        </LinearLayout>
+
+    </androidx.core.widget.NestedScrollView>
+
+    <!-- 底部操作栏 -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:orientation="horizontal"
+        android:gravity="center"
+        android:padding="@dimen/spacing_medium"
+        android:background="@color/color_surface"
+        android:elevation="8dp">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btn_save"
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:text="@string/btn_save_settings"
+            android:textSize="@dimen/text_button"
+            android:textColor="@color/white"
+            app:backgroundTint="@color/accent"
+            app:cornerRadius="28dp"/>
+
+    </LinearLayout>
+
+</androidx.coordinatorlayout.widget.CoordinatorLayout>

@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 主题色 -->
+    <color name="primary">#FF6B6B</color>
+    <color name="primary_dark">#EE5A5A</color>
+    <color name="primary_light">#FFE0E0</color>
+    <color name="accent">#4ECDC4</color>
+    <color name="accent_dark">#3DBDB5</color>
+
+    <!-- 背景色 -->
+    <color name="background">#F8F9FA</color>
+    <color name="surface">#FFFFFF</color>
+    <color name="card_background">#FFFFFF</color>
+
+    <!-- 文字颜色 -->
+    <color name="text_primary">#212529</color>
+    <color name="text_secondary">#6C757D</color>
+    <color name="text_hint">#ADB5BD</color>
+
+    <!-- 状态颜色 -->
+    <color name="success">#28A745</color>
+    <color name="warning">#FFC107</color>
+    <color name="error">#DC3545</color>
+    <color name="info">#17A2B8</color>
+
+    <!-- 基础颜色 -->
+    <color name="white">#FFFFFF</color>
+    <color name="black">#000000</color>
+    <color name="transparent">#00000000</color>
+
+    <!-- 分隔线颜色 -->
+    <color name="divider">#E9ECEF</color>
+
+    <!-- 旧版兼容 -->
+    <color name="purple_500">#FF6B6B</color>
+    <color name="purple_700">#EE5A5A</color>
+    <color name="teal_200">#4ECDC4</color>
+    <color name="teal_700">#3DBDB5</color>
+
+    <!-- 裁剪功能颜色 -->
+    <color name="grey">#9CA3AF</color>
+    <color name="green_dark">#40A367</color>
+    <color name="green_light">#8FF2AF</color>
+    <color name="light">#191C19</color>
+    <color name="dark">#F0F1ED</color>
+    <color name="video_background">#000000</color>
+
+    <!-- 语义色（values-night 中覆盖为深色取值） -->
+    <color name="color_background">#F8F9FA</color>
+    <color name="color_surface">#FFFFFF</color>
+    <color name="color_text_primary">#212529</color>
+    <color name="color_text_secondary">#6C757D</color>
+    <color name="color_divider">#E9ECEF</color>
+    <color name="color_accent">#FF6B6B</color>
+
+    <!-- 固定配色：编辑/裁剪界面始终为深色底，不随深色模式变化 -->
+    <color name="editor_background">#0D0D0D</color>
+    <color name="editor_panel_background">#1A1A1A</color>
+    <color name="editor_scrim">#40000000</color>
+    <color name="progress_scrim">#E6000000</color>
+</resources>

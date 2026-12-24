@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <array name="initial_range_values">
+        <item>0</item>
+        <item>100</item>
+    </array>
+
+    <!-- 缩放算法 - 影响GIF清晰度和质量 -->
+    <string-array name="scale_algorithms">
+        <item>lanczos (最佳质量)</item>
+        <item>spline (平滑高质量)</item>
+        <item>bicubic (平衡)</item>
+        <item>gauss (平滑)</item>
+        <item>sinc (锐利)</item>
+        <item>bilinear (快速)</item>
+        <item>area (快速)</item>
+        <item>neighbor (最快)</item>
+    </string-array>
+
+    <!-- 宽高比选项 -->
+    <string-array name="aspect_ratios">
+        <item>自动</item>
+        <item>16:9</item>
+        <item>4:3</item>
+        <item>1:1 (正方形)</item>
+        <item>9:16 (竖屏)</item>
+        <item>3:4 (竖屏)</item>
+    </string-array>
+</resources>
