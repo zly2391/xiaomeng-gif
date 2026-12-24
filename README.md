@@ -36,7 +36,7 @@
 ## 项目结构
 
 ```
-app/src/main/java/com/example/gifconverter/
+app/src/main/java/com/example/gifconverter/  # 源码包名（内部），应用包名 applicationId 为 com.zly2391.xiaomenggif
 ├── MainActivity.kt          # 主界面（选择视频、转换入口）
 ├── SettingsActivity.kt      # 参数设置界面
 ├── BinaryManager.kt         # 二进制文件管理（FFmpeg/Gifski 提取）
@@ -71,12 +71,24 @@ app/src/main/java/com/example/gifconverter/
 # Debug 构建
 ./gradlew.bat assembleDebug
 
-# Release 构建（当前使用 debug 签名，发布前请替换为自有签名）
+# Release 构建（有 keystore.properties 时用正式签名，否则回退 debug 签名）
 ./gradlew.bat assembleRelease
 
 # 代码规范检查
 ./gradlew.bat lintDebug
 ```
+
+### 正式签名
+
+应用包名（applicationId）：`com.zly2391.xiaomenggif`。
+
+正式发布包使用自建 keystore 签名，配置方式：
+
+1. 在本地生成 keystore 并妥善备份（丢失将无法为已发布应用提供升级）。
+2. 复制 `keystore.properties.example` 为仓库根目录下的 `keystore.properties`，填入 keystore 路径与密码。
+   该文件已加入 `.gitignore`，切勿提交到仓库。
+3. 执行 `./gradlew assembleRelease`，构建脚本会自动使用正式签名；
+   没有 `keystore.properties` 时回退 debug 签名，仅供本地验证，不要用于发布。
 
 ### 预编译二进制说明
 

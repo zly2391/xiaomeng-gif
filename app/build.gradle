@@ -1,3 +1,12 @@
+// 正式签名配置：从仓库根目录 keystore.properties 读取（该文件已 gitignore，不进仓库）。
+// 模板见 keystore.properties.example。文件不存在时 release 回退 debug 签名，
+// 保证克隆者开箱可构建；正式发布包必须在有 keystore.properties 时构建。
+def keystorePropertiesFile = rootProject.file("keystore.properties")
+def keystoreProperties = new Properties()
+if (keystorePropertiesFile.exists()) {
+    keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
+}
+
 plugins {
     id 'com.android.application'
 }
@@ -10,13 +19,24 @@ android {
     ndkVersion = "27.3.13750724"
 
     defaultConfig {
-        applicationId = "com.example.gifconverter"
+        applicationId = "com.zly2391.xiaomenggif"
         minSdk = 21
         targetSdk = 35
         versionCode = 1
         versionName = "1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    signingConfigs {
+        release {
+            if (keystorePropertiesFile.exists()) {
+                storeFile = rootProject.file(keystoreProperties['storeFile'])
+                storePassword = keystoreProperties['storePassword']
+                keyAlias = keystoreProperties['keyAlias']
+                keyPassword = keystoreProperties['keyPassword']
+            }
+        }
     }
 
     buildTypes {
@@ -30,8 +50,8 @@ android {
             shrinkResources = true
             debuggable = false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
-            // TODO: 正式发布前替换为自建 release 签名，不要用 debug 签名
-            signingConfig = signingConfigs.debug
+            // 有 keystore.properties 时用正式签名，否则回退 debug 签名（仅供本地验证）
+            signingConfig = keystorePropertiesFile.exists() ? signingConfigs.release : signingConfigs.debug
         }
     }
     compileOptions {

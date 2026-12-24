@@ -26,3 +26,8 @@ build_output.txt
 *.ap_
 *.dex
 *.class
+
+# 正式签名（密钥与密码永不进仓库）
+keystore.properties
+*.jks
+*.keystore
