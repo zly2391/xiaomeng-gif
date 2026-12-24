@@ -120,5 +120,6 @@ jobs:
           git commit -m "build(ffmpeg): 更新精简版 libffmpeg.so (FFmpeg ${VERSION}, arm64-v8a)"
           # 构建期间 main 可能有新提交：先 rebase 再推，失败则让 workflow 报错人工处理，
           # 不强推。注意不要加 [skip ci]——回提交应触发 android.yml 验证打包。
+          git checkout -- .
           git pull --rebase origin main
           git push origin main
