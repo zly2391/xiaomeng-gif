@@ -36,6 +36,14 @@ class CropView @JvmOverloads constructor(
     private var videoWidth = 0
     private var videoHeight = 0
     private var hasVideoSize = false
+    // 裁剪框是否已建立（首次初始化/恢复/用户拖动后为 true）；已建立后
+    // onSizeChanged 与重复 setVideoSize 只按归一化坐标映射，不再重置。
+    private var cropInitialized = false
+    // 用户是否手动调整过（或恢复了已保存的裁剪框）；纯自动初始化的框在
+    // 首次拿到真实视频尺寸时允许按真实比例重算。
+    private var cropUserModified = false
+    // 视图/视频尺寸未就绪时先存下的归一化裁剪框（状态恢复用），就绪后应用。
+    private var pendingNormalizedCrop: FloatArray? = null
 
     private val overlayPaint = Paint().apply {
         color = Color.BLACK
@@ -92,16 +100,29 @@ class CropView @JvmOverloads constructor(
     }
 
     fun setVideoSize(width: Int, height: Int) {
+        if (width <= 0 || height <= 0) return
+        // STATE_READY 会重复回调：已有裁剪框时只映射，不重置用户裁剪
+        val previousNormalized = currentNormalizedOrNull()
+        val firstVideoSize = !hasVideoSize
         videoWidth = width
         videoHeight = height
         hasVideoSize = true
         updateVideoDisplayRect()
-        updateCropRect()
+        val pending = pendingNormalizedCrop
+        when {
+            pending != null -> if (applyNormalizedCrop(pending)) pendingNormalizedCrop = null
+            // 首次拿到真实视频尺寸且框只是自动初始化的：按真实比例重算
+            firstVideoSize && !cropUserModified -> updateCropRect()
+            previousNormalized != null -> applyNormalizedCrop(previousNormalized)
+            else -> updateCropRect()
+        }
         invalidate()
     }
 
+    /** 用户主动切换宽高比时才重置为该比例的居中框（既有行为） */
     fun setAspectRatio(aspectRatio: AspectRatio) {
         currentAspectRatio = aspectRatio
+        pendingNormalizedCrop = null
         updateCropRect()
         invalidate()
     }
@@ -110,16 +131,48 @@ class CropView @JvmOverloads constructor(
 
     fun getCropRect(): RectF = RectF(cropRect)
 
-    fun getNormalizedCropRect(): FloatArray {
-        if (!hasVideoSize || videoDisplayRect.width() <= 0f || videoDisplayRect.height() <= 0f) {
-            return floatArrayOf(0f, 0f, 1f, 1f)
-        }
+    /** 视频尺寸与裁剪框都就绪才可保存；未就绪时禁止回传全幅假成功 */
+    fun isReady(): Boolean =
+        hasVideoSize && cropInitialized &&
+            videoDisplayRect.width() > 0f && videoDisplayRect.height() > 0f
 
+    /**
+     * 设置归一化裁剪框（状态恢复用）。显示区域未就绪时先暂存，
+     * 在 onSizeChanged/setVideoSize 就绪后应用。非法值忽略。
+     */
+    fun setNormalizedCropRect(left: Float, top: Float, right: Float, bottom: Float) {
+        val l = left.coerceIn(0f, 1f)
+        val t = top.coerceIn(0f, 1f)
+        val r = right.coerceIn(0f, 1f)
+        val b = bottom.coerceIn(0f, 1f)
+        if (r <= l || b <= t) return
+        cropUserModified = true
+        val normalized = floatArrayOf(l, t, r, b)
+        if (!applyNormalizedCrop(normalized)) {
+            pendingNormalizedCrop = normalized
+        }
+        invalidate()
+    }
+
+    /** 未就绪返回 null，调用方必须拦截保存，不得当作全幅裁剪持久化 */
+    fun getNormalizedCropRect(): FloatArray? {
+        if (!isReady()) return null
+        return currentNormalizedOrNull()
+    }
+
+    /** 状态保存用：未就绪时也返回暂存的恢复框，避免旋转时二次丢失 */
+    fun peekNormalizedCropRect(): FloatArray? = currentNormalizedOrNull()
+
+    private fun currentNormalizedOrNull(): FloatArray? {
+        if (!cropInitialized ||
+            videoDisplayRect.width() <= 0f || videoDisplayRect.height() <= 0f
+        ) {
+            return pendingNormalizedCrop?.copyOf()
+        }
         val left = (cropRect.left - videoDisplayRect.left) / videoDisplayRect.width()
         val top = (cropRect.top - videoDisplayRect.top) / videoDisplayRect.height()
         val right = (cropRect.right - videoDisplayRect.left) / videoDisplayRect.width()
         val bottom = (cropRect.bottom - videoDisplayRect.top) / videoDisplayRect.height()
-
         return floatArrayOf(
             left.coerceIn(0f, 1f),
             top.coerceIn(0f, 1f),
@@ -128,10 +181,33 @@ class CropView @JvmOverloads constructor(
         )
     }
 
+    private fun applyNormalizedCrop(normalized: FloatArray): Boolean {
+        if (normalized.size < 4 ||
+            videoDisplayRect.width() <= 0f || videoDisplayRect.height() <= 0f
+        ) {
+            return false
+        }
+        cropRect.set(
+            videoDisplayRect.left + normalized[0] * videoDisplayRect.width(),
+            videoDisplayRect.top + normalized[1] * videoDisplayRect.height(),
+            videoDisplayRect.left + normalized[2] * videoDisplayRect.width(),
+            videoDisplayRect.top + normalized[3] * videoDisplayRect.height()
+        )
+        cropInitialized = true
+        return true
+    }
+
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
+        // 先按旧显示区域取归一化坐标，尺寸变化（旋转/分屏）后映射回新区域
+        val previousNormalized = currentNormalizedOrNull()
         updateVideoDisplayRect()
-        updateCropRect()
+        val pending = pendingNormalizedCrop
+        when {
+            pending != null -> if (applyNormalizedCrop(pending)) pendingNormalizedCrop = null
+            previousNormalized != null -> applyNormalizedCrop(previousNormalized)
+            else -> updateCropRect()
+        }
     }
 
     private fun updateVideoDisplayRect() {
@@ -165,8 +241,10 @@ class CropView @JvmOverloads constructor(
         videoDisplayRect.set(left, top, left + displayWidth, top + displayHeight)
     }
 
+    /** 仅首次初始化或用户主动切换宽高比时调用；已建立的框走归一化映射 */
     private fun updateCropRect() {
         if (videoDisplayRect.width() <= 0f || videoDisplayRect.height() <= 0f) return
+        cropInitialized = true
 
         if (currentAspectRatio == AspectRatio.FREE) {
             cropRect.set(videoDisplayRect)
@@ -292,6 +370,7 @@ class CropView @JvmOverloads constructor(
 
             MotionEvent.ACTION_MOVE -> {
                 if (touchMode != TouchMode.NONE) {
+                    cropUserModified = true
                     handleTouchMove(x - lastTouchX, y - lastTouchY)
                     invalidate()
                     return true

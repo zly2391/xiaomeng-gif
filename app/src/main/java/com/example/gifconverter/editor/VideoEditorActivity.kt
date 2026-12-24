@@ -22,6 +22,7 @@ import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import com.example.gifconverter.Logger
 import com.example.gifconverter.R
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -41,6 +42,20 @@ class VideoEditorActivity : AppCompatActivity() {
         const val EXTRA_CROP_TOP = "crop_top"
         const val EXTRA_CROP_RIGHT = "crop_right"
         const val EXTRA_CROP_BOTTOM = "crop_bottom"
+
+        // onSaveInstanceState keys（旋转/进程重建恢复）
+        private const val STATE_VIDEO_URI = "state_video_uri"
+        private const val STATE_SEGMENTS = "state_segments"
+        private const val STATE_SELECTED_INDEX = "state_selected_index"
+        private const val STATE_TRIM_START = "state_trim_start"
+        private const val STATE_TRIM_END = "state_trim_end"
+        private const val STATE_UNDO_STACK = "state_undo_stack"
+        private const val STATE_REDO_STACK = "state_redo_stack"
+        private const val STATE_POSITION_MS = "state_position_ms"
+        private const val STATE_WAS_PLAYING = "state_was_playing"
+        private const val STATE_PENDING_START = "state_pending_start"
+        private const val STATE_PENDING_END = "state_pending_end"
+        private const val STATE_IS_FULLSCREEN = "state_is_fullscreen"
 
         fun newIntent(
             context: Context,
@@ -120,6 +135,15 @@ class VideoEditorActivity : AppCompatActivity() {
     private var pendingStartMs: Long = 0L
     private var pendingEndMs: Long = 0L
     private var isFirstPrepared = true  // 标志：是否是第一次准备视频
+    // 视频信息（时长/片段模型）是否已加载完成；完成前禁止 prepare 与保存，
+    // 避免 Surface 先就绪时预览退化为整段、与片段模型不一致
+    private var isVideoInfoLoaded = false
+    // 待恢复的编辑状态（loadVideoInfo 成功后应用，优先于 Intent 传入范围）
+    private var pendingRestoreState: Bundle? = null
+    // 恢复时旋转前是否在播；首次 STATE_READY 后按此决定是否自动播放
+    private var restoreAutoPlay = false
+    // onPause 暂停前是否在播（onSaveInstanceState 在 onPause 之后调用）
+    private var wasPlayingBeforePause = false
     private val seekDelayMs = 16L  // 16ms 延迟，约60fps，确保预览流畅
 
     // 帧精确同步的更新频率（约60fps）
@@ -154,28 +178,96 @@ class VideoEditorActivity : AppCompatActivity() {
         setContentView(R.layout.activity_video_editor)
 
         parseIntent()
+        if (videoUri == null) {
+            savedInstanceState?.getString(STATE_VIDEO_URI)?.let { videoUri = Uri.parse(it) }
+        }
         initViews()
         setupListeners()
+        // 恢复优先于 Intent 初始化：片段/撤销栈在 loadVideoInfo 成功后应用，
+        // 裁剪/位置/全屏立即恢复；savedInstanceState 非空时不重复走默认初始化
+        if (savedInstanceState != null) {
+            restoreEditorState(savedInstanceState)
+        }
+        if (videoUri == null) {
+            showToast("视频未加载")
+            setResult(RESULT_CANCELED)
+            finish()
+            return
+        }
         loadVideoInfo()
 
         // 用系统返回键退出时同样保存剪辑/裁剪结果，避免编辑白做
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                saveVideo()
+                saveVideo(fromBackPress = true)
             }
         })
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(STATE_VIDEO_URI, videoUri?.toString())
+        outState.putLong(STATE_PENDING_START, pendingStartMs)
+        outState.putLong(STATE_PENDING_END, pendingEndMs)
+        // 仅在片段模型已建立时保存编辑状态；加载中旋转则靠 Intent 范围重新初始化
+        if (isVideoInfoLoaded && clipManager.getSegments().isNotEmpty()) {
+            outState.putLongArray(STATE_SEGMENTS, clipManager.encodeSegments())
+            outState.putInt(STATE_SELECTED_INDEX, clipManager.getSelectedSegmentIndex())
+            val trimRange = clipManager.getTrimRange()
+            outState.putLong(STATE_TRIM_START, trimRange.start)
+            outState.putLong(STATE_TRIM_END, trimRange.end)
+            outState.putLongArray(STATE_UNDO_STACK, clipManager.encodeUndoStack())
+            outState.putLongArray(STATE_REDO_STACK, clipManager.encodeRedoStack())
+        }
+        val positionMs = if (exoPlayer != null) playerCompositionPosition() else currentPositionMs
+        outState.putLong(STATE_POSITION_MS, positionMs)
+        outState.putBoolean(STATE_WAS_PLAYING, isPlaying || wasPlayingBeforePause)
+        outState.putFloat(EXTRA_CROP_LEFT, cropLeft)
+        outState.putFloat(EXTRA_CROP_TOP, cropTop)
+        outState.putFloat(EXTRA_CROP_RIGHT, cropRight)
+        outState.putFloat(EXTRA_CROP_BOTTOM, cropBottom)
+        outState.putBoolean(STATE_IS_FULLSCREEN, isFullscreen)
+    }
+
+    private fun restoreEditorState(savedInstanceState: Bundle) {
+        if (savedInstanceState.containsKey(STATE_PENDING_START)) {
+            pendingStartMs = savedInstanceState.getLong(STATE_PENDING_START, pendingStartMs)
+            pendingEndMs = savedInstanceState.getLong(STATE_PENDING_END, pendingEndMs)
+        }
+        // 片段等模型状态等时长加载成功后在 loadVideoInfo 里应用
+        if (savedInstanceState.containsKey(STATE_SEGMENTS)) {
+            pendingRestoreState = savedInstanceState
+        }
+        currentPositionMs = savedInstanceState.getLong(STATE_POSITION_MS, 0L).coerceAtLeast(0L)
+        restoreAutoPlay = savedInstanceState.getBoolean(STATE_WAS_PLAYING, false)
+        cropLeft = savedInstanceState.getFloat(EXTRA_CROP_LEFT, cropLeft)
+        cropTop = savedInstanceState.getFloat(EXTRA_CROP_TOP, cropTop)
+        cropRight = savedInstanceState.getFloat(EXTRA_CROP_RIGHT, cropRight)
+        cropBottom = savedInstanceState.getFloat(EXTRA_CROP_BOTTOM, cropBottom)
+        if (savedInstanceState.getBoolean(STATE_IS_FULLSCREEN, false)) {
+            isFullscreen = true
+            applyFullscreenState()
+        }
+    }
+
     override fun onResume() {
         super.onResume()
-        
-        // 只有当 SurfaceView 有效且 ExoPlayer 未初始化时才准备视频
-        if (exoPlayer == null && videoUri != null && surfaceView.holder.surface.isValid) {
+        wasPlayingBeforePause = false
+
+        // 只有当视频信息已加载、SurfaceView 有效且 ExoPlayer 未初始化时才准备视频
+        if (isVideoInfoLoaded && exoPlayer == null && videoUri != null &&
+            surfaceView.holder.surface.isValid
+        ) {
             prepareVideo()
         }
     }
 
     override fun onPause() {
+        wasPlayingBeforePause = isPlaying
+        // 恢复后尚未首次就绪就切到后台：取消自动播放，避免后台出声/播放
+        if (isFirstPrepared) {
+            restoreAutoPlay = false
+        }
         super.onPause()
         // 暂停播放并保存当前位置
         pause()
@@ -240,6 +332,9 @@ class VideoEditorActivity : AppCompatActivity() {
         tvTotalTime = findViewById(R.id.tv_total_time)
         timelineView = findViewById(R.id.timeline_view)
 
+        // 视频信息加载完成前禁用保存，避免回传空片段假成功
+        updateSaveEnabled()
+
         // 全屏/退出全屏会改变预览容器尺寸，重新按视频比例摆放画面
         videoWrapper.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
             if ((right - left) != (oldRight - oldLeft) || (bottom - top) != (oldBottom - oldTop)) {
@@ -250,8 +345,9 @@ class VideoEditorActivity : AppCompatActivity() {
         // 添加 SurfaceHolder 回调，确保 Surface 准备好后再初始化 ExoPlayer
         surfaceView.holder.addCallback(object : android.view.SurfaceHolder.Callback {
             override fun surfaceCreated(holder: android.view.SurfaceHolder) {
-                // Surface 创建时，如果视频信息已加载且 ExoPlayer 未初始化，准备视频
-                if (videoUri != null && exoPlayer == null) {
+                // Surface 创建时，如果视频信息已加载且 ExoPlayer 未初始化，准备视频；
+                // 未加载完成时不 prepare，loadVideoInfo 完成后会触发准备
+                if (isVideoInfoLoaded && videoUri != null && exoPlayer == null) {
                     prepareVideo()
                 }
             }
@@ -365,6 +461,10 @@ class VideoEditorActivity : AppCompatActivity() {
                     retriever.setDataSource(this@VideoEditorActivity, uri)
                     val durationStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
                     val durationMs = durationStr?.toLongOrNull() ?: 0L
+                    // 时长读不到就明确失败，绝不伪造时长或建 0..0 空片段继续编辑
+                    if (durationMs <= 0L) {
+                        throw IllegalStateException("无法读取视频时长")
+                    }
                     // 读取源视频帧率，把预览/分割位置对齐到帧边界
                     val capturedRate = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
                         retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)
@@ -394,35 +494,55 @@ class VideoEditorActivity : AppCompatActivity() {
                     withContext(Dispatchers.Main) {
                         frameDurationMs = frameDuration
                         frameTimestampsMs = frames
-                        clipManager.initWithVideo(uri, durationMs)
-                        // initWithVideo 会把范围重置为整个视频，这里恢复传入的剪辑范围
-                        clipManager.videoStartTimeMs = pendingStartMs.coerceIn(0L, clipManager.videoDurationMs)
-                        clipManager.videoEndTimeMs = if (pendingEndMs > clipManager.videoStartTimeMs &&
-                            pendingEndMs <= clipManager.videoDurationMs
-                        ) {
-                            pendingEndMs
-                        } else {
-                            clipManager.videoDurationMs
+                        // 恢复的编辑状态优先；无恢复状态或恢复数据非法时，
+                        // 按传入的剪辑范围建首片段（而非 0..duration）
+                        val restoreBundle = pendingRestoreState
+                        pendingRestoreState = null
+                        val restored = restoreBundle != null && clipManager.restoreState(
+                            uri = uri,
+                            durationMs = durationMs,
+                            segmentTimes = restoreBundle.getLongArray(STATE_SEGMENTS),
+                            selectedIndex = restoreBundle.getInt(STATE_SELECTED_INDEX, 0),
+                            trimStartMs = restoreBundle.getLong(STATE_TRIM_START, 0L),
+                            trimEndMs = restoreBundle.getLong(STATE_TRIM_END, durationMs),
+                            undoData = restoreBundle.getLongArray(STATE_UNDO_STACK),
+                            redoData = restoreBundle.getLongArray(STATE_REDO_STACK)
+                        )
+                        if (!restored) {
+                            if (restoreBundle != null) {
+                                logger.w("VideoEditorActivity", "保存的编辑状态非法，回退到传入剪辑范围")
+                            }
+                            clipManager.initWithVideo(uri, durationMs, pendingStartMs, pendingEndMs)
+                            currentPositionMs = 0L
+                            restoreAutoPlay = false
                         }
-                        // 同步 trimRange，避免 getTrimRange() 仍返回整段视频
-                        clipManager.resetTrimRange(clipManager.videoStartTimeMs, clipManager.videoEndTimeMs)
-                        
+                        currentPositionMs = currentPositionMs.coerceIn(
+                            0L, clipManager.getCompositionDurationMs()
+                        )
+                        isVideoInfoLoaded = true
+                        updateSaveEnabled()
+                        updateUndoRedoButtons()
                         updateTimeDisplay()
                         setupTimelineView()
-                        
-                        // 如果 SurfaceView 已经准备好且 ExoPlayer 未初始化，触发视频准备
+                        timelineView.setCurrentPosition(currentPositionMs)
+
+                        // 片段模型已就绪后再准备预览，保证预览与模型一致；
+                        // 若播放器已存在（异常时序），无条件按片段重建播放列表
                         if (exoPlayer == null && surfaceView.holder.surface.isValid) {
                             prepareVideo()
+                        } else if (exoPlayer != null) {
+                            rebuildMediaItems()
                         }
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     logger.e("VideoEditorActivity", "视频操作异常", e)
                     withContext(Dispatchers.Main) {
-                        // 使用默认值
-                        clipManager.initWithVideo(uri, 60000L)
-                        clipManager.videoEndTimeMs = clipManager.videoDurationMs
-                        setupTimelineView()
+                        // 加载失败明确提示并退出，不伪造时长继续编辑/保存
                         showToast("无法加载视频信息: ${e.message}")
+                        setResult(RESULT_CANCELED)
+                        finish()
                     }
                 } finally {
                     try {
@@ -455,6 +575,13 @@ class VideoEditorActivity : AppCompatActivity() {
     private fun prepareVideo() {
         val uri = videoUri ?: run {
             logger.e("VideoEditor", "视频地址无效")
+            return
+        }
+
+        // 片段模型未建立前不 prepare，避免预览退化为整段且之后不再重建；
+        // loadVideoInfo 完成后会再次触发准备
+        if (!isVideoInfoLoaded) {
+            logger.d("VideoEditor", "视频信息未加载完成，暂缓准备")
             return
         }
         
@@ -525,14 +652,19 @@ class VideoEditorActivity : AppCompatActivity() {
                                     adjustVideoAspectRatio(videoSize.width, videoSize.height)
                                 }
                                 
-                                // 只有第一次准备时才定位到起始位置
+                                // 只有第一次准备时才定位：首次进入为 0，
+                                // 旋转/重建恢复时为保存的播放位置
                                 if (isFirstPrepared) {
-                                    // 合成时间轴从第一个片段的起点开始
-                                    currentPositionMs = 0L
-                                    seekToComposition(0L)
-                                    playWhenReady = false
+                                    currentPositionMs = currentPositionMs.coerceIn(
+                                        0L, clipManager.getCompositionDurationMs()
+                                    )
+                                    seekToComposition(currentPositionMs)
+                                    timelineView.setCurrentPosition(currentPositionMs)
+                                    updateTimeDisplay()
+                                    playWhenReady = restoreAutoPlay
+                                    restoreAutoPlay = false
                                     isFirstPrepared = false
-                                    logger.i("VideoEditor", "视频已定位，从首个片段开始预览")
+                                    logger.i("VideoEditor", "视频已定位到 ${currentPositionMs}ms")
                                 }
                             }
                             Player.STATE_ENDED -> {
@@ -551,6 +683,8 @@ class VideoEditorActivity : AppCompatActivity() {
                         runOnUiThread {
                             showToast("视频播放出错: ${error.message}")
                         }
+                        // 下次重建播放器时重新定位到当前合成位置，避免从 0 开始与时间线不一致
+                        isFirstPrepared = true
                         releaseVideo()
                     }
                 })
@@ -926,6 +1060,10 @@ class VideoEditorActivity : AppCompatActivity() {
     }
 
     private fun cropVideo() {
+        if (!isVideoInfoLoaded) {
+            showToast("视频尚未加载完成")
+            return
+        }
         videoUri?.let {
             val intent = CropActivity.newIntent(this, it)
             cropActivityLauncher.launch(intent)
@@ -934,6 +1072,10 @@ class VideoEditorActivity : AppCompatActivity() {
 
     private fun toggleFullscreen() {
         isFullscreen = !isFullscreen
+        applyFullscreenState()
+    }
+
+    private fun applyFullscreenState() {
         findViewById<View>(R.id.top_toolbar).visibility =
             if (isFullscreen) View.GONE else View.VISIBLE
         findViewById<View>(R.id.editor_panel).visibility =
@@ -983,11 +1125,29 @@ class VideoEditorActivity : AppCompatActivity() {
         btnRedo.isEnabled = clipManager.canRedo()
     }
 
+    private fun updateSaveEnabled() {
+        if (::tvSave.isInitialized) {
+            tvSave.isEnabled = isVideoInfoLoaded
+            tvSave.alpha = if (isVideoInfoLoaded) 1f else 0.5f
+        }
+    }
+
     private fun showToast(message: String) {
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
     }
 
-    private fun saveVideo() {
+    private fun saveVideo(fromBackPress: Boolean = false) {
+        // 未加载/无 URI/无片段时绝不回 RESULT_OK 假成功：
+        // 点保存留在本页提示；按返回键则以 RESULT_CANCELED 退出，避免困住用户
+        if (videoUri == null || !isVideoInfoLoaded || clipManager.getSegments().isEmpty()) {
+            if (fromBackPress) {
+                setResult(RESULT_CANCELED)
+                finish()
+            } else {
+                showToast("视频尚未加载完成，无法保存")
+            }
+            return
+        }
         val resultIntent = Intent().apply {
             val trimRange = clipManager.getTrimRange()
             putExtra(EXTRA_START_TIME, (trimRange.start / 1000).toInt())

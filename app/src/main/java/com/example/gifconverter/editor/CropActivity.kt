@@ -36,6 +36,15 @@ class CropActivity : AppCompatActivity() {
                 putExtra(EXTRA_VIDEO_URI, videoUri)
             }
         }
+
+        // onSaveInstanceState keys（旋转/进程重建恢复）
+        private const val STATE_VIDEO_URI = "state_video_uri"
+        private const val STATE_CROP_RECT = "state_crop_rect"
+        private const val STATE_ASPECT_RATIO = "state_aspect_ratio"
+        private const val STATE_POSITION_MS = "state_position_ms"
+        private const val STATE_WAS_PLAYING = "state_was_playing"
+        private const val STATE_VIDEO_WIDTH = "state_video_width"
+        private const val STATE_VIDEO_HEIGHT = "state_video_height"
     }
 
     // 视图
@@ -52,6 +61,13 @@ class CropActivity : AppCompatActivity() {
     // 视频原始尺寸，用于按比例摆放预览，避免拉伸
     private var videoWidth = 0
     private var videoHeight = 0
+    // 恢复的播放位置（首次 STATE_READY 时 seek 一次后清掉）
+    private var pendingRestorePositionMs = -1L
+    // STATE_READY 时是否自动播放：首次进入保持既有自动播放；
+    // 恢复时按旋转前状态，用户手动暂停后缓冲恢复也不再自动播放
+    private var autoPlayOnReady = true
+    // onPause 暂停前是否在播（onSaveInstanceState 在 onPause 之后调用）
+    private var wasPlayingBeforePause = false
 
     // 宽高比按钮
     private lateinit var btnAspectFree: com.google.android.material.button.MaterialButton
@@ -65,12 +81,66 @@ class CropActivity : AppCompatActivity() {
         setContentView(R.layout.activity_crop)
 
         parseIntentData()
+        if (videoUri == null) {
+            savedInstanceState?.getString(STATE_VIDEO_URI)?.let { videoUri = Uri.parse(it) }
+        }
+        if (videoUri == null) {
+            showToast("视频未加载")
+            setResult(RESULT_CANCELED)
+            finish()
+            return
+        }
         initViews()
         setupListeners()
+        // 恢复优先于默认初始化：先设宽高比再设裁剪框，避免 setAspectRatio 重置恢复的框
+        if (savedInstanceState != null) {
+            restoreState(savedInstanceState)
+        }
         setupSurfaceHolder()
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(STATE_VIDEO_URI, videoUri?.toString())
+        if (::cropView.isInitialized) {
+            cropView.peekNormalizedCropRect()?.let { outState.putFloatArray(STATE_CROP_RECT, it) }
+            outState.putString(STATE_ASPECT_RATIO, cropView.getCurrentAspectRatio().name)
+        }
+        val positionMs = exoPlayer?.currentPosition
+            ?: pendingRestorePositionMs.coerceAtLeast(0L)
+        outState.putLong(STATE_POSITION_MS, positionMs)
+        outState.putBoolean(STATE_WAS_PLAYING, isPlaying || wasPlayingBeforePause)
+        outState.putInt(STATE_VIDEO_WIDTH, videoWidth)
+        outState.putInt(STATE_VIDEO_HEIGHT, videoHeight)
+    }
+
+    private fun restoreState(savedInstanceState: Bundle) {
+        videoWidth = savedInstanceState.getInt(STATE_VIDEO_WIDTH, 0)
+        videoHeight = savedInstanceState.getInt(STATE_VIDEO_HEIGHT, 0)
+        val aspectRatio = savedInstanceState.getString(STATE_ASPECT_RATIO)
+            ?.let { name -> runCatching { CropView.AspectRatio.valueOf(name) }.getOrNull() }
+            ?: CropView.AspectRatio.FREE
+        cropView.setAspectRatio(aspectRatio)
+        updateAspectRatioButtons(aspectRatio)
+        savedInstanceState.getFloatArray(STATE_CROP_RECT)?.let { rect ->
+            if (rect.size >= 4) {
+                cropView.setNormalizedCropRect(rect[0], rect[1], rect[2], rect[3])
+            }
+        }
+        pendingRestorePositionMs =
+            savedInstanceState.getLong(STATE_POSITION_MS, -1L).coerceAtLeast(-1L)
+        autoPlayOnReady = savedInstanceState.getBoolean(STATE_WAS_PLAYING, true)
+        updateSaveEnabled()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        wasPlayingBeforePause = false
+        updateSaveEnabled()
+    }
+
     override fun onPause() {
+        wasPlayingBeforePause = isPlaying
         super.onPause()
         pause()
     }
@@ -107,9 +177,23 @@ class CropActivity : AppCompatActivity() {
         cropView.setAspectRatio(CropView.AspectRatio.FREE)
         updateAspectRatioButtons(CropView.AspectRatio.FREE)
 
+        // 未就绪前禁用保存，避免把全幅裁剪当成功持久化
+        updateSaveEnabled()
+        // 裁剪层自身尺寸就绪后刷新保存按钮（容器监听触发时子 View 可能尚未布局）
+        cropView.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            updateSaveEnabled()
+        }
+
         // 容器尺寸变化（旋转/分屏）时重新按视频比例摆放预览
         (surfaceView.parent as? View)?.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
             applyVideoAspectRatio()
+            updateSaveEnabled()
+        }
+    }
+
+    private fun updateSaveEnabled() {
+        if (::btnSave.isInitialized && ::cropView.isInitialized) {
+            btnSave.isEnabled = cropView.isReady()
         }
     }
 
@@ -256,13 +340,25 @@ class CropActivity : AppCompatActivity() {
                             if (videoSize.width > 0 && videoSize.height > 0) {
                                 videoWidth = videoSize.width
                                 videoHeight = videoSize.height
-                                // 先按比例摆放预览，再让裁剪层按同一区域计算坐标
+                                // 先按比例摆放预览，再让裁剪层按同一区域计算坐标；
+                                // setVideoSize 重复回调只映射已有裁剪框，不重置
                                 applyVideoAspectRatio()
                                 cropView.setVideoSize(videoSize.width, videoSize.height)
                             }
-                            player.play()
-                            isPlaying = true
+                            // 恢复的播放位置只 seek 一次，后续缓冲恢复不跳回
+                            if (pendingRestorePositionMs >= 0) {
+                                player.seekTo(pendingRestorePositionMs)
+                                pendingRestorePositionMs = -1L
+                            }
+                            if (autoPlayOnReady) {
+                                player.play()
+                                isPlaying = true
+                            } else {
+                                player.pause()
+                                isPlaying = false
+                            }
                             updatePlayPauseButton()
+                            updateSaveEnabled()
                         }
                         Player.STATE_ENDED -> {
                             player.seekTo(0)
@@ -274,6 +370,7 @@ class CropActivity : AppCompatActivity() {
                 override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                     showToast("视频播放出错: ${error.message}")
                     releaseVideo()
+                    updateSaveEnabled()
                 }
             })
 
@@ -295,6 +392,7 @@ class CropActivity : AppCompatActivity() {
     }
 
     private fun play() {
+        autoPlayOnReady = true
         exoPlayer?.let { player ->
             try {
                 player.play()
@@ -308,6 +406,7 @@ class CropActivity : AppCompatActivity() {
     }
 
     private fun pause() {
+        autoPlayOnReady = false
         exoPlayer?.let { player ->
             try {
                 player.pause()
@@ -340,7 +439,15 @@ class CropActivity : AppCompatActivity() {
     }
 
     private fun confirmCrop() {
-        val cropRect = cropView.getNormalizedCropRect()
+        if (videoUri == null) {
+            showToast("视频未加载")
+            return
+        }
+        // 未就绪时拦截：不持久化全幅裁剪、不回 RESULT_OK，留在本页等待加载
+        val cropRect = cropView.getNormalizedCropRect() ?: run {
+            showToast("视频尚未加载完成，请稍后再保存")
+            return
+        }
 
         val left = cropRect[0]
         val top = cropRect[1]

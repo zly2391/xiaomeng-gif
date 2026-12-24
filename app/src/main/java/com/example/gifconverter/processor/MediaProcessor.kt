@@ -1,6 +1,7 @@
 package com.example.gifconverter.processor
 
 import android.content.Context
+import android.os.Build
 import com.example.gifconverter.BinaryManager
 import com.example.gifconverter.Logger
 import com.example.gifconverter.config.AppConfig
@@ -8,9 +9,11 @@ import com.example.gifconverter.converter.ConversionStage
 import com.example.gifconverter.converter.VideoConverter
 import java.io.BufferedReader
 import java.io.File
+import java.io.FileInputStream
 import java.io.IOException
 import java.io.InputStreamReader
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 class MediaProcessor(
@@ -60,10 +63,19 @@ class MediaProcessor(
         validateFilePath(inputPath)
         validateFilePath(outputPath)
         
-        val outputDir = File(outputPath).parentFile
+        val outputFile = File(outputPath)
+        val outputDir = outputFile.parentFile
         if (outputDir != null && !outputDir.exists()) {
             outputDir.mkdirs()
         }
+        // C-S2：gifski 先写同目录唯一临时文件，校验通过后才落盘到最终位置，
+        // 失败/取消时只删临时文件，不截断或覆盖已有的好文件。
+        // 临时文件与最终文件同目录，保证 rename 在同一文件系统内完成。
+        var tempOutputFile: File
+        do {
+            val tempName = "${outputFile.name}.${UUID.randomUUID()}.tmp"
+            tempOutputFile = if (outputDir != null) File(outputDir, tempName) else File(tempName)
+        } while (tempOutputFile.exists())
         
         val ffmpegPath = binaryManager.getFfmpegPath()
         val gifskiPath = binaryManager.getGifskiPath()
@@ -89,7 +101,7 @@ class MediaProcessor(
         
         // 使用数组构建命令，避免字符串转义问题
         val ffmpegCommandList = buildFrameExtractCommandArray(ffmpegPath, inputPath, normalizedSegments, ffmpegConfig)
-        val gifskiCommandList = buildGifskiCommandArray(gifskiPath, outputPath, gifskiConfig, ffmpegConfig, inputPath)
+        val gifskiCommandList = buildGifskiCommandArray(gifskiPath, tempOutputFile.absolutePath, gifskiConfig, ffmpegConfig, inputPath)
         
         logger.i("MediaProcessor", "FFmpeg 命令: ${ffmpegCommandList.joinToString(" ")}")
         logger.i("MediaProcessor", "Gifski 命令: ${gifskiCommandList.joinToString(" ")}")
@@ -102,6 +114,8 @@ class MediaProcessor(
         var pipeThread: Thread? = null
         var ffmpegErrorThread: Thread? = null
         var gifskiErrorThread: Thread? = null
+        // 临时文件是否已校验并落盘到最终位置；未落盘时 finally 负责删除临时文件
+        var tempCommitted = false
         
         try {
             // 创建第一个进程（FFmpeg）
@@ -250,7 +264,18 @@ class MediaProcessor(
                     ConversionStage.GIF_GENERATION
                 )
             }
-            
+
+            // C-S2：退出码为 0 还不够，临时文件须非空且带合法 GIF 文件头才落盘；
+            // 空文件/截断文件在此报错，不会报成功，也不会覆盖已有最终文件。
+            if (!isValidGifFile(tempOutputFile)) {
+                throw VideoConverter.ConversionException(
+                    "GIF生成失败，输出文件无效（不存在、为空或文件头不正确）",
+                    ConversionStage.GIF_GENERATION
+                )
+            }
+            commitTempOutput(tempOutputFile, outputFile)
+            tempCommitted = true
+
         } catch (e: Exception) {
             logger.e("MediaProcessor", "管道转换失败: ${e.message}", e)
             throw VideoConverter.ConversionException(
@@ -274,12 +299,19 @@ class MediaProcessor(
             safeClose(gifskiProcess?.inputStream)
             safeClose(gifskiProcess?.errorStream)
             safeClose(gifskiProcess?.outputStream)
+
+            // C-S2：失败/取消/校验不过时删除临时文件，已有最终文件保持不动
+            if (!tempCommitted && tempOutputFile.exists()) {
+                if (!tempOutputFile.delete()) {
+                    logger.w("MediaProcessor", "删除临时输出文件失败: ${tempOutputFile.absolutePath}")
+                }
+            }
         }
-        
-        val outputFile = File(outputPath)
-        if (!outputFile.exists()) {
+
+        // 落盘前已校验临时文件（非空 + GIF 文件头），此处再确认最终文件非空
+        if (!outputFile.exists() || outputFile.length() <= 0L) {
             throw VideoConverter.ConversionException(
-                "GIF生成失败，输出文件不存在: $outputPath",
+                "GIF生成失败，输出文件不存在或为空: $outputPath",
                 ConversionStage.GIF_GENERATION
             )
         }
@@ -546,20 +578,161 @@ class MediaProcessor(
     }
 
     /**
-     * 带超时等待进程结束，超时后强制结束进程并抛出异常
+     * 带超时等待进程结束，超时后强制结束进程并抛出异常。
+     * 返回进程退出码（与原实现一致，调用方据此判断成败）。
+     *
+     * C-S1：Process.waitFor(timeout, TimeUnit) 是 API 26+ 方法，minSdk 21 的
+     * Android 5.0–7.1 调用会抛 NoSuchMethodError（Error，catch Exception 接不住）。
+     * 故 API 26+ 用原方法，低版本轮询 exitValue() 做兼容等待。
      */
     private fun waitForOrTimeout(process: Process?, timeoutMs: Long, name: String): Int {
         if (process == null) {
             throw VideoConverter.ConversionException("$name 进程未启动", ConversionStage.GIF_GENERATION)
         }
-        if (!process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
-            runCatching { process.destroy() }
+        val finished = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
+            } else {
+                awaitExitCompat(process, timeoutMs)
+            }
+        } catch (e: InterruptedException) {
+            // 恢复中断标志，并结束子进程，避免留下孤儿进程
+            Thread.currentThread().interrupt()
+            destroyAndWait(process)
+            throw VideoConverter.ConversionException(
+                "$name 等待被中断",
+                ConversionStage.GIF_GENERATION
+            )
+        }
+        if (!finished) {
+            destroyAndWait(process)
             throw VideoConverter.ConversionException(
                 "$name 执行超时（${timeoutMs / 1000}秒）",
                 ConversionStage.GIF_GENERATION
             )
         }
         return process.exitValue()
+    }
+
+    /**
+     * API 26 以下的兼容等待：轮询 exitValue()，进程未结束时抛
+     * IllegalThreadStateException，捕获后短暂 sleep 直至超时。
+     * 进程在超时前结束返回 true，超时返回 false；
+     * 等待被中断时恢复中断标志并抛 InterruptedException，由调用方处理。
+     */
+    private fun awaitExitCompat(process: Process, timeoutMs: Long): Boolean {
+        val deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+        while (true) {
+            try {
+                process.exitValue()
+                return true
+            } catch (e: IllegalThreadStateException) {
+                val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime())
+                if (remainingMs <= 0L) {
+                    return false
+                }
+                try {
+                    Thread.sleep(minOf(50L, remainingMs))
+                } catch (ie: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    throw ie
+                }
+            }
+        }
+    }
+
+    /**
+     * 结束进程并短暂等待其真正退出，必要时再次强杀，避免留下孤儿进程。
+     * 全程用兼容轮询等待，不调用 API 26+ 的 waitFor(timeout, TimeUnit)；
+     * destroyForcibly 同为 API 26+，仅在高版本分支内调用。
+     */
+    private fun destroyAndWait(process: Process) {
+        runCatching { process.destroy() }
+        if (awaitExitQuietly(process, 2000L)) {
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching { process.destroyForcibly() }
+        } else {
+            runCatching { process.destroy() }
+        }
+        if (!awaitExitQuietly(process, 1000L)) {
+            logger.w("MediaProcessor", "进程在 destroy 后仍未退出")
+        }
+    }
+
+    /**
+     * destroy 后的短暂等待，不抛异常。
+     * 先清掉中断标志再等（否则 sleep 立即抛异常、等待被跳过、可能留孤儿进程），
+     * 等待结束后恢复中断标志。
+     */
+    private fun awaitExitQuietly(process: Process, timeoutMs: Long): Boolean {
+        var restoreInterrupt = Thread.interrupted()
+        try {
+            return awaitExitCompat(process, timeoutMs)
+        } catch (e: InterruptedException) {
+            restoreInterrupt = true
+            return false
+        } finally {
+            if (restoreInterrupt) {
+                Thread.currentThread().interrupt()
+            }
+        }
+    }
+
+    /**
+     * C-S2：校验临时输出是否为非空的合法 GIF（前 6 字节为 GIF87a 或 GIF89a）。
+     */
+    private fun isValidGifFile(file: File): Boolean {
+        if (!file.exists() || file.length() <= 0L) {
+            return false
+        }
+        val header = ByteArray(6)
+        var read = 0
+        try {
+            FileInputStream(file).use { input ->
+                while (read < header.size) {
+                    val n = input.read(header, read, header.size - read)
+                    if (n < 0) break
+                    read += n
+                }
+            }
+        } catch (e: IOException) {
+            logger.w("MediaProcessor", "读取输出文件头失败: ${e.message}", e)
+            return false
+        }
+        if (read < header.size) {
+            return false
+        }
+        val magic = String(header, Charsets.US_ASCII)
+        return magic == "GIF87a" || magic == "GIF89a"
+    }
+
+    /**
+     * C-S2：将已校验的临时文件落盘到最终位置。
+     * 同目录优先 rename（同一文件系统内完成，可覆盖已有文件）；
+     * rename 失败时 copy + delete 兜底，复制后核对长度再删临时文件。
+     */
+    private fun commitTempOutput(tempFile: File, outputFile: File) {
+        if (tempFile.renameTo(outputFile)) {
+            return
+        }
+        logger.w("MediaProcessor", "临时文件 rename 失败，改用复制落盘: ${tempFile.absolutePath}")
+        val expectedLength = tempFile.length()
+        tempFile.inputStream().use { input ->
+            outputFile.outputStream().use { output ->
+                input.copyTo(output)
+            }
+        }
+        if (outputFile.length() != expectedLength || !isValidGifFile(outputFile)) {
+            throw VideoConverter.ConversionException(
+                "GIF落盘失败，复制后校验不通过",
+                ConversionStage.GIF_GENERATION
+            )
+        }
+        if (!tempFile.delete()) {
+            logger.w("MediaProcessor", "删除临时输出文件失败: ${tempFile.absolutePath}")
+        }
     }
 
     private fun safeInterrupt(thread: Thread?) {

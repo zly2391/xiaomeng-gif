@@ -14,22 +14,180 @@ class VideoClipManager {
     var videoEndTimeMs: Long = 0L
     var clip: Clip? = null
 
-    fun initWithVideo(uri: Uri, durationMs: Long) {
+    /**
+     * 以 [startMs, endMs) 作为首片段初始化（传入的剪辑范围直接成为片段，
+     * 而不是先建 0..duration 再只改 trimRange，避免时间线/预览/回传不一致）。
+     * 范围非法时回退为整段；调用方须保证 durationMs > 0。
+     */
+    fun initWithVideo(uri: Uri, durationMs: Long, startMs: Long = 0L, endMs: Long = durationMs) {
+        val rangeStart = startMs.coerceIn(0L, durationMs)
+        val rangeEnd = if (endMs > rangeStart && endMs <= durationMs) endMs else durationMs
+        // start 落在片尾等退化情况：回退整段，绝不建空片段
+        val segStart = if (rangeEnd > rangeStart) rangeStart else 0L
+        val segEnd = if (rangeEnd > rangeStart) rangeEnd else durationMs
+
         videoDurationMs = durationMs
-        videoStartTimeMs = 0
-        videoEndTimeMs = durationMs
-        
+        videoStartTimeMs = segStart
+        videoEndTimeMs = segEnd
+
         clip = Clip(
             id = "clip_${System.currentTimeMillis()}",
             uri = uri,
             contentLength = 0,
             position = 0,
-            trimRange = TimeRange(0, durationMs)
+            trimRange = TimeRange(segStart, segEnd)
         )
-        
+
         segments.clear()
-        segments.add(VideoSegment.create(startTime = 0, endTime = durationMs))
+        segments.add(VideoSegment.create(startTime = segStart, endTime = segEnd))
         selectedSegmentIndex = 0
+        undoStack.clear()
+        redoStack.clear()
+    }
+
+    // ---- 状态保存/恢复（旋转、进程重建）：只用基本类型数组，不引入 Parcelable ----
+
+    /** 片段起止时间扁平数组 [start0, end0, start1, end1, ...]（毫秒） */
+    fun encodeSegments(): LongArray {
+        val result = LongArray(segments.size * 2)
+        segments.forEachIndexed { index, segment ->
+            result[index * 2] = segment.startTime
+            result[index * 2 + 1] = segment.endTime
+        }
+        return result
+    }
+
+    fun encodeUndoStack(): LongArray = encodeStack(undoStack)
+
+    fun encodeRedoStack(): LongArray = encodeStack(redoStack)
+
+    /**
+     * 每条动作固定 6 个 Long：[type, position, a, b, c, d]
+     * type 0=Delete(a/b=片段起止)；1=Split(a/b=片段1起止, c/d=片段2起止)；
+     * type 2=Crop(a/b=旧范围, c/d=新范围)。最多保留最近 [MAX_SAVED_ACTIONS] 条，
+     * 避免 Bundle 过大。
+     */
+    private fun encodeStack(stack: ArrayDeque<UndoAction>): LongArray {
+        val actions = stack.takeLast(MAX_SAVED_ACTIONS)
+        val result = LongArray(actions.size * ACTION_STRIDE)
+        actions.forEachIndexed { index, action ->
+            val base = index * ACTION_STRIDE
+            when (action) {
+                is UndoAction.Delete -> {
+                    result[base] = ACTION_DELETE
+                    result[base + 1] = action.position.toLong()
+                    result[base + 2] = action.segment.startTime
+                    result[base + 3] = action.segment.endTime
+                }
+                is UndoAction.Split -> {
+                    result[base] = ACTION_SPLIT
+                    result[base + 1] = action.position.toLong()
+                    result[base + 2] = action.segment1.startTime
+                    result[base + 3] = action.segment1.endTime
+                    result[base + 4] = action.segment2.startTime
+                    result[base + 5] = action.segment2.endTime
+                }
+                is UndoAction.Crop -> {
+                    result[base] = ACTION_CROP
+                    result[base + 2] = action.oldStartTime
+                    result[base + 3] = action.oldEndTime
+                    result[base + 4] = action.newStartTime
+                    result[base + 5] = action.newEndTime
+                }
+            }
+        }
+        return result
+    }
+
+    private fun decodeStack(data: LongArray?, durationMs: Long): ArrayDeque<UndoAction> {
+        val result = ArrayDeque<UndoAction>()
+        if (data == null) return result
+        var base = 0
+        while (base + ACTION_STRIDE <= data.size) {
+            val type = data[base]
+            val position = data[base + 1]
+            val a = data[base + 2]
+            val b = data[base + 3]
+            val c = data[base + 4]
+            val d = data[base + 5]
+            base += ACTION_STRIDE
+            // 跳过损坏条目，避免恢复出会让 undo/redo 越界的动作
+            if (position < 0 || position > Int.MAX_VALUE) continue
+            fun validRange(start: Long, end: Long) = start >= 0 && end > start && end <= durationMs
+            when (type) {
+                ACTION_DELETE -> if (validRange(a, b)) {
+                    result.add(UndoAction.Delete(VideoSegment.create(a, b), position.toInt()))
+                }
+                ACTION_SPLIT -> if (validRange(a, b) && validRange(c, d)) {
+                    result.add(
+                        UndoAction.Split(
+                            VideoSegment.create(a, b),
+                            VideoSegment.create(c, d),
+                            position.toInt()
+                        )
+                    )
+                }
+                ACTION_CROP -> if (validRange(a, b) && validRange(c, d)) {
+                    result.add(UndoAction.Crop(a, b, c, d))
+                }
+            }
+        }
+        return result
+    }
+
+    /**
+     * 从保存的状态恢复片段/选中/trim/撤销重做栈。片段数据非法时返回 false，
+     * 调用方应回退到 [initWithVideo]。片段 id 重新分配（选中状态按下标恢复，
+     * 撤销栈按位置操作，均不依赖旧 id），避免进程重建后 nextId 归零撞 id。
+     */
+    fun restoreState(
+        uri: Uri,
+        durationMs: Long,
+        segmentTimes: LongArray?,
+        selectedIndex: Int,
+        trimStartMs: Long,
+        trimEndMs: Long,
+        undoData: LongArray?,
+        redoData: LongArray?
+    ): Boolean {
+        if (durationMs <= 0 || segmentTimes == null ||
+            segmentTimes.size < 2 || segmentTimes.size % 2 != 0
+        ) {
+            return false
+        }
+        val restored = mutableListOf<VideoSegment>()
+        var i = 0
+        while (i < segmentTimes.size) {
+            val start = segmentTimes[i]
+            val end = segmentTimes[i + 1]
+            if (start < 0 || end <= start || end > durationMs) return false
+            restored.add(VideoSegment.create(startTime = start, endTime = end))
+            i += 2
+        }
+
+        videoDurationMs = durationMs
+        val trimValid = trimStartMs >= 0 && trimEndMs > trimStartMs && trimEndMs <= durationMs
+        videoStartTimeMs = if (trimValid) trimStartMs else restored.first().startTime
+        videoEndTimeMs = if (trimValid) trimEndMs else restored.last().endTime
+        clip = Clip(
+            id = "clip_${System.currentTimeMillis()}",
+            uri = uri,
+            contentLength = 0,
+            position = 0,
+            trimRange = TimeRange(videoStartTimeMs, videoEndTimeMs)
+        )
+        segments.clear()
+        segments.addAll(restored)
+        selectedSegmentIndex = when {
+            selectedIndex in restored.indices -> selectedIndex
+            selectedIndex < 0 -> -1
+            else -> restored.lastIndex
+        }
+        undoStack.clear()
+        undoStack.addAll(decodeStack(undoData, durationMs))
+        redoStack.clear()
+        redoStack.addAll(decodeStack(redoData, durationMs))
+        return true
     }
 
     fun getSegments(): List<VideoSegment> = segments.toList()
@@ -261,6 +419,14 @@ class VideoClipManager {
         videoStartTimeMs = start
         videoEndTimeMs = end
         clip?.trimRange = TimeRange(start, end)
+    }
+
+    private companion object {
+        const val ACTION_STRIDE = 6
+        const val ACTION_DELETE = 0L
+        const val ACTION_SPLIT = 1L
+        const val ACTION_CROP = 2L
+        const val MAX_SAVED_ACTIONS = 100
     }
 
     sealed class UndoAction {
