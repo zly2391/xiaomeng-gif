@@ -1,0 +1,124 @@
+# 精简版 FFmpeg 构建
+# 注意：GitHub 连接器无 workflows 写权限，本文件需在 GitHub 网页端手动创建/粘贴。
+# 前置条件：third_party/ffmpeg/build-ffmpeg.sh 与 README.md 已先经连接器推入 main
+# （普通文本文件）；本文件本身只能网页端创建。创建后手动 Run workflow 或改脚本触发。
+name: Build FFmpeg (arm64-v8a)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    # 只监听真正影响产物的文件。若写 third_party/ffmpeg/**，bot 回提交的
+    # COPYING.LGPLv2.1 / BUILD-INFO.txt 也在该目录下，会自触发死循环；
+    # 窄化到脚本+本文件后，bot 只改 jniLibs 与许可/构建信息文件，不再触发本
+    # workflow，但仍会触发已有的 android.yml CI（期望行为：验证新 .so 能打包）。
+    paths:
+      - "third_party/ffmpeg/build-ffmpeg.sh"
+      - ".github/workflows/build-ffmpeg.yml"
+
+# 回提交 libffmpeg.so 需要写权限；其余权限保持默认最小化
+permissions:
+  contents: write
+
+# 同一时间只跑一个构建，避免两个 bot 提交互相冲突；不取消进行中的（可能正在回提交）
+concurrency:
+  group: build-ffmpeg
+  cancel-in-progress: false
+
+jobs:
+  build:
+    # bot 回提交不会命中上面的 paths，这里再加一道保险
+    if: github.actor != 'github-actions[bot]'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          # 回提交需要完整历史与推送凭据（默认 persist-credentials=true）
+          fetch-depth: 0
+
+      - name: Select Android NDK r30 (preinstalled preferred)
+        # NDK 必须钉 r30：r31 起最低 API 升到 23，编不出 minSdk 21 产物；
+        # r28+ 默认 16KB 页对齐。runner 预装优先，缺失时用预装 sdkmanager 兜底
+        # （不用 setup-android，本项目有其装 tools 包失败前科）。
+        env:
+          NDK_VERSION: "30.0.16248370"
+        run: |
+          NDK_DIR="$ANDROID_SDK_ROOT/ndk/$NDK_VERSION"
+          if [ ! -x "$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android21-clang" ]; then
+            export PATH="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin:$PATH"
+            yes | sdkmanager --licenses >/dev/null || true
+            sdkmanager --install "ndk;$NDK_VERSION"
+          fi
+          test -x "$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android21-clang"
+          echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+
+      - name: Build FFmpeg
+        run: |
+          chmod +x third_party/ffmpeg/build-ffmpeg.sh
+          ./third_party/ffmpeg/build-ffmpeg.sh
+
+      - name: Verify artifact
+        run: |
+          SO=app/src/main/jniLibs/arm64-v8a/libffmpeg.so
+          file "$SO"
+          ls -lh "$SO"
+          sha256sum "$SO"
+          READELF="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          "$READELF" -h "$SO" | grep -E 'Class|Machine|Type'
+          "$READELF" -d "$SO" | grep NEEDED || true
+          # 架构断言：必须是 AArch64 PIE 可执行文件
+          "$READELF" -h "$SO" | grep -q 'Machine:.*AArch64'
+          # 依赖断言：精简版不应再依赖 libc++_shared/openssl/mediandk
+          # （若此处失败，说明 mediacodec/jni 或外部库被误启用，先查 configure）
+          if "$READELF" -d "$SO" | grep -Eq 'libc\\+\\+_shared|libssl|libcrypto|libmediandk|libcamera2ndk'; then
+            echo "::error::libffmpeg.so 出现不应有的 DT_NEEDED，见上方输出"
+            exit 1
+          fi
+          # 16KB 页对齐断言：所有 LOAD 段 align 须 >= 0x4000
+          "$READELF" -lW "$SO" | grep LOAD
+          if "$READELF" -lW "$SO" | grep LOAD | grep -Eq '0x1000$|0x2000$'; then
+            echo "::error::libffmpeg.so 未 16KB 页对齐"
+            exit 1
+          fi
+          # 体积基线提示（现全功能版原始约 25.14MiB，精简版应显著更小；仅提示不拦截）
+          SIZE=$(stat -c%s "$SO")
+          echo "libffmpeg.so size: ${SIZE} bytes"
+          if [ "$SIZE" -gt 16777216 ]; then
+            echo "::warning::libffmpeg.so 超过 16MiB，精简是否生效请核对 BUILD-INFO.txt"
+          fi
+          cat third_party/ffmpeg/BUILD-INFO.txt
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: libffmpeg-arm64-v8a
+          path: |
+            app/src/main/jniLibs/arm64-v8a/libffmpeg.so
+            third_party/ffmpeg/BUILD-INFO.txt
+          retention-days: 14
+
+      - name: Commit libffmpeg.so back to main
+        # 只在 main 上回提交；手动在其他分支触发时仅产出 artifact 供检查
+        if: github.ref == 'refs/heads/main'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # 新 libffmpeg.so 已断言不依赖 libc++_shared，gifski 亦不依赖（已核实），
+          # 旧 libc++_shared.so（仓库 9.24MB/APK 内约1.25MB）一并删除
+          git rm -q --ignore-unmatch app/src/main/jniLibs/arm64-v8a/libc++_shared.so || true
+          git add app/src/main/jniLibs/arm64-v8a/libffmpeg.so \
+                  third_party/ffmpeg/COPYING.LGPLv2.1 \
+                  third_party/ffmpeg/COPYING.GPLv2 \
+                  third_party/ffmpeg/LICENSE.md \
+                  third_party/ffmpeg/BUILD-INFO.txt
+          if git diff --cached --quiet; then
+            echo "产物无变化，跳过提交"
+            exit 0
+          fi
+          VERSION=$(sed -n 's/^FFmpeg version: //p' third_party/ffmpeg/BUILD-INFO.txt)
+          git commit -m "build(ffmpeg): 更新精简版 libffmpeg.so (FFmpeg ${VERSION}, arm64-v8a)"
+          # 构建期间 main 可能有新提交：先 rebase 再推，失败则让 workflow 报错人工处理，
+          # 不强推。注意不要加 [skip ci]——回提交应触发 android.yml 验证打包。
+          git pull --rebase origin main
+          git push origin main
