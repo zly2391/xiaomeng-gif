@@ -56,9 +56,13 @@ Configure args:
   --enable-bsf=extract_extradata,av1_frame_merge,vp9_superframe,null
   --enable-filter=buffer,buffersink,format,null,trim,setpts,fps,concat,crop,scale,zscale,setsar,transpose,hflip,vflip,eq,hue,colorchannelmixer,hqdn3d,unsharp,deband,gradfun
   --extra-cflags=-O3 -I/home/runner/work/xiaomeng-gif/xiaomeng-gif/third_party/ffmpeg/build/zimg-install-arm64-v8a-api21/include -ffile-prefix-map=/home/runner/work/xiaomeng-gif/xiaomeng-gif/third_party/ffmpeg/build/ffmpeg-9.1=ffmpeg-src -Wdate-time
-  --extra-ldflags=-L/home/runner/work/xiaomeng-gif/xiaomeng-gif/third_party/ffmpeg/build/zimg-install-arm64-v8a-api21/lib -L/usr/local/lib/android/sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android -Wl,-z,max-page-size=16384 -Wl,--build-id=none
+  --extra-ldflags=-L/home/runner/work/xiaomeng-gif/xiaomeng-gif/third_party/ffmpeg/build/zimg-install-arm64-v8a-api21/lib -Wl,-z,max-page-size=16384 -Wl,--build-id=none
   --extra-libs=-L/home/runner/work/xiaomeng-gif/xiaomeng-gif/third_party/ffmpeg/build -lpthread_atfork_stub -lm
 Output: app/src/main/jniLibs/arm64-v8a/libffmpeg.so
-Output size: 9681360 bytes
-Output SHA256: 4a52026d0b0d0e4d2820a0199a724a51feb9e72e643858549316a52ddccea732
+Output size: 8684880 bytes
+Output SHA256: a4d089950a700c2446a9456d0bae7e2c109454fa79760fb51b1079c2bb960835
 DT_NEEDED:
+  libm.so
+  libz.so
+  libdl.so
+  libc.so
