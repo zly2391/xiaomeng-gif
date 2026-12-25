@@ -1,5 +1,8 @@
 # GIF 转换器技术设计文档
 
+> **注意：本文为早期设计稿**，部分类名、流程与参数示例与当前实现有出入，
+> 仅作历史参考；当前功能与实现以 [README.md](README.md) 与源码为准。
+
 ## 1. 项目概述
 
 本项目是一个基于 Android 平台的视频转 GIF 工具，核心功能是利用 FFmpeg 和 Gifski 实现高质量的视频转 GIF 转换。
@@ -143,14 +146,15 @@ data class AppConfig(
 )
 
 // FFmpeg配置
+// 示意（字段以源码 AppConfig.kt 为准）
 data class FFmpegConfig(
     val fps: Int = 15,                    // 帧率
     val resolution: Int = 480,            // 分辨率
     val threads: Int = 4,                 // 线程数
-    val scaleAlgorithm: ScaleAlgorithm,   // 缩放算法
-    val lanczosTaps: Int = 3,             // Lanczos参数
-    val compressionLevel: Int = 3,        // PNG压缩级别
-    val filters: Filters                  // 滤镜配置
+    val scaleAlgorithm: ScaleAlgorithm = ScaleAlgorithm.ZSCALE_SPLINE36, // 缩放算法（15 档：zscale 7 + swscale 回退 8）
+    val zscaleDither: ZscaleDither = ZscaleDither.NONE, // zscale 抖动（4 档）
+    val autoFpsFromSource: Boolean = false, // 极致画质：帧率按源整除选取（上限 24）
+    val filters: FilterConfig             // 滤镜配置
 )
 
 // Gifski配置
@@ -231,31 +235,24 @@ viewModelScope.launch {
 
 ### 6.1 滤镜图构建流程
 
+实际链路（`MediaProcessor.kt`，示意）：
+
 ```
-buildGifFilterGraph()
-     │
-     ├─> fps=15:round=near                    # 帧率控制
-     │
-     ├─> mpdecimate=hi=1280:lo=512:frac=0.15 # 重复帧去除（可选）
-     │
-     ├─> zscale=w=480:h=-2:filter=lanczos     # 缩放
-     │
-     ├─> setsar=1:1                           # 像素宽高比
-     │
-     ├─> eq=brightness=...                    # 色彩调整（可选）
-     │
-     ├─> hqdn3d=...                           # 降噪（可选）
-     │
-     ├─> unsharp=...                          # 锐化（可选）
-     │
-     └─> split[s0][s1];[s0]palettegen[...];[s1][p]paletteuse[...]
-                                               # 调色板生成与应用
+[crop] → fps=<帧率>:round=near
+       → zscale=w=<宽>:h=-2:filter=spline36:dither=error_diffusion:rangein=input:range=input
+         （或回退 scale=w=<宽>:h=-2:flags=<算法>，二选一）
+       → setsar=1:1
+       → [eq/hue/colorchannelmixer] → [hqdn3d] → [unsharp] → [deband] → [gradfun]
+       → yuv4mpegpipe 管道 → Gifski 编码 GIF
 ```
+
+方括号为按设置可选的滤镜；多片段时先用 `trim/setpts/fps/concat` 拼接再走同一链路。
 
 ### 6.2 完整命令示例
 
 ```bash
-ffmpeg -y -ss 0 -t 5 -i "input.mp4" -an -vf "fps=15:round=near,zscale=w=480:h=-2:filter=lanczos:param_a=3:rangein=tv:range=full:dither=error_diffusion,setsar=1:1,split[s0][s1];[s0]palettegen=max_colors=256[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3" -threads 4 -loop 0 "output.gif"
+# 示意：FFmpeg 输出 yuv4mpegpipe 到 stdout 管道，由 Gifski 编码为 GIF（非 FFmpeg 直出 GIF）
+ffmpeg -nostdin -y -ss 0 -t 5 -i "input.mp4" -an -vf "fps=15:round=near,zscale=w=640:h=-2:filter=spline36:dither=error_diffusion:rangein=input:range=input,setsar=1:1" -threads 4 -f yuv4mpegpipe - | gifski --quality 100 --motion-quality 100 --fps 15 --width 640 --output "output.gif" -
 ```
 
 ## 7. 错误处理机制

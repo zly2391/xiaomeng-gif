@@ -10,7 +10,8 @@ App 把它放在 `jniLibs/arm64-v8a/`，经 `ProcessBuilder` 从 `nativeLibraryD
 与 minSdk 21 不符，API<28 设备大概率加载失败）。
 
 > 状态：路线 B 已拍板并在 CI 构建验证通过（见下「许可」）；2026-12-25 起
-> 另编入 libzimg 3.0.6/zscale 仅作备用，App 尚未调用（Build FFmpeg #12
+> 另编入 libzimg 3.0.6/zscale，App 已调用（默认 spline36，7 档滤镜 +
+> 4 档抖动可选，swscale `scale` 8 档作回退保留；Build FFmpeg #12
 > 验证通过，`libffmpeg.so` 8,684,880 B，DT_NEEDED 仅
 > libm/libz/libdl/libc，无 `libc++_shared.so`）。格式回归 + 真机冒烟仍待用户复测。
 
@@ -65,7 +66,7 @@ ANDROID_NDK_HOME=/path/to/ndk/30.0.16248370 ./third_party/ffmpeg/build-ffmpeg.sh
 --enable-runtime-cpudetect --enable-asm
 --enable-gpl --disable-nonfree --disable-version3 --disable-autodetect  # 路线 B，见「许可」
 --enable-zlib
---enable-libzimg --pkg-config-flags=--static  # zscale 备用；pkg-config 指向自编 zimg 静态库
+--enable-libzimg --pkg-config-flags=--static  # zscale（App 已调用）；pkg-config 指向自编 zimg 静态库
 --enable-ffmpeg --disable-ffplay --disable-ffprobe
 --disable-doc --disable-debug --disable-network --disable-iconv
 --disable-avdevice --disable-indevs --disable-outdevs
@@ -87,11 +88,13 @@ ANDROID_NDK_HOME=/path/to/ndk/30.0.16248370 ./third_party/ffmpeg/build-ffmpeg.sh
 
 ### 保留清单与理由
 
-代码实际命令（`MediaProcessor.kt`，staging 版 718-778、885-938 行）：
+代码实际命令（`MediaProcessor.kt`）：
 单片段 `-ss/-t -progress pipe:2 -filter_threads -i <本地文件> -an -vf <滤镜链>
 -f yuv4mpegpipe -`；多片段 `-filter_complex` 用 `trim/setpts/fps/concat` 拼接。
-滤镜链：`crop → fps → scale(flags=<算法>) → setsar → eq/hue/colorchannelmixer →
-hqdn3d → unsharp → deband → gradfun`。选片入口是 `video/*`，任意来源视频都可能进来。
+滤镜链：`crop → fps → zscale(filter=<算法>:dither=<抖动>:rangein=input:range=input)`
+或回退 `scale(flags=<算法>)`（二选一）`→ setsar → eq/hue/colorchannelmixer →
+hqdn3d → unsharp → deband → gradfun`（调色/降噪/锐化/去色带/gradfun 按设置可选）。
+选片入口是 `video/*`，任意来源视频都可能进来。
 
 | 类别 | 保留 | 理由 |
 |---|---|---|
@@ -111,12 +114,12 @@ hqdn3d → unsharp → deband → gradfun`。选片入口是 `video/*`，任意�
 | | `dnxhd,theora,gif,rawvideo` | 专业/ogg/动图/未压缩 avi，小众但便宜 |
 | 解析器 | `h264,hevc,vp9,av1,vvc,mpeg4video,mpegvideo,mjpeg,vc1` | mpegts 等裸流补帧边界；容器内多不依赖，保留作保险 |
 | 输出 | `yuv4mpegpipe` muxer + `wrapped_avframe` encoder | 代码 `-f yuv4mpegpipe -` 管道喂 gifski 的唯一输出。注意该 muxer 的默认视频编码器是 `wrapped_avframe` 而非 `rawvideo`，代码未传 `-c:v`，漏启用会报 "Encoder not found"（退出码 8，2026-12-25 真机实证后修正）；`rawvideo` 只保留 decoder |
-| BSF | `extract_extradata,av1_frame_merge,null` | 个别容器 extradata 转换保险，体积可忽略 |
-| 滤镜 | 代码所用全部：`trim,setpts,fps,concat,crop,scale,setsar,eq,hue,colorchannelmixer,hqdn3d,unsharp,deband,gradfun` | 与命令拼装逐项对应 |
+| BSF | `extract_extradata,av1_frame_merge,vp9_superframe,null` | 个别容器 extradata 转换保险，体积可忽略 |
+| 滤镜 | 代码所用全部：`trim,setpts,fps,concat,crop,scale,zscale,setsar,eq,hue,colorchannelmixer,hqdn3d,unsharp,deband,gradfun` | 与命令拼装逐项对应；缩放默认走 `zscale`，`scale` 作回退 |
 | | `transpose,hflip,vflip` | 代码里没有，但 ffmpeg CLI autorotate 会自动插入处理竖屏旋转/镜像元数据，缺了竖屏视频会横过来 |
 | | `buffer,buffersink,format,null` | 滤镜图基础设施与像素格式自动转换 |
-| zscale | `zscale` 滤镜 + libzimg 3.0.6 静态库 | **仅编入备用，App 尚未调用**（现仍用 `scale`）；为将来高质量缩放/色彩转换预留，启用须改 App 滤镜链并做效果对比 |
-| scale 算法 | lanczos/spline/bicubic/gauss/sinc/bilinear/area/neighbor 全保留 | 它们是 libswscale 的 `flags` 选项而非独立滤镜，随 swscale 全量编译，App 设置页 8 档全部可用 |
+| zscale | `zscale` 滤镜 + libzimg 3.0.6 静态库 | **App 已调用**：默认 spline36，spline36/spline64/lanczos/spline16/bicubic/bilinear/point 7 档 + none/ordered/random/error_diffusion 4 档抖动可选；色彩范围保持透传（`rangein=input:range=input`），未做色彩空间转换/线性光/HDR tonemap |
+| scale 算法 | lanczos/spline/bicubic/gauss/sinc/bilinear/area/neighbor 全保留 | 它们是 libswscale 的 `flags` 选项而非独立滤镜，随 swscale 全量编译，App 设置页作回退保留 8 档 |
 
 ### 裁剪清单与风险
 

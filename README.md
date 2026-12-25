@@ -12,11 +12,13 @@
 - **视频剪辑**：时间线分割、片段删除、撤销/重做
 - **可视化裁剪**：支持 1:1、4:3、16:9、9:16、3:4 等多种比例
 - **实时预览**：基于 ExoPlayer (Media3) 帧级同步预览
-- **高质量导出**：FFmpeg 缩放 + Gifski 编码，质量可调
+- **高质量导出**：FFmpeg（zscale/libzimg）缩放 + Gifski 编码，质量可调
 - **参数自定义**：
   - 帧率 (1-60 fps)
   - 分辨率 (100-4096 px)
-  - 缩放算法 (Lanczos/Spline/Bicubic 等 8 种)
+  - 缩放算法 15 档：zscale（libzimg）7 档（spline36/spline64/lanczos/spline16/bicubic/bilinear/point，默认 spline36）+ swscale 回退 8 档（lanczos/spline/bicubic/gauss/sinc/bilinear/area/neighbor）
+  - zscale 抖动 4 档（none/ordered/random/error_diffusion）
+  - 参数预设：小体积 / 标准 / 高画质 / 极致画质（极致画质为 zscale spline36 + error_diffusion 抖动、640 宽、帧率按源帧率整除选取且上限 24、Gifski quality/motion-quality/lossy-quality 全 100）
   - GIF 质量 / 运动质量 (1-100)
   - 降噪、锐化、去色带、色彩调整等滤镜
 - **现代化界面**：Material3 设计
@@ -29,9 +31,10 @@
 | 最低版本 | minSdk 21 (Android 5.0) |
 | 目标版本 | targetSdk 35 |
 | 播放器 | AndroidX Media3 (ExoPlayer) |
-| 视频处理 | FFmpeg (arm64-v8a) |
+| 视频处理 | FFmpeg 9.1 精简版 + libzimg 3.0.6 (arm64-v8a) |
 | GIF 编码 | Gifski (arm64-v8a) |
 | 架构 | 模块化 (Activity / 自定义 View / 工具类分离) |
+| CI / 测试 | GitHub Actions（assembleDebug + 47 个 JVM 单元测试；lint 非阻塞） |
 
 ## 项目结构
 
@@ -74,9 +77,14 @@ app/src/main/java/com/example/gifconverter/  # 源码包名（内部），应用
 # Release 构建（有 keystore.properties 时用正式签名，否则回退 debug 签名）
 ./gradlew.bat assembleRelease
 
-# 代码规范检查
+# 单元测试（47 个 JVM 单元测试）
+./gradlew.bat testDebugUnitTest
+
+# 代码规范检查（lint 非阻塞，既有问题待修，报告不代表全过）
 ./gradlew.bat lintDebug
 ```
+
+Linux/macOS 下把 `./gradlew.bat` 换成 `./gradlew`。
 
 ### 正式签名
 
@@ -115,7 +123,8 @@ app/src/main/java/com/example/gifconverter/  # 源码包名（内部），应用
 
 | 组件 | 版本 | 许可证 | 说明 |
 |------|------|--------|------|
-| FFmpeg | 9.1 | GPL-2.0-or-later | 以独立可执行文件形式随应用分发（`libffmpeg.so`），含 GPL 滤镜 eq/hqdn3d，未启用 nonfree 组件；构建脚本、完整 configure 参数与源码获取方式见 [third_party/ffmpeg](third_party/ffmpeg/README.md) |
+| FFmpeg | 9.1 | GPL-2.0-or-later | 以独立可执行文件形式随应用分发（`libffmpeg.so`），含 GPL 滤镜 eq/hqdn3d 与 libzimg（zscale），未启用 nonfree 组件；构建脚本、完整 configure 参数与源码获取方式见 [third_party/ffmpeg](third_party/ffmpeg/README.md) |
+| zimg | 3.0.6 | WTFPL | 静态链入 FFmpeg、提供 zscale 滤镜；许可文本见 [third_party/ffmpeg/COPYING.zimg](third_party/ffmpeg/COPYING.zimg) |
 | Gifski | （待核实） | AGPL-3.0-or-later | 以独立可执行文件形式随应用分发（`libgifski.so`）；许可合规补齐专项进行中，未完成前不宣称已合规 |
 | AndroidX / Jetpack | — | Apache License 2.0 | |
 | Media3 (ExoPlayer) | — | Apache License 2.0 | |
@@ -131,6 +140,12 @@ FFmpeg is a trademark of Fabrice Bellard.
 欢迎提交 Issue 和 Pull Request！
 
 ## 更新日志
+
+### 未发布 (2026-12-25)
+- 内置 FFmpeg 换为 9.1 精简重编版（GPL-2.0-or-later，含 libzimg 3.0.6/zscale），替代旧 nonfree 全功能版
+- 新增「极致画质」预设；缩放算法扩至 15 档（zscale 7 档 + swscale 回退 8 档，默认 zscale spline36），新增 zscale 抖动 4 档，四个预设全改 zscale
+- 正式包名（applicationId）定为 `com.zly2391.xiaomenggif`，release 签名改读本地 `keystore.properties`
+- GitHub Actions CI 跑通（assembleDebug + 单元测试，当前 47 个）；真机复测仍在进行，尚未发布新版本
 
 ### v1.0.0 (2026-12-24)
 - 首个开源版本发布
