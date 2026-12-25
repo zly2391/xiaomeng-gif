@@ -183,13 +183,15 @@ if [ ! -f "${ZIMG_PREFIX}/lib/libzimg.a" ]; then
   log "编译 zimg ${ZIMG_VERSION} 静态库（${ABI} / API ${API_LEVEL}）"
   # STL_LIBS 写进 zimg.pc 的 Libs.private：FFmpeg 以 --pkg-config-flags=--static
   # 读取时带上 NDK 的 libc++ 静态库，避免最终产物依赖 libc++_shared.so
-  # （该文件已从仓库删除，绝不能加回来）。testapp/example/unit-test 默认关，
-  # 这里显式写明防上游改默认值。
+  # （该文件已从仓库删除，绝不能加回来）。末尾 -lm 不能省：zimg 用
+  # modf/cos/nextafter 等数学函数，FFmpeg configure 的 pkg-config 探测
+  # 链接不带 -lm 会报 undefined symbol 而误判 zimg 不存在（Build #9 实证）。
+  # testapp/example/unit-test 默认关，这里显式写明防上游改默认值。
   (
     cd "${ZIMG_SRC_DIR}"
     CC="${CC}" CXX="${CXX}" AR="${AR}" RANLIB="${RANLIB}" STRIP="${STRIP}" \
     CFLAGS="-O3 -fPIC" CXXFLAGS="-O3 -fPIC" \
-    STL_LIBS="-lc++_static -lc++abi" \
+    STL_LIBS="-lc++_static -lc++abi -lm" \
     ./configure \
       --host="${TARGET_TRIPLE}" \
       --prefix="${ZIMG_PREFIX}" \
@@ -338,7 +340,7 @@ EOF
   -o "${WORK_DIR}/pthread_atfork_stub.o"
 "${AR}" rcs "${WORK_DIR}/libpthread_atfork_stub.a" "${WORK_DIR}/pthread_atfork_stub.o"
 "${RANLIB}" "${WORK_DIR}/libpthread_atfork_stub.a"
-CONFIGURE_ARGS+=("--extra-libs=-L${WORK_DIR} -lpthread_atfork_stub")
+CONFIGURE_ARGS+=("--extra-libs=-L${WORK_DIR} -lpthread_atfork_stub -lm")
 # 独立链接自检：与 FFmpeg configure 的 libzimg 探测等价，失败时错误行直接可见
 printf '#include <zimg.h>\nint main(void){unsigned a,b;zimg_get_api_version(&a,&b);return (int)a;}\n' \
   > "${WORK_DIR}/zimg-link-test.c"
