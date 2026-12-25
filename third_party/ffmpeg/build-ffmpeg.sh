@@ -59,6 +59,16 @@ ZIMG_PREFIX="${WORK_DIR}/zimg-install-${ABI}-api${API_LEVEL}"
 
 log() { printf '\n==> %s\n' "$*"; }
 die() { printf '错误：%s\n' "$*" >&2; exit 1; }
+# 失败时把关键日志以 GitHub Actions ::error:: 注解打出（无登录也能从
+# annotations 看到根因，不必翻完整日志）；本地运行时只是普通输出。
+fail_with_log() {
+  local title="$1" file="$2"
+  echo "::error::${title}"
+  if [ -f "${file}" ]; then
+    tail -n 30 "${file}" | while IFS= read -r line; do echo "::error::${line}"; done
+  fi
+  exit 1
+}
 
 # ---------------------------------------------------------------- 工具链定位
 NDK_HOME="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-${NDK_HOME:-}}}"
@@ -177,9 +187,10 @@ if [ ! -f "${ZIMG_PREFIX}/lib/libzimg.a" ]; then
       --enable-static \
       --disable-testapp \
       --disable-example \
-      --disable-unit-test
-    make -j"${JOBS}"
-    make install
+      --disable-unit-test \
+      || fail_with_log "zimg configure 失败" config.log
+    make -j"${JOBS}" || fail_with_log "zimg make 失败" config.log
+    make install || fail_with_log "zimg make install 失败" config.log
   )
 fi
 [ -f "${ZIMG_PREFIX}/lib/libzimg.a" ] || die "zimg 静态库未生成：${ZIMG_PREFIX}/lib/libzimg.a"
@@ -274,7 +285,9 @@ CONFIGURE_ARGS=(
   # -O3 为 FFmpeg 默认优化等级，这里显式写明；16KB 页对齐满足新设备要求。
   # -I/-L 指向自编 zimg（与 pkg-config 结果一致，双保险防 pkg-config 路径差异）。
   --extra-cflags="-O3 -I${ZIMG_PREFIX}/include -ffile-prefix-map=${SRC_DIR}=ffmpeg-src -Wdate-time"
-  --extra-ldflags="-L${ZIMG_PREFIX}/lib -Wl,-z,max-page-size=16384 -Wl,--build-id=none"
+  # -L sysroot/usr/lib/<triple>：libc++_static.a/libc++abi.a 在该目录，
+  # clang C 驱动默认搜索路径不含它，缺了 pkg-config 链接测试会找不到 -lc++_static
+  --extra-ldflags="-L${ZIMG_PREFIX}/lib -L${SYSROOT}/usr/lib/${TARGET_TRIPLE} -Wl,-z,max-page-size=16384 -Wl,--build-id=none"
 )
 if [ "${ENABLE_LTO}" = "1" ]; then
   CONFIGURE_ARGS+=(--enable-lto)
@@ -291,11 +304,13 @@ printf '  %s\n' "${CONFIGURE_ARGS[@]}"
 export PKG_CONFIG_LIBDIR="${ZIMG_PREFIX}/lib/pkgconfig"
 export PKG_CONFIG_PATH="${ZIMG_PREFIX}/lib/pkgconfig"
 command -v pkg-config >/dev/null 2>&1 || die "pkg-config 缺失（--enable-libzimg 需要），请先安装 pkg-config"
+log "pkg-config zimg: $(pkg-config --modversion zimg 2>&1) / $(pkg-config --static --cflags --libs zimg 2>&1)"
 mkdir -p "${BUILD_DIR}"
 # 在独立构建目录 out-of-tree 构建，源码目录保持干净、可重复执行
 (
   cd "${BUILD_DIR}"
-  "${SRC_DIR}/configure" "${CONFIGURE_ARGS[@]}" 2>&1 | tee configure.log
+  "${SRC_DIR}/configure" "${CONFIGURE_ARGS[@]}" 2>&1 | tee configure.log \
+    || fail_with_log "FFmpeg configure 失败" ffbuild/config.log
   # configure 末尾会打印 License 行，断言与所选许可路线一致，防止参数误改后悄悄变性；
   # 若改走纯 LGPL 路线 A，这里改断言 LGPL 且须先替换 eq/hqdn3d 滤镜
   grep -qi 'License: GPL' configure.log || die "configure 报告的许可不是 GPL（路线 B 预期），请检查参数"
