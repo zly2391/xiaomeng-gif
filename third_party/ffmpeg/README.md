@@ -10,7 +10,9 @@ App 把它放在 `jniLibs/arm64-v8a/`，经 `ProcessBuilder` 从 `nativeLibraryD
 与 minSdk 21 不符，API<28 设备大概率加载失败）。
 
 > 状态：路线 B 已拍板并在 CI 构建验证通过（见下「许可」）；2026-12-25 起
-> 另编入 libzimg/zscale 仅作备用，App 尚未调用。格式回归 + 真机冒烟仍待用户复测。
+> 另编入 libzimg 3.0.6/zscale 仅作备用，App 尚未调用（Build FFmpeg #12
+> 验证通过，`libffmpeg.so` 8,684,880 B，DT_NEEDED 仅
+> libm/libz/libdl/libc，无 `libc++_shared.so`）。格式回归 + 真机冒烟仍待用户复测。
 
 ## 版本与来源
 
