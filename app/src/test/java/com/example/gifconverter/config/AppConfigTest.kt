@@ -1,5 +1,6 @@
 package com.example.gifconverter.config
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -160,5 +161,39 @@ class AppConfigTest {
     fun threadsOutOfRangeIsInvalid() {
         assertFalse(config(ffmpeg = AppConfig.FFmpegConfig(threads = 0)).isValid())
         assertFalse(config(ffmpeg = AppConfig.FFmpegConfig(threads = 33)).isValid())
+    }
+
+    @Test
+    fun divisorFpsPicksEvenSubsample() {
+        assertEquals(15, AppConfig.divisorFps(30f))
+        assertEquals(20, AppConfig.divisorFps(60f))
+        assertEquals(24, AppConfig.divisorFps(24f))
+        assertEquals(24, AppConfig.divisorFps(48f))
+        assertEquals(24, AppConfig.divisorFps(120f))
+        assertEquals(15, AppConfig.divisorFps(29.97f))
+        assertEquals(20, AppConfig.divisorFps(59.94f))
+        assertEquals(24, AppConfig.divisorFps(23.976f))
+    }
+
+    @Test
+    fun divisorFpsRoundsNonDivisibleSources() {
+        // 25/2=12.5 四舍五入到 13；50/3≈16.7 取 17
+        assertEquals(13, AppConfig.divisorFps(25f))
+        assertEquals(17, AppConfig.divisorFps(50f))
+    }
+
+    @Test
+    fun divisorFpsFallsBackWhenUnknown() {
+        assertEquals(15, AppConfig.divisorFps(null))
+        assertEquals(15, AppConfig.divisorFps(0f))
+        assertEquals(15, AppConfig.divisorFps(-30f))
+        assertEquals(15, AppConfig.divisorFps(Float.NaN))
+        assertEquals(15, AppConfig.divisorFps(Float.POSITIVE_INFINITY))
+    }
+
+    @Test
+    fun divisorFpsKeepsLowSourceRates() {
+        assertEquals(12, AppConfig.divisorFps(12f))
+        assertEquals(1, AppConfig.divisorFps(0.5f))
     }
 }

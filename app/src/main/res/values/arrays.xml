@@ -7,6 +7,7 @@
 
     <!-- 缩放算法 - 影响GIF清晰度和质量 -->
     <string-array name="scale_algorithms">
+        <item>zscale spline36 (极致)</item>
         <item>lanczos (最佳质量)</item>
         <item>spline (平滑高质量)</item>
         <item>bicubic (平衡)</item>

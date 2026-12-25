@@ -138,6 +138,20 @@ class MediaProcessor(
             }
 
             validateInputFile(inputPath)
+
+            // 极致画质：按源帧率整除选取输出帧率，ffmpeg 抽帧与 gifski
+            // 时间轴必须用同一个生效值，故在此统一解析后替换配置
+            val effectiveFfmpegConfig = if (ffmpegConfig.autoFpsFromSource) {
+                val sourceFps = readSourceFps(inputPath)
+                val chosen = AppConfig.divisorFps(sourceFps)
+                logger.i(
+                    "MediaProcessor",
+                    "极致画质帧率: 源帧率=${sourceFps ?: "未知"}, 输出帧率=$chosen"
+                )
+                ffmpegConfig.copy(fps = chosen)
+            } else {
+                ffmpegConfig
+            }
             val outputFile = validateOutputFile(inputPath, outputPath)
             val outputDir = outputFile.parentFile
 
@@ -189,9 +203,9 @@ class MediaProcessor(
 
             // 使用数组构建命令，避免字符串转义问题
             val ffmpegCommandList =
-                buildFrameExtractCommandArray(ffmpegPath, inputPath, normalizedSegments, ffmpegConfig)
+                buildFrameExtractCommandArray(ffmpegPath, inputPath, normalizedSegments, effectiveFfmpegConfig)
             val gifskiCommandList =
-                buildGifskiCommandArray(gifskiPath, tempFile.absolutePath, gifskiConfig, ffmpegConfig, inputPath)
+                buildGifskiCommandArray(gifskiPath, tempFile.absolutePath, gifskiConfig, effectiveFfmpegConfig, inputPath)
 
             // 完整命令含文件路径，只记 DEBUG（release 日志不落盘）
             logger.d("MediaProcessor", "FFmpeg 命令: ${ffmpegCommandList.joinToString(" ")}")
@@ -839,6 +853,42 @@ class MediaProcessor(
         }
     }
 
+    /**
+     * 读取源视频帧率：优先 MediaExtractor 轨道格式的 KEY_FRAME_RATE，
+     * 其次 MediaMetadataRetriever 的捕获帧率；都读不到返回 null（回退 15）。
+     */
+    private fun readSourceFps(inputPath: String): Float? {
+        val extractor = android.media.MediaExtractor()
+        try {
+            extractor.setDataSource(inputPath)
+            for (i in 0 until extractor.trackCount) {
+                val format = extractor.getTrackFormat(i)
+                val mime = format.getString(android.media.MediaFormat.KEY_MIME) ?: continue
+                if (!mime.startsWith("video/")) continue
+                if (format.containsKey(android.media.MediaFormat.KEY_FRAME_RATE)) {
+                    val fps = format.getInteger(android.media.MediaFormat.KEY_FRAME_RATE)
+                    if (fps > 0) return fps.toFloat()
+                }
+            }
+        } catch (e: Exception) {
+            logger.w("MediaProcessor", "MediaExtractor 读取源帧率失败，尝试元数据", e)
+        } finally {
+            runCatching { extractor.release() }
+        }
+        val retriever = android.media.MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(inputPath)
+            retriever.extractMetadata(
+                android.media.MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE
+            )?.toFloatOrNull()?.takeIf { it > 0f }
+        } catch (e: Exception) {
+            logger.w("MediaProcessor", "读取源帧率失败，回退默认帧率", e)
+            null
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
     private fun buildGifskiCommandArray(
         gifskiPath: String,
         outputPath: String,
@@ -933,9 +983,17 @@ class MediaProcessor(
 
     private fun buildScaleFilter(config: AppConfig.FFmpegConfig, outputWidth: Int): String {
         val filterName = config.scaleAlgorithm.filterName
-        // 不强制 in_range/out_range 转换：保持源本身的色彩范围，由 yuv4mpegpipe 头部
-        // 透传范围信息，下游解码器按同样的假设还原，避免整条链路明暗被压偏
-        val filter = "scale=w=$outputWidth:h=-2:flags=$filterName"
+        // 不强制色彩范围转换：保持源本身的 range/primaries/transfer/matrix，
+        // 由 yuv4mpegpipe 头部透传，下游按同样的假设还原，避免明暗被压偏。
+        // zscale 的 range/primaries/transfer/matrix 默认均为 "input"（同输入），
+        // 这里显式写 rangein=input:range=input 锁定透传语义，不改写元数据
+        val filter = if (
+            config.scaleAlgorithm == AppConfig.FFmpegConfig.ScaleAlgorithm.ZSCALE_SPLINE36
+        ) {
+            "zscale=w=$outputWidth:h=-2:filter=$filterName:rangein=input:range=input"
+        } else {
+            "scale=w=$outputWidth:h=-2:flags=$filterName"
+        }
         logger.i("MediaProcessor", "构建缩放滤镜: $filter, 分辨率设置: $outputWidth")
         return filter
     }

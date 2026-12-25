@@ -60,6 +60,7 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var btnPresetSmall: MaterialButton
     private lateinit var btnPresetStandard: MaterialButton
     private lateinit var btnPresetHigh: MaterialButton
+    private lateinit var btnPresetUltimate: MaterialButton
 
     // 文本视图
     private lateinit var tvFpsValue: TextView
@@ -264,6 +265,7 @@ class SettingsActivity : AppCompatActivity() {
         btnPresetSmall = findViewById(R.id.btn_preset_small)
         btnPresetStandard = findViewById(R.id.btn_preset_standard)
         btnPresetHigh = findViewById(R.id.btn_preset_high)
+        btnPresetUltimate = findViewById(R.id.btn_preset_ultimate)
 
         // 文本视图
         tvFpsValue = findViewById(R.id.tv_fps_value)
@@ -368,14 +370,15 @@ class SettingsActivity : AppCompatActivity() {
                 appConfig = appConfig.copy(
                     ffmpeg = appConfig.ffmpeg.copy(
                         scaleAlgorithm = when (position) {
-                            0 -> AppConfig.FFmpegConfig.ScaleAlgorithm.LANCZOS
-                            1 -> AppConfig.FFmpegConfig.ScaleAlgorithm.SPLINE
-                            2 -> AppConfig.FFmpegConfig.ScaleAlgorithm.BICUBIC
-                            3 -> AppConfig.FFmpegConfig.ScaleAlgorithm.GAUSS
-                            4 -> AppConfig.FFmpegConfig.ScaleAlgorithm.SINC
-                            5 -> AppConfig.FFmpegConfig.ScaleAlgorithm.BILINEAR
-                            6 -> AppConfig.FFmpegConfig.ScaleAlgorithm.AREA
-                            7 -> AppConfig.FFmpegConfig.ScaleAlgorithm.NEAREST
+                            0 -> AppConfig.FFmpegConfig.ScaleAlgorithm.ZSCALE_SPLINE36
+                            1 -> AppConfig.FFmpegConfig.ScaleAlgorithm.LANCZOS
+                            2 -> AppConfig.FFmpegConfig.ScaleAlgorithm.SPLINE
+                            3 -> AppConfig.FFmpegConfig.ScaleAlgorithm.BICUBIC
+                            4 -> AppConfig.FFmpegConfig.ScaleAlgorithm.GAUSS
+                            5 -> AppConfig.FFmpegConfig.ScaleAlgorithm.SINC
+                            6 -> AppConfig.FFmpegConfig.ScaleAlgorithm.BILINEAR
+                            7 -> AppConfig.FFmpegConfig.ScaleAlgorithm.AREA
+                            8 -> AppConfig.FFmpegConfig.ScaleAlgorithm.NEAREST
                             else -> AppConfig.FFmpegConfig.ScaleAlgorithm.LANCZOS
                         }
                     )
@@ -427,8 +430,12 @@ class SettingsActivity : AppCompatActivity() {
         sliderFps.addOnSliderTouchListener(object : Slider.OnSliderTouchListener {
             override fun onStartTrackingTouch(slider: Slider) {}
             override fun onStopTrackingTouch(slider: Slider) {
+                // 手动拖动帧率即退出极致画质的自动帧率
                 appConfig = appConfig.copy(
-                    ffmpeg = appConfig.ffmpeg.copy(fps = slider.value.toInt())
+                    ffmpeg = appConfig.ffmpeg.copy(
+                        fps = slider.value.toInt(),
+                        autoFpsFromSource = false
+                    )
                 )
             }
         })
@@ -1042,6 +1049,20 @@ class SettingsActivity : AppCompatActivity() {
                 fastMode = false
             )
         }
+        // 极致画质：zscale spline36 + 640 宽 + Gifski 全满，
+        // 帧率转换时按源整除选取（上限 24），fps=15 只是占位/回退
+        btnPresetUltimate.setOnClickListener {
+            applyPreset(
+                fps = 15,
+                resolution = 640,
+                quality = 100,
+                motionQuality = 100,
+                lossyQuality = 100,
+                fastMode = false,
+                scaleAlgorithm = AppConfig.FFmpegConfig.ScaleAlgorithm.ZSCALE_SPLINE36,
+                autoFpsFromSource = true
+            )
+        }
 
         // 选择导出路径按钮
         btnSelectExportPath.setOnClickListener {
@@ -1055,10 +1076,17 @@ class SettingsActivity : AppCompatActivity() {
         quality: Int,
         motionQuality: Int,
         lossyQuality: Int,
-        fastMode: Boolean
+        fastMode: Boolean,
+        scaleAlgorithm: AppConfig.FFmpegConfig.ScaleAlgorithm? = null,
+        autoFpsFromSource: Boolean = false
     ) {
         appConfig = appConfig.copy(
-            ffmpeg = appConfig.ffmpeg.copy(fps = fps, resolution = resolution),
+            ffmpeg = appConfig.ffmpeg.copy(
+                fps = fps,
+                resolution = resolution,
+                scaleAlgorithm = scaleAlgorithm ?: appConfig.ffmpeg.scaleAlgorithm,
+                autoFpsFromSource = autoFpsFromSource
+            ),
             gifski = appConfig.gifski.copy(
                 quality = quality,
                 motionQuality = motionQuality,
@@ -1074,14 +1102,15 @@ class SettingsActivity : AppCompatActivity() {
         isLoadingSettings = true
         // 缩放算法
         val scaleAlgorithmIndex = when (appConfig.ffmpeg.scaleAlgorithm) {
-            AppConfig.FFmpegConfig.ScaleAlgorithm.LANCZOS -> 0
-            AppConfig.FFmpegConfig.ScaleAlgorithm.SPLINE -> 1
-            AppConfig.FFmpegConfig.ScaleAlgorithm.BICUBIC -> 2
-            AppConfig.FFmpegConfig.ScaleAlgorithm.GAUSS -> 3
-            AppConfig.FFmpegConfig.ScaleAlgorithm.SINC -> 4
-            AppConfig.FFmpegConfig.ScaleAlgorithm.BILINEAR -> 5
-            AppConfig.FFmpegConfig.ScaleAlgorithm.AREA -> 6
-            AppConfig.FFmpegConfig.ScaleAlgorithm.NEAREST -> 7
+            AppConfig.FFmpegConfig.ScaleAlgorithm.ZSCALE_SPLINE36 -> 0
+            AppConfig.FFmpegConfig.ScaleAlgorithm.LANCZOS -> 1
+            AppConfig.FFmpegConfig.ScaleAlgorithm.SPLINE -> 2
+            AppConfig.FFmpegConfig.ScaleAlgorithm.BICUBIC -> 3
+            AppConfig.FFmpegConfig.ScaleAlgorithm.GAUSS -> 4
+            AppConfig.FFmpegConfig.ScaleAlgorithm.SINC -> 5
+            AppConfig.FFmpegConfig.ScaleAlgorithm.BILINEAR -> 6
+            AppConfig.FFmpegConfig.ScaleAlgorithm.AREA -> 7
+            AppConfig.FFmpegConfig.ScaleAlgorithm.NEAREST -> 8
         }
         spinnerScaleAlgo.setSelection(scaleAlgorithmIndex)
 
@@ -1096,9 +1125,13 @@ class SettingsActivity : AppCompatActivity() {
         }
         spinnerAspectRatio.setSelection(aspectRatioIndex)
 
-        // FPS
+        // FPS（极致画质为自动帧率，滑杆值仅占位，转换时按源整除选取）
         sliderFps.value = appConfig.ffmpeg.fps.toFloat()
-        tvFpsValue.text = "${appConfig.ffmpeg.fps}"
+        tvFpsValue.text = if (appConfig.ffmpeg.autoFpsFromSource) {
+            "自动≤24"
+        } else {
+            "${appConfig.ffmpeg.fps}"
+        }
 
         // 分辨率
         sliderResolution.value = appConfig.ffmpeg.resolution.toFloat()

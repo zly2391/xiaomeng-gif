@@ -19,6 +19,9 @@ data class AppConfig(
         val useOriginalResolution: Boolean = false,
         val threads: Int = 4,
         val scaleAlgorithm: ScaleAlgorithm = ScaleAlgorithm.LANCZOS,
+        // 极致画质预设开启：转换时按源帧率整除选取输出帧率（上限 24），
+        // fps 字段此时只是占位/回退值；手动拖动帧率滑杆会关闭此项
+        val autoFpsFromSource: Boolean = false,
         val filters: FilterConfig = FilterConfig(),
         val aspectRatio: AspectRatio = AspectRatio.AUTO,
         val cropLeft: Float = 0f,
@@ -35,6 +38,9 @@ data class AppConfig(
             RATIO_3_4("3:4", "3:4")
         }
         enum class ScaleAlgorithm(val filterName: String) {
+            // zscale（libzimg）spline36，filterName 为 zscale 的 filter 参数；
+            // 其余为 swscale scale 的 flags 参数，作回退保留
+            ZSCALE_SPLINE36("spline36"),
             LANCZOS("lanczos"),
             SPLINE("spline"),
             BICUBIC("bicubic"),
@@ -208,6 +214,7 @@ data class AppConfig(
         private const val KEY_FFMPEG_RESOLUTION = "ffmpeg_resolution"
         private const val KEY_FFMPEG_USE_ORIGINAL_RESOLUTION = "ffmpeg_use_original_resolution"
         private const val KEY_FFMPEG_THREADS = "ffmpeg_threads"
+        private const val KEY_FFMPEG_AUTO_FPS = "ffmpeg_auto_fps_from_source"
         private const val KEY_FFMPEG_SCALE_ALGORITHM = "ffmpeg_scale_algorithm"
         private const val KEY_FFMPEG_ASPECT_RATIO = "ffmpeg_aspect_ratio"
         
@@ -272,6 +279,37 @@ data class AppConfig(
         private fun Float.finiteOr(default: Float): Float =
             if (isFinite()) this else default
 
+        /** 极致画质帧率上限 */
+        const val AUTO_FPS_CAP = 24
+
+        /** 读不到源帧率时的回退帧率 */
+        const val AUTO_FPS_FALLBACK = 15
+
+        /**
+         * 按源帧率整除选取输出帧率（极致画质预设用）：
+         * - 读不到/非法源帧率回退 [AUTO_FPS_FALLBACK]；
+         * - 源帧率不超过上限时原样保留（四舍五入到整数，如 23.976→24）；
+         * - 超过上限时找最小整数除数 k 使 source/k 不超过上限，再四舍五入，
+         *   保证抽帧间隔均匀：30→15、60→20、48→24、120→24；
+         *   25→13（25/2=12.5 四舍五入）、50→17（50/3≈16.7），
+         *   这类源没有恰好整除的整数帧率，取最接近的均匀抽帧结果。
+         */
+        fun divisorFps(sourceFps: Float?): Int {
+            if (sourceFps == null || !sourceFps.isFinite() || sourceFps <= 0f) {
+                return AUTO_FPS_FALLBACK
+            }
+            if (sourceFps <= AUTO_FPS_CAP) {
+                return kotlin.math.floor(sourceFps + 0.5f).toInt().coerceAtLeast(1)
+            }
+            for (k in 2..16) {
+                val candidate = sourceFps / k
+                if (candidate <= AUTO_FPS_CAP) {
+                    return kotlin.math.floor(candidate + 0.5f).toInt().coerceAtLeast(1)
+                }
+            }
+            return AUTO_FPS_CAP
+        }
+
         /**
          * 从 SharedPreferences 加载配置
          */
@@ -281,6 +319,7 @@ data class AppConfig(
                 resolution = prefs.getInt(KEY_FFMPEG_RESOLUTION, 480),
                 useOriginalResolution = prefs.getBoolean(KEY_FFMPEG_USE_ORIGINAL_RESOLUTION, false),
                 threads = prefs.getInt(KEY_FFMPEG_THREADS, 4),
+                autoFpsFromSource = prefs.getBoolean(KEY_FFMPEG_AUTO_FPS, false),
                 scaleAlgorithm = try {
                     FFmpegConfig.ScaleAlgorithm.valueOf(
                         prefs.getString(KEY_FFMPEG_SCALE_ALGORITHM, "LANCZOS") ?: "LANCZOS"
@@ -378,6 +417,7 @@ data class AppConfig(
         editor.putInt(KEY_FFMPEG_RESOLUTION, ffmpeg.resolution)
         editor.putBoolean(KEY_FFMPEG_USE_ORIGINAL_RESOLUTION, ffmpeg.useOriginalResolution)
         editor.putInt(KEY_FFMPEG_THREADS, ffmpeg.threads)
+        editor.putBoolean(KEY_FFMPEG_AUTO_FPS, ffmpeg.autoFpsFromSource)
         editor.putString(KEY_FFMPEG_SCALE_ALGORITHM, ffmpeg.scaleAlgorithm.name)
         editor.putString(KEY_FFMPEG_ASPECT_RATIO, ffmpeg.aspectRatio.name)
         

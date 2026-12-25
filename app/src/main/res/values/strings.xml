@@ -35,6 +35,7 @@
     <string name="settings_preset_small">小体积</string>
     <string name="settings_preset_standard">标准</string>
     <string name="settings_preset_high">高画质</string>
+    <string name="settings_preset_ultimate">极致画质</string>
     <string name="settings_original_resolution">使用原视频分辨率</string>
     <string name="settings_ffmpeg_section">FFmpeg 设置</string>
     <string name="settings_ffmpeg_section_desc">影响视频帧提取质量和速度</string>
