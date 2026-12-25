@@ -9,8 +9,8 @@ App 把它放在 `jniLibs/arm64-v8a/`，经 `ProcessBuilder` 从 `nativeLibraryD
 `license: nonfree and unredistributable`，既臃肿又不可合法再分发；且其目标 API 34
 与 minSdk 21 不符，API<28 设备大概率加载失败）。
 
-> 状态：配方已定版，待许可路线拍板（见下「许可」）后推送并在 CI 首次构建验证；
-> 格式回归矩阵 + 真机冒烟通过前不宣称完成。
+> 状态：路线 B 已拍板并在 CI 构建验证通过（见下「许可」）；2026-12-25 起
+> 另编入 libzimg/zscale 仅作备用，App 尚未调用。格式回归 + 真机冒烟仍待用户复测。
 
 ## 版本与来源
 
@@ -23,6 +23,12 @@ App 把它放在 `jniLibs/arm64-v8a/`，经 `ProcessBuilder` 从 `nativeLibraryD
 - 目标：`arm64-v8a`、API level 21（= App minSdk）、NDK r30（30.0.16248370；
   r31 起最低 API 升到 23 编不出 API 21 产物，勿跟 latest；r28+ 默认 16KB 页对齐）。
 - 未修改 FFmpeg 源码（无补丁）。
+- zimg **3.0.6**（2026-12-25 查证为最新稳定版，GitHub `sekrit-twc/zimg` 的
+  `release-3.0.6` 标签包，SHA256 钉版
+  `be89390f13a5c9b2388ce0f44a5e89364a20c1c57ce46d382b1fcc3967057577`，脚本强制校验；
+  graphengine 已并入 `src/zimg/graph`，无外部依赖）。构建脚本先交叉编译其静态库
+  （arm64/API 21，关 testapp/example/unit-test），FFmpeg 再静态链入；C++ 运行时
+  用 NDK 的 `libc++_static` 静态链接，产物不依赖 `libc++_shared.so`。未修改 zimg 源码。
 
 ## 构建方法
 
@@ -30,7 +36,9 @@ App 把它放在 `jniLibs/arm64-v8a/`，经 `ProcessBuilder` 从 `nativeLibraryD
 
 ```bash
 ANDROID_NDK_HOME=/path/to/ndk/30.0.16248370 ./third_party/ffmpeg/build-ffmpeg.sh
-# 可选：API_LEVEL / JOBS / OUTPUT / FFMPEG_VERSION+FFMPEG_SHA256 / ENABLE_LTO=1
+# 可选：API_LEVEL / JOBS / OUTPUT / FFMPEG_VERSION+FFMPEG_SHA256 /
+#       ZIMG_VERSION+ZIMG_SHA256 / ENABLE_LTO=1
+# 本地构建另需 autoconf/automake/libtool/pkg-config（zimg 标签包须 autoreconf）
 ```
 
 或在 GitHub Actions 手动运行 `Build FFmpeg (arm64-v8a)` workflow
@@ -52,6 +60,7 @@ ANDROID_NDK_HOME=/path/to/ndk/30.0.16248370 ./third_party/ffmpeg/build-ffmpeg.sh
 --enable-runtime-cpudetect --enable-asm
 --enable-gpl --disable-nonfree --disable-version3 --disable-autodetect  # 路线 B，见「许可」
 --enable-zlib
+--enable-libzimg --pkg-config-flags=--static  # zscale 备用；pkg-config 指向自编 zimg 静态库
 --enable-ffmpeg --disable-ffplay --disable-ffprobe
 --disable-doc --disable-debug --disable-network --disable-iconv
 --disable-avdevice --disable-indevs --disable-outdevs
@@ -65,9 +74,9 @@ ANDROID_NDK_HOME=/path/to/ndk/30.0.16248370 ./third_party/ffmpeg/build-ffmpeg.sh
 --enable-muxer=yuv4mpegpipe
 --enable-encoder=wrapped_avframe
 --enable-bsf=extract_extradata,av1_frame_merge,vp9_superframe,null
---enable-filter=buffer,buffersink,format,null,trim,setpts,fps,concat,crop,scale,setsar,transpose,hflip,vflip,eq,hue,colorchannelmixer,hqdn3d,unsharp,deband,gradfun
---extra-cflags="-O3 -ffile-prefix-map=... -Wdate-time"
---extra-ldflags="-Wl,-z,max-page-size=16384 -Wl,--build-id=none"
+--enable-filter=buffer,buffersink,format,null,trim,setpts,fps,concat,crop,scale,zscale,setsar,transpose,hflip,vflip,eq,hue,colorchannelmixer,hqdn3d,unsharp,deband,gradfun
+--extra-cflags="-O3 -I<zimg-prefix>/include -ffile-prefix-map=... -Wdate-time"
+--extra-ldflags="-L<zimg-prefix>/lib -Wl,-z,max-page-size=16384 -Wl,--build-id=none"
 （另含 --prefix/--sysroot/--cc/--cxx/--ar/--ranlib/--strip 等工具链参数）
 ```
 
@@ -101,13 +110,15 @@ hqdn3d → unsharp → deband → gradfun`。选片入口是 `video/*`，任意�
 | 滤镜 | 代码所用全部：`trim,setpts,fps,concat,crop,scale,setsar,eq,hue,colorchannelmixer,hqdn3d,unsharp,deband,gradfun` | 与命令拼装逐项对应 |
 | | `transpose,hflip,vflip` | 代码里没有，但 ffmpeg CLI autorotate 会自动插入处理竖屏旋转/镜像元数据，缺了竖屏视频会横过来 |
 | | `buffer,buffersink,format,null` | 滤镜图基础设施与像素格式自动转换 |
+| zscale | `zscale` 滤镜 + libzimg 3.0.6 静态库 | **仅编入备用，App 尚未调用**（现仍用 `scale`）；为将来高质量缩放/色彩转换预留，启用须改 App 滤镜链并做效果对比 |
 | scale 算法 | lanczos/spline/bicubic/gauss/sinc/bilinear/area/neighbor 全保留 | 它们是 libswscale 的 `flags` 选项而非独立滤镜，随 swscale 全量编译，App 设置页 8 档全部可用 |
 
 ### 裁剪清单与风险
 
 - **全部音频解码/编码/滤镜、字幕**：命令恒 `-an`，无字幕需求。风险：无。
 - **网络协议与 openssl/gnutls**：只读本地文件。顺带消除 nonfree 许可问题。风险：无。
-- **GPL 外部库（libx264 等）、libpostproc 与 libzimg**：从未使用。风险：无。
+- **GPL 外部库（libx264 等）与 libpostproc**：从未使用。风险：无。
+  （libzimg 是唯一编入的外部库，WTFPL、静态链接，见保留清单 zscale 行。）
   （内置 GPL 滤镜 eq/hqdn3d 是代码实际用到的，见「许可」路线说明。）
 - **ffplay/ffprobe**：探测走 Android `MediaMetadataRetriever`，代码无 ffprobe 调用。风险：无。
 - **冷门容器/编码**（swf、ffv1/huffyuv 无损、jpeg2000、rv30/40、hap 等）：
@@ -148,9 +159,11 @@ App 实际用到的 `eq`（色彩调整）与 `hqdn3d`（降噪）是 FFmpeg 的
 （9.1 `LICENSE.md` 明列 `vf_eq.c`、`vf_hqdn3d.c`），无 `--enable-gpl` 编不进去，
 因此「纯 LGPL」与「保留现有两项设置功能」不可兼得。两条都可合法再分发的路线：
 
-- **路线 B（本配方默认，待最终拍板）**：`--enable-gpl` 保留 eq/hqdn3d 原样，
-  整体 **GPL-2.0-or-later**；禁用 nonfree/version3，不引入 openssl/zimg/x264
-  等外部库。FFmpeg 是独立进程可执行文件、与 MIT 的 App 代码不链接，GPL 主要
+- **路线 B（已选定）**：`--enable-gpl` 保留 eq/hqdn3d 原样，
+  整体 **GPL-2.0-or-later**；禁用 nonfree/version3，不引入 openssl/x264
+  等外部库。唯一外部库 zimg 为 **WTFPL** 宽松许可（全文见同目录
+  `COPYING.zimg`，构建时从 zimg 源码包复制），不需要 nonfree/version3，
+  不改变 GPL 结论。FFmpeg 是独立进程可执行文件、与 MIT 的 App 代码不链接，GPL 主要
   约束该二进制本身。许可全文见同目录 `COPYING.GPLv2` 与 `COPYING.LGPLv2.1`
   （构建时从官方源码包复制）及 `LICENSE.md`。
 - **路线 A（纯 LGPL-2.1-or-later）**：去掉 `--enable-gpl`，eq 用

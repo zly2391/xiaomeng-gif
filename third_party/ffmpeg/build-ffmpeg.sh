@@ -9,6 +9,8 @@
 #   API_LEVEL=21            目标 API（默认 21，与 app minSdk 一致，勿随意抬高）
 #   FFMPEG_VERSION=9.1      覆盖版本（必须同时给出对应 FFMPEG_SHA256）
 #   FFMPEG_SHA256=<sha256>  覆盖校验值
+#   ZIMG_VERSION=3.0.6      覆盖 zimg 版本（必须同时给出对应 ZIMG_SHA256）
+#   ZIMG_SHA256=<sha256>    覆盖 zimg 校验值
 #   JOBS=8                  并行度（默认 nproc）
 #   OUTPUT=/path/libffmpeg.so  产物路径（默认 app/src/main/jniLibs/arm64-v8a/libffmpeg.so）
 #   ENABLE_LTO=1            实验：开启 LTO（默认关，见 README 取舍说明）
@@ -25,6 +27,17 @@ FFMPEG_VERSION="${FFMPEG_VERSION:-9.1}"
 FFMPEG_SHA256="${FFMPEG_SHA256:-1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433}"
 FFMPEG_URL="https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz"
 
+# zimg（libzimg，提供 zscale 滤镜）：2026-12-25 查证最新稳定版 3.0.6
+# （GitHub sekrit-twc/zimg 的 release-3.0.6 标签）。当前仅编入备用，
+# App 命令仍用 scale 滤镜、尚未调用 zscale。许可 WTFPL（见 COPYING.zimg），
+# 不需要 nonfree/version3，不改变路线 B 的 GPL-2.0-or-later 结论。
+# SHA256 于 2026-12-25 下载官方标签包计算钉版，并与 FreeBSD ports
+# distinfo 记录一致；改版本必须同步改此值。包内 graphengine 已并入
+# src/zimg/graph，无外部依赖（唯一 submodule 是测试用 googletest，不需要）。
+ZIMG_VERSION="${ZIMG_VERSION:-3.0.6}"
+ZIMG_SHA256="${ZIMG_SHA256:-be89390f13a5c9b2388ce0f44a5e89364a20c1c57ce46d382b1fcc3967057577}"
+ZIMG_URL="https://github.com/sekrit-twc/zimg/archive/refs/tags/release-${ZIMG_VERSION}.tar.gz"
+
 API_LEVEL="${API_LEVEL:-21}"
 ABI="arm64-v8a"
 TARGET_TRIPLE="aarch64-linux-android"
@@ -40,6 +53,9 @@ TARBALL="${CACHE_DIR}/ffmpeg-${FFMPEG_VERSION}.tar.xz"
 SRC_DIR="${WORK_DIR}/ffmpeg-${FFMPEG_VERSION}"
 BUILD_DIR="${WORK_DIR}/build-${ABI}-api${API_LEVEL}"
 BUILD_INFO="${SCRIPT_DIR}/BUILD-INFO.txt"
+ZIMG_TARBALL="${CACHE_DIR}/zimg-${ZIMG_VERSION}.tar.gz"
+ZIMG_SRC_DIR="${WORK_DIR}/zimg-release-${ZIMG_VERSION}"
+ZIMG_PREFIX="${WORK_DIR}/zimg-install-${ABI}-api${API_LEVEL}"
 
 log() { printf '\n==> %s\n' "$*"; }
 die() { printf '错误：%s\n' "$*" >&2; exit 1; }
@@ -64,7 +80,8 @@ AR="${TOOLCHAIN}/bin/llvm-ar"
 RANLIB="${TOOLCHAIN}/bin/llvm-ranlib"
 STRIP="${TOOLCHAIN}/bin/llvm-strip"
 READELF="${TOOLCHAIN}/bin/llvm-readelf"
-for tool in "${CC}" "${AR}" "${RANLIB}" "${STRIP}"; do
+STRINGS="${TOOLCHAIN}/bin/llvm-strings"
+for tool in "${CC}" "${CXX}" "${AR}" "${RANLIB}" "${STRIP}"; do
   [ -x "${tool}" ] || die "工具不存在或不可执行：${tool}（API_LEVEL=${API_LEVEL} 是否被该 NDK 支持？）"
 done
 NDK_REVISION="$(sed -n 's/^Pkg.Revision *= *//p' "${NDK_HOME}/source.properties" 2>/dev/null || echo unknown)"
@@ -106,6 +123,69 @@ cp -f "${SRC_DIR}/COPYING.LGPLv2.1" "${SCRIPT_DIR}/COPYING.LGPLv2.1"
 cp -f "${SRC_DIR}/COPYING.GPLv2" "${SCRIPT_DIR}/COPYING.GPLv2"
 [ -f "${SRC_DIR}/LICENSE.md" ] && cp -f "${SRC_DIR}/LICENSE.md" "${SCRIPT_DIR}/LICENSE.md" || true
 
+# ---------------------------------------------------------------- zimg 静态库
+# 先交叉编译 zimg 静态库，FFmpeg 再以 --enable-libzimg 静态链入（zscale 备用）。
+if [ ! -f "${ZIMG_TARBALL}" ]; then
+  log "下载 ${ZIMG_URL}"
+  curl -fL --retry 3 -o "${ZIMG_TARBALL}.part" "${ZIMG_URL}"
+  mv "${ZIMG_TARBALL}.part" "${ZIMG_TARBALL}"
+else
+  log "使用缓存 tarball：${ZIMG_TARBALL}"
+fi
+log "校验 zimg SHA256"
+echo "${ZIMG_SHA256}  ${ZIMG_TARBALL}" | sha256sum -c -
+
+if [ ! -f "${ZIMG_SRC_DIR}/configure.ac" ]; then
+  log "解压 zimg 源码"
+  rm -rf "${ZIMG_SRC_DIR}"
+  tar -xf "${ZIMG_TARBALL}" -C "${WORK_DIR}"
+fi
+[ -f "${ZIMG_SRC_DIR}/configure.ac" ] || die "zimg 源码解压异常：${ZIMG_SRC_DIR}"
+# zimg 许可文本随仓库分发（WTFPL）；与 FFmpeg 许可同目录
+cp -f "${ZIMG_SRC_DIR}/COPYING" "${SCRIPT_DIR}/COPYING.zimg"
+
+if [ ! -f "${ZIMG_PREFIX}/lib/libzimg.a" ]; then
+  # GitHub 标签包不带生成的 configure，须 autoreconf（需 autoconf/automake/libtool）。
+  # GitHub Actions ubuntu runner 预装；本地缺失时尝试 apt 安装，仍不行就明确报错。
+  if [ ! -f "${ZIMG_SRC_DIR}/configure" ]; then
+    if ! command -v autoreconf >/dev/null 2>&1; then
+      if command -v apt-get >/dev/null 2>&1; then
+        log "安装 autotools（autoreconf 缺失）"
+        sudo -n apt-get update -qq && sudo -n apt-get install -y -qq autoconf automake libtool pkg-config \
+          || die "autoreconf 缺失且 apt 安装失败，请手动安装 autoconf automake libtool pkg-config"
+      else
+        die "autoreconf 缺失，请先安装 autoconf automake libtool pkg-config"
+      fi
+    fi
+    log "zimg autoreconf"
+    (cd "${ZIMG_SRC_DIR}" && autoreconf --install --force)
+  fi
+  log "编译 zimg ${ZIMG_VERSION} 静态库（${ABI} / API ${API_LEVEL}）"
+  # STL_LIBS 写进 zimg.pc 的 Libs.private：FFmpeg 以 --pkg-config-flags=--static
+  # 读取时带上 NDK 的 libc++ 静态库，避免最终产物依赖 libc++_shared.so
+  # （该文件已从仓库删除，绝不能加回来）。testapp/example/unit-test 默认关，
+  # 这里显式写明防上游改默认值。
+  (
+    cd "${ZIMG_SRC_DIR}"
+    CC="${CC}" CXX="${CXX}" AR="${AR}" RANLIB="${RANLIB}" STRIP="${STRIP}" \
+    CFLAGS="-O3 -fPIC" CXXFLAGS="-O3 -fPIC" \
+    STL_LIBS="-lc++_static -lc++abi" \
+    ./configure \
+      --host="${TARGET_TRIPLE}" \
+      --prefix="${ZIMG_PREFIX}" \
+      --disable-shared \
+      --enable-static \
+      --disable-testapp \
+      --disable-example \
+      --disable-unit-test
+    make -j"${JOBS}"
+    make install
+  )
+fi
+[ -f "${ZIMG_PREFIX}/lib/libzimg.a" ] || die "zimg 静态库未生成：${ZIMG_PREFIX}/lib/libzimg.a"
+[ -f "${ZIMG_PREFIX}/lib/pkgconfig/zimg.pc" ] || die "zimg.pc 未生成：${ZIMG_PREFIX}/lib/pkgconfig/zimg.pc"
+log "zimg 静态库就绪：${ZIMG_PREFIX}/lib/libzimg.a"
+
 # ---------------------------------------------------------------- configure
 # 设计原则：--disable-everything 后只按 App 实际命令 + 常见手机/相机格式按需启用。
 # 组件清单及保留/裁剪理由见同目录 README.md。改清单前先对照 MediaProcessor.kt
@@ -132,15 +212,20 @@ CONFIGURE_ARGS=(
   # 许可路线（待用户最终拍板，默认路线 B）：App 实际用到的 eq（色彩调整）与
   # hqdn3d（降噪）是 FFmpeg 的 GPL 滤镜（9.1 LICENSE.md 明列 vf_eq.c/vf_hqdn3d.c），
   # 无 --enable-gpl 编不进去。路线 B 保留两滤镜原样、整体 GPL-2.0-or-later，
-  # 去掉 nonfree/openssl/zimg/version3 后可合法再分发；纯 LGPL（路线 A）须把
+  # 去掉 nonfree/openssl/version3 后可合法再分发；纯 LGPL（路线 A）须把
   # eq/hqdn3d 换成近似滤镜并改设置代码，行为会变。无论哪条路线都禁用
-  # nonfree/version3，不引入 openssl/zimg/x264 等外部库。
+  # nonfree/version3，不引入 openssl/x264 等外部库。唯一外部库是 zimg
+  # （WTFPL，静态链入，zscale 滤镜仅备用、App 尚未调用）。
   # --disable-autodetect 防止 CI 机器上装了什么就链什么，保证可复现。
   --enable-gpl
   --disable-nonfree
   --disable-version3
   --disable-autodetect
   --enable-zlib
+  # libzimg：提供 zscale 滤镜（仅备用）。pkg-config 指向上面自编的静态库，
+  # --static 让 Libs.private 里的 libc++ 静态库一并链入（见 zimg 编译段）。
+  --enable-libzimg
+  --pkg-config-flags=--static
   # 只构建 ffmpeg 程序；代码用 MediaMetadataRetriever 探测，不用 ffprobe/ffplay
   --enable-ffmpeg
   --disable-ffplay
@@ -180,14 +265,16 @@ CONFIGURE_ARGS=(
   --enable-bsf=extract_extradata,av1_frame_merge,vp9_superframe,null
   # 滤镜：代码实际用到的全部 + CLI 自动插入的 transpose/hflip/vflip（autorotate
   # 处理竖屏旋转元数据，代码里看不到但缺了竖屏视频会横过来）+ 图基础设施
-  # buffer/buffersink/format/null。scale 的 lanczos/spline/bicubic/gauss/sinc/
+  # buffer/buffersink/format/null + zscale（libzimg，仅备用，App 尚未调用，
+  # 现仍用 scale）。scale 的 lanczos/spline/bicubic/gauss/sinc/
   # bilinear/area/neighbor 是 swscale 的 flags 选项，随 libswscale 全量保留，
   # 不是独立滤镜，无需逐项启用。
-  --enable-filter=buffer,buffersink,format,null,trim,setpts,fps,concat,crop,scale,setsar,transpose,hflip,vflip,eq,hue,colorchannelmixer,hqdn3d,unsharp,deband,gradfun
+  --enable-filter=buffer,buffersink,format,null,trim,setpts,fps,concat,crop,scale,zscale,setsar,transpose,hflip,vflip,eq,hue,colorchannelmixer,hqdn3d,unsharp,deband,gradfun
   # 性能优先：不用 --enable-small（体积换速度，本项目解码/滤镜是瓶颈）。
   # -O3 为 FFmpeg 默认优化等级，这里显式写明；16KB 页对齐满足新设备要求。
-  --extra-cflags="-O3 -ffile-prefix-map=${SRC_DIR}=ffmpeg-src -Wdate-time"
-  --extra-ldflags="-Wl,-z,max-page-size=16384 -Wl,--build-id=none"
+  # -I/-L 指向自编 zimg（与 pkg-config 结果一致，双保险防 pkg-config 路径差异）。
+  --extra-cflags="-O3 -I${ZIMG_PREFIX}/include -ffile-prefix-map=${SRC_DIR}=ffmpeg-src -Wdate-time"
+  --extra-ldflags="-L${ZIMG_PREFIX}/lib -Wl,-z,max-page-size=16384 -Wl,--build-id=none"
 )
 if [ "${ENABLE_LTO}" = "1" ]; then
   CONFIGURE_ARGS+=(--enable-lto)
@@ -200,6 +287,10 @@ fi
 
 log "configure"
 printf '  %s\n' "${CONFIGURE_ARGS[@]}"
+# pkg-config 只看自编 zimg 的 .pc，不混入构建机系统库（可复现）
+export PKG_CONFIG_LIBDIR="${ZIMG_PREFIX}/lib/pkgconfig"
+export PKG_CONFIG_PATH="${ZIMG_PREFIX}/lib/pkgconfig"
+command -v pkg-config >/dev/null 2>&1 || die "pkg-config 缺失（--enable-libzimg 需要），请先安装 pkg-config"
 mkdir -p "${BUILD_DIR}"
 # 在独立构建目录 out-of-tree 构建，源码目录保持干净、可重复执行
 (
@@ -208,6 +299,9 @@ mkdir -p "${BUILD_DIR}"
   # configure 末尾会打印 License 行，断言与所选许可路线一致，防止参数误改后悄悄变性；
   # 若改走纯 LGPL 路线 A，这里改断言 LGPL 且须先替换 eq/hqdn3d 滤镜
   grep -qi 'License: GPL' configure.log || die "configure 报告的许可不是 GPL（路线 B 预期），请检查参数"
+  if grep -qi 'nonfree and unredistributable' configure.log; then
+    die "configure 报告 nonfree 不可再分发，请检查参数（zimg 不应引入 nonfree）"
+  fi
 )
 
 # ---------------------------------------------------------------- 编译与产物
@@ -216,6 +310,20 @@ make -C "${BUILD_DIR}" -j"${JOBS}" ffmpeg
 
 [ -f "${BUILD_DIR}/ffmpeg" ] || die "构建产物不存在：${BUILD_DIR}/ffmpeg"
 "${STRIP}" --strip-all "${BUILD_DIR}/ffmpeg"
+
+# 产物断言：zscale 必须真的编进去（滤镜名出现在二进制字符串中），
+# 且不得依赖 libc++_shared.so（zimg 的 C++ 运行时须静态链入）。
+if [ -x "${STRINGS}" ]; then
+  "${STRINGS}" "${BUILD_DIR}/ffmpeg" | grep -qx 'zscale' \
+    || die "产物中找不到 zscale 滤镜，libzimg 未正确编入"
+else
+  strings "${BUILD_DIR}/ffmpeg" | grep -qx 'zscale' \
+    || die "产物中找不到 zscale 滤镜，libzimg 未正确编入"
+fi
+if [ -x "${READELF}" ] && "${READELF}" -d "${BUILD_DIR}/ffmpeg" | grep -q 'libc++_shared'; then
+  die "产物依赖 libc++_shared.so（应静态链 libc++），请检查 STL_LIBS/pkg-config --static"
+fi
+log "断言通过：zscale 已编入且无 libc++_shared 依赖"
 
 mkdir -p "$(dirname "${OUTPUT}")"
 install -m 0755 "${BUILD_DIR}/ffmpeg" "${OUTPUT}"
@@ -228,6 +336,9 @@ log "产物已写入 ${OUTPUT}（$(stat -c%s "${OUTPUT}" 2>/dev/null || stat -f%
   echo "FFmpeg version: ${FFMPEG_VERSION}"
   echo "Source: ${FFMPEG_URL}"
   echo "Source SHA256: ${FFMPEG_SHA256}"
+  echo "zimg version: ${ZIMG_VERSION} (libzimg, zscale filter, WTFPL)"
+  echo "zimg source: ${ZIMG_URL}"
+  echo "zimg source SHA256: ${ZIMG_SHA256}"
   echo "ABI: ${ABI}  API level: ${API_LEVEL}  NDK: ${NDK_REVISION}"
   echo "Configure args:"
   printf '  %s\n' "${CONFIGURE_ARGS[@]}"
