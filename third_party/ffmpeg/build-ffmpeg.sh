@@ -62,11 +62,21 @@ die() { printf '错误：%s\n' "$*" >&2; exit 1; }
 # 失败时把关键日志以 GitHub Actions ::error:: 注解打出（无登录也能从
 # annotations 看到根因，不必翻完整日志）；本地运行时只是普通输出。
 fail_with_log() {
-  local title="$1" file="$2"
+  # 注解数量有限（每步约 10 条），按重要性排序：先 ERROR 行，再链接错误
+  local title="$1"; shift
   echo "::error::${title}"
-  if [ -f "${file}" ]; then
-    tail -n 30 "${file}" | while IFS= read -r line; do echo "::error::${line}"; done
-  fi
+  local file
+  for file in "$@"; do
+    [ -f "${file}" ] || continue
+    grep -hE '^ERROR|error:' "${file}" | tail -n 3 \
+      | while IFS= read -r line; do echo "::error::${line}"; done
+  done
+  for file in "$@"; do
+    [ -f "${file}" ] || continue
+    grep -hiE 'undefined|not found|no such|cannot find|ld: error|clang.*error' "${file}" \
+      | grep -vE 'windows\.h|_MSC_FULL_VER|test_host_cpp' \
+      | tail -n 5 | while IFS= read -r line; do echo "::error::${line}"; done
+  done
   exit 1
 }
 
@@ -305,12 +315,22 @@ export PKG_CONFIG_LIBDIR="${ZIMG_PREFIX}/lib/pkgconfig"
 export PKG_CONFIG_PATH="${ZIMG_PREFIX}/lib/pkgconfig"
 command -v pkg-config >/dev/null 2>&1 || die "pkg-config 缺失（--enable-libzimg 需要），请先安装 pkg-config"
 log "pkg-config zimg: $(pkg-config --modversion zimg 2>&1) / $(pkg-config --static --cflags --libs zimg 2>&1)"
+# 独立链接自检：与 FFmpeg configure 的 libzimg 探测等价，失败时错误行直接可见
+printf '#include <zimg.h>\nint main(void){return (int)zimg_get_api_version(0,0,0);}\n' \
+  > "${WORK_DIR}/zimg-link-test.c"
+# shellcheck disable=SC2046
+if ! "${CC}" "${WORK_DIR}/zimg-link-test.c" -o "${WORK_DIR}/zimg-link-test" \
+      -L"${SYSROOT}/usr/lib/${TARGET_TRIPLE}" \
+      $(pkg-config --static --cflags --libs zimg) -lm 2>"${WORK_DIR}/zimg-link-test.log"; then
+  fail_with_log "zimg 链接自检失败" "${WORK_DIR}/zimg-link-test.log"
+fi
+log "zimg 链接自检通过"
 mkdir -p "${BUILD_DIR}"
 # 在独立构建目录 out-of-tree 构建，源码目录保持干净、可重复执行
 (
   cd "${BUILD_DIR}"
   "${SRC_DIR}/configure" "${CONFIGURE_ARGS[@]}" 2>&1 | tee configure.log \
-    || fail_with_log "FFmpeg configure 失败" ffbuild/config.log
+    || fail_with_log "FFmpeg configure 失败" configure.log ffbuild/config.log
   # configure 末尾会打印 License 行，断言与所选许可路线一致，防止参数误改后悄悄变性；
   # 若改走纯 LGPL 路线 A，这里改断言 LGPL 且须先替换 eq/hqdn3d 滤镜
   grep -qi 'License: GPL' configure.log || die "configure 报告的许可不是 GPL（路线 B 预期），请检查参数"
