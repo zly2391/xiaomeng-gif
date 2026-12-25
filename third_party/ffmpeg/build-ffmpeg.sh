@@ -316,7 +316,7 @@ export PKG_CONFIG_PATH="${ZIMG_PREFIX}/lib/pkgconfig"
 command -v pkg-config >/dev/null 2>&1 || die "pkg-config 缺失（--enable-libzimg 需要），请先安装 pkg-config"
 log "pkg-config zimg: $(pkg-config --modversion zimg 2>&1) / $(pkg-config --static --cflags --libs zimg 2>&1)"
 # 独立链接自检：与 FFmpeg configure 的 libzimg 探测等价，失败时错误行直接可见
-printf '#include <zimg.h>\nint main(void){return (int)zimg_get_api_version(0,0,0);}\n' \
+printf '#include <zimg.h>\nint main(void){unsigned a,b;zimg_get_api_version(&a,&b);return (int)a;}\n' \
   > "${WORK_DIR}/zimg-link-test.c"
 # shellcheck disable=SC2046
 if ! "${CC}" "${WORK_DIR}/zimg-link-test.c" -o "${WORK_DIR}/zimg-link-test" \
