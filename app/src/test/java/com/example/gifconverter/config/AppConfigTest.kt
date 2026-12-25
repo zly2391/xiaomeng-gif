@@ -276,4 +276,133 @@ class AppConfigTest {
         )
         assertEquals(AppConfig.FFmpegConfig.ZscaleDither.NONE, ffmpeg.zscaleDither)
     }
+
+    @Test
+    fun outputWidthDoesNotUpscaleSmallSource() {
+        // 真机案例：源 576x768、设置 640，原先被放大到 640x854
+        val r = AppConfig.resolveOutputWidth(
+            AppConfig.FFmpegConfig(resolution = 640), 576, 768
+        )
+        assertEquals(576, r.effectiveWidth)
+        assertEquals(576, r.visibleSourceWidth)
+        assertTrue(r.cappedBySource)
+    }
+
+    @Test
+    fun outputWidthShrinksLargeSourceAndKeepsEqualWidth() {
+        val shrink = AppConfig.resolveOutputWidth(
+            AppConfig.FFmpegConfig(resolution = 640), 1920, 1080
+        )
+        assertEquals(640, shrink.effectiveWidth)
+        assertFalse(shrink.cappedBySource)
+        val equal = AppConfig.resolveOutputWidth(
+            AppConfig.FFmpegConfig(resolution = 640), 640, 854
+        )
+        assertEquals(640, equal.effectiveWidth)
+        assertFalse(equal.cappedBySource)
+    }
+
+    @Test
+    fun outputWidthCappedByCroppedVisibleWidth() {
+        // 源 1280 宽裁掉左右各 1/4，可见宽 640，设置 800 只能出 640
+        val r = AppConfig.resolveOutputWidth(
+            AppConfig.FFmpegConfig(
+                resolution = 800, cropLeft = 0.25f, cropRight = 0.75f
+            ),
+            1280, 720
+        )
+        assertEquals(640, r.visibleSourceWidth)
+        assertEquals(640, r.effectiveWidth)
+        assertTrue(r.cappedBySource)
+    }
+
+    @Test
+    fun userCropTakesPrecedenceOverAspectRatioForVisibleSize() {
+        // 与滤镜链一致：用户裁剪框生效时不再叠加宽高比裁剪
+        val visible = AppConfig.visibleSourceSize(
+            AppConfig.FFmpegConfig(
+                aspectRatio = AppConfig.FFmpegConfig.AspectRatio.RATIO_1_1,
+                cropLeft = 0.25f, cropRight = 0.75f
+            ),
+            1280, 720
+        )
+        assertEquals(640 to 720, visible)
+    }
+
+    @Test
+    fun outputWidthCappedByAspectRatioCrop() {
+        // 1920x1080 裁 9:16，可见宽 floor(1080*9/16)=607，向下取偶 606
+        val r = AppConfig.resolveOutputWidth(
+            AppConfig.FFmpegConfig(
+                resolution = 640,
+                aspectRatio = AppConfig.FFmpegConfig.AspectRatio.RATIO_9_16
+            ),
+            1920, 1080
+        )
+        assertEquals(607, r.visibleSourceWidth)
+        assertEquals(606, r.effectiveWidth)
+        assertTrue(r.cappedBySource)
+    }
+
+    @Test
+    fun outputWidthRoundsOddDownToEven() {
+        assertEquals(
+            576,
+            AppConfig.resolveOutputWidth(
+                AppConfig.FFmpegConfig(resolution = 640), 577, 768
+            ).effectiveWidth
+        )
+        assertEquals(
+            640,
+            AppConfig.resolveOutputWidth(
+                AppConfig.FFmpegConfig(resolution = 641), 1920, 1080
+            ).effectiveWidth
+        )
+    }
+
+    @Test
+    fun outputWidthFallsBackToSettingWhenSourceUnknown() {
+        val r = AppConfig.resolveOutputWidth(
+            AppConfig.FFmpegConfig(resolution = 640), null, null
+        )
+        assertEquals(640, r.effectiveWidth)
+        assertEquals(null, r.visibleSourceWidth)
+        assertFalse(r.cappedBySource)
+        // 非法源尺寸同样回退，不失败
+        assertEquals(
+            640,
+            AppConfig.resolveOutputWidth(
+                AppConfig.FFmpegConfig(resolution = 640), 0, -1
+            ).effectiveWidth
+        )
+    }
+
+    @Test
+    fun originalResolutionUsesVisibleWidthAndCapsAt4096() {
+        val original = AppConfig.FFmpegConfig(
+            resolution = 480, useOriginalResolution = true
+        )
+        assertEquals(
+            1280,
+            AppConfig.resolveOutputWidth(original, 1280, 720).effectiveWidth
+        )
+        assertEquals(
+            4096,
+            AppConfig.resolveOutputWidth(original, 7680, 4320).effectiveWidth
+        )
+        // 原分辨率模式读不到源尺寸时回退设置宽度
+        assertEquals(
+            480,
+            AppConfig.resolveOutputWidth(original, null, null).effectiveWidth
+        )
+    }
+
+    @Test
+    fun outputWidthMinimumIsTwoForTinyCrop() {
+        val r = AppConfig.resolveOutputWidth(
+            AppConfig.FFmpegConfig(resolution = 640, cropRight = 0.01f),
+            100, 100
+        )
+        assertEquals(2, r.effectiveWidth)
+    }
 }

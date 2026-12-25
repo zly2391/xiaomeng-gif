@@ -15,7 +15,7 @@
 - **高质量导出**：FFmpeg（zscale/libzimg）缩放 + Gifski 编码，质量可调
 - **参数自定义**：
   - 帧率 (1-60 fps)
-  - 分辨率 (100-4096 px)
+  - 最大输出宽度 (100-4096 px)：实际输出不超过裁剪后源视频宽度，小源不放大
   - 缩放算法 15 档：zscale（libzimg）7 档（spline36/spline64/lanczos/spline16/bicubic/bilinear/point，默认 spline36）+ swscale 回退 8 档（lanczos/spline/bicubic/gauss/sinc/bilinear/area/neighbor）
   - zscale 抖动 4 档（none/ordered/random/error_diffusion）
   - 参数预设：小体积 / 标准 / 高画质 / 极致画质（极致画质为 zscale spline36 + error_diffusion 抖动、640 宽、帧率按源帧率整除选取且上限 24、Gifski quality/motion-quality/lossy-quality 全 100）
@@ -145,7 +145,8 @@ FFmpeg is a trademark of Fabrice Bellard.
 - 内置 FFmpeg 换为 9.1 精简重编版（GPL-2.0-or-later，含 libzimg 3.0.6/zscale），替代旧 nonfree 全功能版
 - 新增「极致画质」预设；缩放算法扩至 15 档（zscale 7 档 + swscale 回退 8 档，默认 zscale spline36），新增 zscale 抖动 4 档，四个预设全改 zscale
 - 正式包名（applicationId）定为 `com.zly2391.xiaomenggif`，release 签名改读本地 `keystore.properties`
-- GitHub Actions CI 跑通（assembleDebug + 单元测试，当前 47 个）；真机复测仍在进行，尚未发布新版本
+- 输出宽度改为上限语义：设置值是最大输出宽度，实际输出不超过裁剪后源视频宽度，小源不再被放大
+- GitHub Actions CI 跑通（assembleDebug + 单元测试）；真机复测仍在进行，尚未发布新版本
 
 ### v1.0.0 (2026-12-24)
 - 首个开源版本发布

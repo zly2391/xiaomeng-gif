@@ -368,7 +368,7 @@ class MainActivity : AppCompatActivity() {
         )
         val gifskiConfig = appConfig.gifski
 
-        logger.progress("开始转换", "片段: ${segments.size} 个, 分辨率: ${ffmpegConfig.resolution}")
+        logger.progress("开始转换", "片段: ${segments.size} 个, 最大输出宽度: ${ffmpegConfig.resolution}")
         logger.i(
             "MainActivity",
             "裁剪区域: left=${effectiveCrop[0]} top=${effectiveCrop[1]} right=${effectiveCrop[2]} bottom=${effectiveCrop[3]}"
@@ -630,7 +630,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** 按分辨率、帧数与质量系数粗略估算输出体积 */
+    /** 按输出宽度、帧数与质量系数粗略估算输出体积 */
     private fun estimateGifSize(
         uri: Uri,
         ffmpegConfig: AppConfig.FFmpegConfig,
@@ -648,13 +648,33 @@ class MainActivity : AppCompatActivity() {
             srcHeight = retriever.extractMetadata(
                 android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT
             )?.toIntOrNull() ?: 0
+            // 元数据宽高是编码尺寸，90/270 度旋转时换算成显示尺寸，
+            // 与 MediaProcessor 的源宽上限口径一致
+            val rotation = retriever.extractMetadata(
+                android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION
+            )?.toIntOrNull() ?: 0
+            if (rotation % 180 != 0) {
+                val tmp = srcWidth; srcWidth = srcHeight; srcHeight = tmp
+            }
         } catch (e: Exception) {
             logger.w("MainActivity", "读取视频尺寸失败，按 16:9 估算", e)
         } finally {
             runCatching { retriever.release() }
         }
 
-        val ratio = when (ffmpegConfig.aspectRatio) {
+        // 输出宽度与转换链路共用同一解析：设置宽度为最大输出宽度，
+        // 不超过裁剪后源可见宽度（小源不放大），原视频分辨率模式按源宽
+        val widthResolution = AppConfig.resolveOutputWidth(
+            ffmpegConfig,
+            srcWidth.takeIf { it > 0 },
+            srcHeight.takeIf { it > 0 }
+        )
+        val outWidth = widthResolution.effectiveWidth
+        val visibleW = widthResolution.visibleSourceWidth ?: 0
+        val visibleH = widthResolution.visibleSourceHeight ?: 0
+        val ratio = if (visibleW > 0 && visibleH > 0) {
+            visibleW.toFloat() / visibleH
+        } else when (ffmpegConfig.aspectRatio) {
             AppConfig.FFmpegConfig.AspectRatio.AUTO ->
                 if (srcWidth > 0 && srcHeight > 0) srcWidth.toFloat() / srcHeight else 16f / 9f
             AppConfig.FFmpegConfig.AspectRatio.RATIO_16_9 -> 16f / 9f
@@ -662,18 +682,6 @@ class MainActivity : AppCompatActivity() {
             AppConfig.FFmpegConfig.AspectRatio.RATIO_1_1 -> 1f
             AppConfig.FFmpegConfig.AspectRatio.RATIO_9_16 -> 9f / 16f
             AppConfig.FFmpegConfig.AspectRatio.RATIO_3_4 -> 3f / 4f
-        }
-
-        // 输出宽度：开启原视频分辨率时按源尺寸（裁剪+比例裁剪后）计算，与 MediaProcessor.resolveOutputWidth 保持一致
-        val outWidth = if (ffmpegConfig.useOriginalResolution && srcWidth > 0 && srcHeight > 0) {
-            val visibleW = srcWidth * (ffmpegConfig.cropRight - ffmpegConfig.cropLeft).coerceIn(0f, 1f)
-            val visibleH = srcHeight * (ffmpegConfig.cropBottom - ffmpegConfig.cropTop).coerceIn(0f, 1f)
-            val w = if (ffmpegConfig.aspectRatio != AppConfig.FFmpegConfig.AspectRatio.AUTO) {
-                minOf(visibleW, visibleH * ratio)
-            } else visibleW
-            (w.toInt() and 1.inv()).coerceIn(1, 4096)
-        } else {
-            ffmpegConfig.resolution
         }
         val outHeight = (outWidth / ratio).toInt().coerceAtLeast(1)
         val effectiveFps = (ffmpegConfig.fps * gifskiConfig.speed).coerceAtMost(50f)

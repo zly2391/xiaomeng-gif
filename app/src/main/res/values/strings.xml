@@ -44,7 +44,7 @@
     <string name="settings_output_aspect">输出宽高比</string>
     <string name="settings_threads">滤镜线程数</string>
     <string name="settings_frame_rate">帧率</string>
-    <string name="settings_resolution">分辨率</string>
+    <string name="settings_resolution">最大输出宽度</string>
     <string name="settings_denoise_filter">降噪滤镜</string>
     <string name="settings_denoise_luma_noise">亮度噪声减少量</string>
     <string name="settings_denoise_chroma_noise">色度噪声减少量</string>

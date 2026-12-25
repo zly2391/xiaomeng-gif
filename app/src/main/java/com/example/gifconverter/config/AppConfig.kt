@@ -121,7 +121,7 @@ data class AppConfig(
             errors.add("帧率必须在 1-60 之间")
         }
         if (ffmpeg.resolution < 100 || ffmpeg.resolution > 4096) {
-            errors.add("分辨率必须在 100-4096 之间")
+            errors.add("最大输出宽度必须在 100-4096 之间")
         }
         if (ffmpeg.threads < 1 || ffmpeg.threads > 32) {
             errors.add("线程数必须在 1-32 之间")
@@ -346,6 +346,87 @@ data class AppConfig(
                 ":dither=${dither.filterName}:rangein=input:range=input"
         } else {
             "scale=w=$width:h=-2:flags=${algorithm.filterName}"
+        }
+
+        /** 输出宽度解析结果：生效宽度、裁剪后源可见尺寸、是否被源宽上限截断 */
+        data class OutputWidthResolution(
+            val effectiveWidth: Int,
+            val visibleSourceWidth: Int?,
+            val visibleSourceHeight: Int?,
+            val cappedBySource: Boolean
+        )
+
+        /** GIF 输出宽度上限（gifski 自身的宽度上限） */
+        const val MAX_OUTPUT_WIDTH = 4096
+
+        /**
+         * 裁剪后源可见尺寸（纯函数）。sourceWidth/sourceHeight 须为旋转后的
+         * 显示尺寸（90/270 度旋转时宽高已互换，调用方负责）。
+         * 与 MediaProcessor 滤镜链一致：用户裁剪框生效时只按裁剪框算
+         * （宽高向下对齐偶数，与 crop 滤镜的 floor(.../2)*2 相同），
+         * 否则按宽高比裁剪算；都未设置时即源尺寸。源尺寸非法返回 null。
+         */
+        fun visibleSourceSize(
+            config: FFmpegConfig,
+            sourceWidth: Int,
+            sourceHeight: Int
+        ): Pair<Int, Int>? {
+            if (sourceWidth <= 0 || sourceHeight <= 0) return null
+            val cropLeft = config.cropLeft.finiteOr(0f).coerceIn(0f, 1f)
+            val cropTop = config.cropTop.finiteOr(0f).coerceIn(0f, 1f)
+            val cropRight = config.cropRight.finiteOr(1f).coerceIn(0f, 1f)
+            val cropBottom = config.cropBottom.finiteOr(1f).coerceIn(0f, 1f)
+            val userCropActive = cropRight > cropLeft && cropBottom > cropTop &&
+                !(cropLeft <= 0.001f && cropTop <= 0.001f &&
+                    cropRight >= 0.999f && cropBottom >= 0.999f)
+            if (userCropActive) {
+                val w = (sourceWidth * (cropRight - cropLeft)).toInt() and 1.inv()
+                val h = (sourceHeight * (cropBottom - cropTop)).toInt() and 1.inv()
+                return w.coerceAtLeast(0) to h.coerceAtLeast(0)
+            }
+            val ratio = when (config.aspectRatio) {
+                FFmpegConfig.AspectRatio.RATIO_16_9 -> 16f / 9f
+                FFmpegConfig.AspectRatio.RATIO_4_3 -> 4f / 3f
+                FFmpegConfig.AspectRatio.RATIO_1_1 -> 1f
+                FFmpegConfig.AspectRatio.RATIO_9_16 -> 9f / 16f
+                FFmpegConfig.AspectRatio.RATIO_3_4 -> 3f / 4f
+                FFmpegConfig.AspectRatio.AUTO -> return sourceWidth to sourceHeight
+            }
+            val w = minOf(sourceWidth.toFloat(), sourceHeight * ratio).toInt()
+            val h = minOf(sourceHeight.toFloat(), sourceWidth / ratio).toInt()
+            return w.coerceAtLeast(0) to h.coerceAtLeast(0)
+        }
+
+        /**
+         * 解析生效输出宽度（纯函数，FFmpeg 缩放与 Gifski --width 共用同一值）：
+         * - 「原视频分辨率」开启：按裁剪后源可见宽度，读不到源尺寸回退设置宽度；
+         * - 未开启：设置宽度是最大输出宽度，生效值 = min(设置宽度, 裁剪后源
+         *   可见宽度)，小源不再被放大；源尺寸未知时回退设置宽度不失败；
+         * - 结果向下对齐偶数（yuv420p 要求），钳制到 2..[MAX_OUTPUT_WIDTH]。
+         */
+        fun resolveOutputWidth(
+            config: FFmpegConfig,
+            sourceWidth: Int?,
+            sourceHeight: Int?
+        ): OutputWidthResolution {
+            val visible = if (sourceWidth != null && sourceHeight != null) {
+                visibleSourceSize(config, sourceWidth, sourceHeight)
+            } else {
+                null
+            }
+            val base = when {
+                config.useOriginalResolution -> visible?.first ?: config.resolution
+                visible != null -> minOf(config.resolution, visible.first)
+                else -> config.resolution
+            }
+            val effective = (base and 1.inv()).coerceIn(2, MAX_OUTPUT_WIDTH)
+            return OutputWidthResolution(
+                effectiveWidth = effective,
+                visibleSourceWidth = visible?.first,
+                visibleSourceHeight = visible?.second,
+                cappedBySource = !config.useOriginalResolution &&
+                    visible != null && visible.first < config.resolution
+            )
         }
 
         /**

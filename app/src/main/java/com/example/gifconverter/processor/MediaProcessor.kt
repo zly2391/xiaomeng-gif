@@ -44,8 +44,6 @@ class MediaProcessor(
         private const val MAX_TAIL_CHARS = 64 * 1024
         // GIF 规范允许的最小帧间隔为 1/100 秒
         private const val MAX_GIF_FPS = 50f
-        // gifski 自身的宽度上限
-        private const val MAX_GIF_WIDTH = 4096
 
         // C-I3：转换状态进程级共享单飞。多个 MediaProcessor/VideoConverter
         // 实例并发转换时互相覆盖登记、误清对方进程、截断同一输出，
@@ -152,6 +150,28 @@ class MediaProcessor(
             } else {
                 ffmpegConfig
             }
+            // 输出宽度只解析一次：设置宽度为最大输出宽度，不超过裁剪后源可见
+            // 宽度（小源不放大）；FFmpeg 缩放与 Gifski --width 共用同一生效值。
+            // 多片段来自同一输入文件，尺寸一致，无需逐片段取保守值。
+            val sourceSize = readSourceVideoSize(inputPath)
+            val widthResolution = AppConfig.resolveOutputWidth(
+                effectiveFfmpegConfig, sourceSize?.first, sourceSize?.second
+            )
+            val widthReason = when {
+                effectiveFfmpegConfig.useOriginalResolution && sourceSize != null ->
+                    "原视频分辨率"
+                widthResolution.cappedBySource ->
+                    "设置宽度超过裁剪后源宽，按源宽上限截断（不放大）"
+                sourceSize == null -> "源尺寸未知，回退设置宽度"
+                else -> "按设置宽度缩小"
+            }
+            logger.i(
+                "MediaProcessor",
+                "输出宽度: 设置=${effectiveFfmpegConfig.resolution}, " +
+                    "源尺寸=${sourceSize?.let { "${it.first}x${it.second}" } ?: "未知"}, " +
+                    "裁剪后可见宽=${widthResolution.visibleSourceWidth ?: "未知"}, " +
+                    "生效=${widthResolution.effectiveWidth}（$widthReason）"
+            )
             val outputFile = validateOutputFile(inputPath, outputPath)
             val outputDir = outputFile.parentFile
 
@@ -202,10 +222,14 @@ class MediaProcessor(
             val totalDurationMs = normalizedSegments.sumOf { it.end - it.start }
 
             // 使用数组构建命令，避免字符串转义问题
-            val ffmpegCommandList =
-                buildFrameExtractCommandArray(ffmpegPath, inputPath, normalizedSegments, effectiveFfmpegConfig)
-            val gifskiCommandList =
-                buildGifskiCommandArray(gifskiPath, tempFile.absolutePath, gifskiConfig, effectiveFfmpegConfig, inputPath)
+            val ffmpegCommandList = buildFrameExtractCommandArray(
+                ffmpegPath, inputPath, normalizedSegments,
+                effectiveFfmpegConfig, widthResolution.effectiveWidth
+            )
+            val gifskiCommandList = buildGifskiCommandArray(
+                gifskiPath, tempFile.absolutePath, gifskiConfig,
+                effectiveFfmpegConfig, widthResolution.effectiveWidth
+            )
 
             // 完整命令含文件路径，只记 DEBUG（release 日志不落盘）
             logger.d("MediaProcessor", "FFmpeg 命令: ${ffmpegCommandList.joinToString(" ")}")
@@ -735,11 +759,12 @@ class MediaProcessor(
         ffmpegPath: String,
         inputPath: String,
         segments: List<com.example.gifconverter.editor.TimeRange>,
-        config: AppConfig.FFmpegConfig
+        config: AppConfig.FFmpegConfig,
+        outputWidth: Int
     ): List<String> {
         if (segments.size <= 1) {
             val segment = segments.first()
-            val filterGraph = buildBaseFilters(config, inputPath).joinToString(",")
+            val filterGraph = buildBaseFilters(config, outputWidth).joinToString(",")
             return listOf(
                 ffmpegPath,
                 "-nostdin", "-y",
@@ -770,7 +795,7 @@ class MediaProcessor(
         }
         segments.indices.forEach { index -> graph.append("[v$index]") }
         graph.append("concat=n=${segments.size}:v=1:a=0[cat];")
-        val tailFilters = buildBaseFilters(config, inputPath)
+        val tailFilters = buildBaseFilters(config, outputWidth)
             .filterNot { it.startsWith("fps=") }
             .joinToString(",")
         graph.append("[cat]").append(tailFilters).append("[vout]")
@@ -798,42 +823,10 @@ class MediaProcessor(
     }
 
     /**
-     * 计算最终输出宽度（像素）。
-     * 开启「原视频分辨率」时：输出宽度 = 源视频宽度 × 裁剪/比例裁剪后的可见宽占比；
-     * 否则直接使用配置值。结果对齐偶数并钳制到合法范围（yuv420p 要求宽为偶数）。
+     * 读取源视频显示尺寸：元数据宽高是编码尺寸，90/270 度旋转时与
+     * FFmpeg 自动旋转后的画面宽高互换，这里按旋转角换算成显示尺寸，
+     * 否则竖拍视频的源宽上限会算错。读不到返回 null（回退设置宽度）。
      */
-    private fun resolveOutputWidth(inputPath: String, config: AppConfig.FFmpegConfig): Int {
-        val base = if (config.useOriginalResolution) {
-            val dims = readSourceVideoSize(inputPath)
-            if (dims != null) {
-                val (srcW, srcH) = dims
-                // 先按用户裁剪比例缩小可视区域
-                var visibleW = srcW * (config.cropRight - config.cropLeft).coerceIn(0f, 1f)
-                val visibleH = srcH * (config.cropBottom - config.cropTop).coerceIn(0f, 1f)
-                // 再按宽高比裁剪：crop=w=min(iw, ih*ratioW/ratioH)
-                if (config.aspectRatio != AppConfig.FFmpegConfig.AspectRatio.AUTO) {
-                    val ratio = when (config.aspectRatio) {
-                        AppConfig.FFmpegConfig.AspectRatio.RATIO_16_9 -> 16f / 9f
-                        AppConfig.FFmpegConfig.AspectRatio.RATIO_4_3 -> 4f / 3f
-                        AppConfig.FFmpegConfig.AspectRatio.RATIO_1_1 -> 1f
-                        AppConfig.FFmpegConfig.AspectRatio.RATIO_9_16 -> 9f / 16f
-                        AppConfig.FFmpegConfig.AspectRatio.RATIO_3_4 -> 3f / 4f
-                        else -> visibleW / visibleH.coerceAtLeast(1f)
-                    }
-                    visibleW = minOf(visibleW, visibleH * ratio)
-                }
-                visibleW.toInt().coerceAtLeast(1)
-            } else {
-                config.resolution
-            }
-        } else {
-            config.resolution
-        }
-        // 对齐偶数：位运算等价于 floor(base / 2) * 2
-        val even = base and 1.inv()
-        return even.coerceIn(1, MAX_GIF_WIDTH)
-    }
-
     private fun readSourceVideoSize(inputPath: String): Pair<Int, Int>? {
         val retriever = android.media.MediaMetadataRetriever()
         return try {
@@ -844,9 +837,16 @@ class MediaProcessor(
             val h = retriever.extractMetadata(
                 android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT
             )?.toIntOrNull() ?: return null
-            if (w <= 0 || h <= 0) null else w to h
+            if (w <= 0 || h <= 0) {
+                null
+            } else {
+                val rotation = retriever.extractMetadata(
+                    android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION
+                )?.toIntOrNull() ?: 0
+                if (rotation % 180 != 0) h to w else w to h
+            }
         } catch (e: Exception) {
-            logger.w("MediaProcessor", "读取源视频尺寸失败，回退到配置分辨率", e)
+            logger.w("MediaProcessor", "读取源视频尺寸失败，回退到设置宽度", e)
             null
         } finally {
             runCatching { retriever.release() }
@@ -894,7 +894,7 @@ class MediaProcessor(
         outputPath: String,
         gifskiConfig: AppConfig.GifskiConfig,
         ffmpegConfig: AppConfig.FFmpegConfig,
-        inputPath: String
+        outputWidth: Int
     ): List<String> {
         // GIF 播放速度：帧按 ffmpeg 的 fps 采样，gifski 的输出时间轴乘以速度倍率
         // GIF 帧间隔最小 1/100 秒，高于 50fps 会被播放器按 50fps 解释，这里直接钳制
@@ -905,8 +905,8 @@ class MediaProcessor(
         } else {
             String.format(Locale.US, "%.2f", effectiveFps)
         }
-        // 传实际目标宽度：既绕开 gifski 默认 800px 上限，又避免目标宽度被静默截断
-        val outputWidth = resolveOutputWidth(inputPath, ffmpegConfig)
+        // 传与 FFmpeg 缩放相同的生效宽度：既绕开 gifski 默认 800px 上限，
+        // 又避免目标宽度被静默截断
         val commandList = mutableListOf(
             gifskiPath,
             "--quality", gifskiConfig.quality.toString(),
@@ -930,7 +930,7 @@ class MediaProcessor(
         return commandList
     }
 
-    private fun buildBaseFilters(config: AppConfig.FFmpegConfig, inputPath: String): MutableList<String> {
+    private fun buildBaseFilters(config: AppConfig.FFmpegConfig, outputWidth: Int): MutableList<String> {
         val filters = mutableListOf<String>()
 
         val userCrop = buildUserCropFilter(config)
@@ -941,7 +941,7 @@ class MediaProcessor(
         }
 
         filters.add("fps=${config.fps}:round=near")
-        filters.add(buildScaleFilter(config, resolveOutputWidth(inputPath, config)))
+        filters.add(buildScaleFilter(config, outputWidth))
         filters.add("setsar=1:1")
         config.filters.colorAdjust?.let { color ->
             filters.add("eq=brightness=${color.brightness}:contrast=${color.contrast}:saturation=${color.saturation}:gamma=${color.gamma}")
@@ -987,7 +987,7 @@ class MediaProcessor(
         val filter = AppConfig.buildScaleFilterString(
             config.scaleAlgorithm, config.zscaleDither, outputWidth
         )
-        logger.i("MediaProcessor", "构建缩放滤镜: $filter, 分辨率设置: $outputWidth")
+        logger.i("MediaProcessor", "构建缩放滤镜: $filter, 生效输出宽度: $outputWidth")
         return filter
     }
 

@@ -476,7 +476,8 @@ class SettingsActivity : AppCompatActivity() {
             }
         })
 
-        // 原视频分辨率：开启后输出宽度按源视频（裁剪后）计算，手动分辨率滑块失效
+        // 原视频分辨率：开启后输出宽度按源视频（裁剪后）计算，最大输出宽度滑块失效；
+        // 未开启时滑块值是上限，实际输出不超过裁剪后源宽（小源不放大）
         switchUseOriginalResolution.setOnCheckedChangeListener { _, isChecked ->
             if (isLoadingSettings) return@setOnCheckedChangeListener
             appConfig = appConfig.copy(
@@ -1367,7 +1368,7 @@ class SettingsActivity : AppCompatActivity() {
         }
 
         tvResolutionValue.setOnClickListener {
-            showNumberInputDialog("输入分辨率", sliderResolution.value, 240f, 1080f, 40f, "%.0f", true) { value ->
+            showNumberInputDialog("输入最大输出宽度", sliderResolution.value, 240f, 1080f, 40f, "%.0f", true) { value ->
                 sliderResolution.value = value
                 appConfig = appConfig.copy(ffmpeg = appConfig.ffmpeg.copy(resolution = value.toInt()))
             }
