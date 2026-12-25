@@ -183,7 +183,10 @@ if [ ! -f "${ZIMG_PREFIX}/lib/libzimg.a" ]; then
   log "编译 zimg ${ZIMG_VERSION} 静态库（${ABI} / API ${API_LEVEL}）"
   # STL_LIBS 写进 zimg.pc 的 Libs.private：FFmpeg 以 --pkg-config-flags=--static
   # 读取时带上 NDK 的 libc++ 静态库，避免最终产物依赖 libc++_shared.so
-  # （该文件已从仓库删除，绝不能加回来）。末尾 -lm 不能省：zimg 用
+  # （该文件已从仓库删除，绝不能加回来）。libc++ 必须写 .a 全路径，
+  # 不能靠 -L sysroot/usr/lib/<triple> 找：该目录同时有静态 libc.a/libm.a，
+  # 链接器逐目录先找 .so 再找 .a，会把 libc/libm 也静态链入，产物变全静态
+  # （Build #11 实证 DT_NEEDED 为空，真机风险不接受）。末尾 -lm 不能省：zimg 用
   # modf/cos/nextafter 等数学函数，FFmpeg configure 的 pkg-config 探测
   # 链接不带 -lm 会报 undefined symbol 而误判 zimg 不存在（Build #9 实证）。
   # testapp/example/unit-test 默认关，这里显式写明防上游改默认值。
@@ -191,7 +194,7 @@ if [ ! -f "${ZIMG_PREFIX}/lib/libzimg.a" ]; then
     cd "${ZIMG_SRC_DIR}"
     CC="${CC}" CXX="${CXX}" AR="${AR}" RANLIB="${RANLIB}" STRIP="${STRIP}" \
     CFLAGS="-O3 -fPIC" CXXFLAGS="-O3 -fPIC" \
-    STL_LIBS="-lc++_static -lc++abi -lm" \
+    STL_LIBS="${SYSROOT}/usr/lib/${TARGET_TRIPLE}/libc++_static.a ${SYSROOT}/usr/lib/${TARGET_TRIPLE}/libc++abi.a -lm" \
     ./configure \
       --host="${TARGET_TRIPLE}" \
       --prefix="${ZIMG_PREFIX}" \
@@ -297,9 +300,9 @@ CONFIGURE_ARGS=(
   # -O3 为 FFmpeg 默认优化等级，这里显式写明；16KB 页对齐满足新设备要求。
   # -I/-L 指向自编 zimg（与 pkg-config 结果一致，双保险防 pkg-config 路径差异）。
   --extra-cflags="-O3 -I${ZIMG_PREFIX}/include -ffile-prefix-map=${SRC_DIR}=ffmpeg-src -Wdate-time"
-  # -L sysroot/usr/lib/<triple>：libc++_static.a/libc++abi.a 在该目录，
-  # clang C 驱动默认搜索路径不含它，缺了 pkg-config 链接测试会找不到 -lc++_static
-  --extra-ldflags="-L${ZIMG_PREFIX}/lib -L${SYSROOT}/usr/lib/${TARGET_TRIPLE} -Wl,-z,max-page-size=16384 -Wl,--build-id=none"
+  # 注意不要加 -L sysroot/usr/lib/<triple> 找 libc++_static：会连带把
+  # libc/libm 静态链入（见 STL_LIBS 处说明），libc++ 已写 .a 全路径。
+  --extra-ldflags="-L${ZIMG_PREFIX}/lib -Wl,-z,max-page-size=16384 -Wl,--build-id=none"
 )
 if [ "${ENABLE_LTO}" = "1" ]; then
   CONFIGURE_ARGS+=(--enable-lto)
@@ -346,7 +349,6 @@ printf '#include <zimg.h>\nint main(void){unsigned a,b;zimg_get_api_version(&a,&
   > "${WORK_DIR}/zimg-link-test.c"
 # shellcheck disable=SC2046
 if ! "${CC}" "${WORK_DIR}/zimg-link-test.c" -o "${WORK_DIR}/zimg-link-test" \
-      -L"${SYSROOT}/usr/lib/${TARGET_TRIPLE}" \
       $(pkg-config --static --cflags --libs zimg) \
       -L"${WORK_DIR}" -lpthread_atfork_stub -lm 2>"${WORK_DIR}/zimg-link-test.log"; then
   fail_with_log "zimg 链接自检失败" "${WORK_DIR}/zimg-link-test.log"
@@ -385,10 +387,17 @@ else
 fi
 grep -qx 'zscale' "${WORK_DIR}/ffmpeg.strings" \
   || die "产物中找不到 zscale 滤镜，libzimg 未正确编入"
-if [ -x "${READELF}" ] && "${READELF}" -d "${BUILD_DIR}/ffmpeg" | grep -q 'libc++_shared'; then
-  die "产物依赖 libc++_shared.so（应静态链 libc++），请检查 STL_LIBS/pkg-config --static"
+if [ -x "${READELF}" ]; then
+  "${READELF}" -d "${BUILD_DIR}/ffmpeg" > "${WORK_DIR}/ffmpeg.dynamic"
+  if grep -q 'libc++_shared' "${WORK_DIR}/ffmpeg.dynamic"; then
+    die "产物依赖 libc++_shared.so（应静态链 libc++），请检查 STL_LIBS/pkg-config --static"
+  fi
+  # 必须是动态链接 bionic（DT_NEEDED 含 libc.so）；全静态说明 -L 误加
+  # sysroot 静态库目录把 libc.a 链进来了（Build #11 实证），真机风险不接受。
+  grep -q 'Shared library: \[libc\.so\]' "${WORK_DIR}/ffmpeg.dynamic" \
+    || die "产物 DT_NEEDED 无 libc.so（疑似全静态链接），请检查 extra-ldflags 的 -L 路径"
 fi
-log "断言通过：zscale 已编入且无 libc++_shared 依赖"
+log "断言通过：zscale 已编入、无 libc++_shared 依赖、动态链接 libc"
 
 mkdir -p "$(dirname "${OUTPUT}")"
 install -m 0755 "${BUILD_DIR}/ffmpeg" "${OUTPUT}"
