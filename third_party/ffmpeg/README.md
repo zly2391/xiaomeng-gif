@@ -28,7 +28,10 @@ App 把它放在 `jniLibs/arm64-v8a/`，经 `ProcessBuilder` 从 `nativeLibraryD
   `be89390f13a5c9b2388ce0f44a5e89364a20c1c57ce46d382b1fcc3967057577`，脚本强制校验；
   graphengine 已并入 `src/zimg/graph`，无外部依赖）。构建脚本先交叉编译其静态库
   （arm64/API 21，关 testapp/example/unit-test），FFmpeg 再静态链入；C++ 运行时
-  用 NDK 的 `libc++_static` 静态链接，产物不依赖 `libc++_shared.so`。未修改 zimg 源码。
+  用 NDK 的 `libc++_static` 静态链接，产物不依赖 `libc++_shared.so`。注意
+  `libc++_static` 引用 API 23+ 的 `pthread_atfork`，脚本带一个运行时转发垫片
+  （API>=23 转发系统实现，API 21/22 返回 0；本程序不 fork，无影响），
+  否则 API 21 目标链接失败。未修改 zimg 源码。
 
 ## 构建方法
 

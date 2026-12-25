@@ -315,13 +315,38 @@ export PKG_CONFIG_LIBDIR="${ZIMG_PREFIX}/lib/pkgconfig"
 export PKG_CONFIG_PATH="${ZIMG_PREFIX}/lib/pkgconfig"
 command -v pkg-config >/dev/null 2>&1 || die "pkg-config 缺失（--enable-libzimg 需要），请先安装 pkg-config"
 log "pkg-config zimg: $(pkg-config --modversion zimg 2>&1) / $(pkg-config --static --cflags --libs zimg 2>&1)"
+# pthread_atfork 兼容垫片：NDK 的 libc++_static 引用 pthread_atfork（bionic
+# API 23+ 才有），目标 API 21 直接链接会报 undefined symbol。垫片在运行时
+# 用 dlsym(RTLD_NEXT) 转发到系统实现（API>=23 语义不变），API 21/22 上
+# 无系统实现则返回 0（不注册 fork 回调；本程序不 fork，libc++ 仅用它做
+# fork 后互斥量重置，无 fork 即无影响）。不用它就只能抬高 API 或改回
+# libc++_shared，两者都不接受。
+cat > "${WORK_DIR}/pthread_atfork_stub.c" <<'EOF'
+#define _GNU_SOURCE
+#include <dlfcn.h>
+typedef int (*pthread_atfork_fn)(void (*)(void), void (*)(void), void (*)(void));
+int pthread_atfork(void (*prepare)(void), void (*parent)(void), void (*child)(void)) {
+    static pthread_atfork_fn real_fn;
+    if (!real_fn) {
+        real_fn = (pthread_atfork_fn)dlsym(RTLD_NEXT, "pthread_atfork");
+        if (real_fn == pthread_atfork) real_fn = 0;
+    }
+    return real_fn ? real_fn(prepare, parent, child) : 0;
+}
+EOF
+"${CC}" -O2 -fPIC -c "${WORK_DIR}/pthread_atfork_stub.c" \
+  -o "${WORK_DIR}/pthread_atfork_stub.o"
+"${AR}" rcs "${WORK_DIR}/libpthread_atfork_stub.a" "${WORK_DIR}/pthread_atfork_stub.o"
+"${RANLIB}" "${WORK_DIR}/libpthread_atfork_stub.a"
+CONFIGURE_ARGS+=("--extra-libs=-L${WORK_DIR} -lpthread_atfork_stub")
 # 独立链接自检：与 FFmpeg configure 的 libzimg 探测等价，失败时错误行直接可见
 printf '#include <zimg.h>\nint main(void){unsigned a,b;zimg_get_api_version(&a,&b);return (int)a;}\n' \
   > "${WORK_DIR}/zimg-link-test.c"
 # shellcheck disable=SC2046
 if ! "${CC}" "${WORK_DIR}/zimg-link-test.c" -o "${WORK_DIR}/zimg-link-test" \
       -L"${SYSROOT}/usr/lib/${TARGET_TRIPLE}" \
-      $(pkg-config --static --cflags --libs zimg) -lm 2>"${WORK_DIR}/zimg-link-test.log"; then
+      $(pkg-config --static --cflags --libs zimg) \
+      -L"${WORK_DIR}" -lpthread_atfork_stub -lm 2>"${WORK_DIR}/zimg-link-test.log"; then
   fail_with_log "zimg 链接自检失败" "${WORK_DIR}/zimg-link-test.log"
 fi
 log "zimg 链接自检通过"
