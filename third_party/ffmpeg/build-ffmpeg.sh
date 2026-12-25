@@ -58,7 +58,7 @@ ZIMG_SRC_DIR="${WORK_DIR}/zimg-release-${ZIMG_VERSION}"
 ZIMG_PREFIX="${WORK_DIR}/zimg-install-${ABI}-api${API_LEVEL}"
 
 log() { printf '\n==> %s\n' "$*"; }
-die() { printf '错误：%s\n' "$*" >&2; exit 1; }
+die() { printf '错误：%s\n' "$*" >&2; echo "::error::$*"; exit 1; }
 # 失败时把关键日志以 GitHub Actions ::error:: 注解打出（无登录也能从
 # annotations 看到根因，不必翻完整日志）；本地运行时只是普通输出。
 fail_with_log() {
@@ -368,20 +368,23 @@ mkdir -p "${BUILD_DIR}"
 
 # ---------------------------------------------------------------- 编译与产物
 log "make -j${JOBS}"
-make -C "${BUILD_DIR}" -j"${JOBS}" ffmpeg
+make -C "${BUILD_DIR}" -j"${JOBS}" ffmpeg 2>&1 | tee "${WORK_DIR}/make.log" \
+  || fail_with_log "make 失败" "${WORK_DIR}/make.log"
 
 [ -f "${BUILD_DIR}/ffmpeg" ] || die "构建产物不存在：${BUILD_DIR}/ffmpeg"
 "${STRIP}" --strip-all "${BUILD_DIR}/ffmpeg"
 
 # 产物断言：zscale 必须真的编进去（滤镜名出现在二进制字符串中），
 # 且不得依赖 libc++_shared.so（zimg 的 C++ 运行时须静态链入）。
+# 先落临时文件再 grep：strings | grep -q 在 pipefail 下会因 grep 提前
+# 退出让 strings 吃 SIGPIPE，断言误报失败（Build #10 疑似此因）。
 if [ -x "${STRINGS}" ]; then
-  "${STRINGS}" "${BUILD_DIR}/ffmpeg" | grep -qx 'zscale' \
-    || die "产物中找不到 zscale 滤镜，libzimg 未正确编入"
+  "${STRINGS}" "${BUILD_DIR}/ffmpeg" > "${WORK_DIR}/ffmpeg.strings"
 else
-  strings "${BUILD_DIR}/ffmpeg" | grep -qx 'zscale' \
-    || die "产物中找不到 zscale 滤镜，libzimg 未正确编入"
+  strings "${BUILD_DIR}/ffmpeg" > "${WORK_DIR}/ffmpeg.strings"
 fi
+grep -qx 'zscale' "${WORK_DIR}/ffmpeg.strings" \
+  || die "产物中找不到 zscale 滤镜，libzimg 未正确编入"
 if [ -x "${READELF}" ] && "${READELF}" -d "${BUILD_DIR}/ffmpeg" | grep -q 'libc++_shared'; then
   die "产物依赖 libc++_shared.so（应静态链 libc++），请检查 STL_LIBS/pkg-config --static"
 fi
