@@ -5,17 +5,32 @@
         <item>100</item>
     </array>
 
-    <!-- 缩放算法 - 影响GIF清晰度和质量 -->
+    <!-- 缩放算法 15 档，顺序与 AppConfig.ScaleAlgorithm 枚举一致：
+         前 7 档 zscale（libzimg），后 8 档 swscale scale 回退 -->
     <string-array name="scale_algorithms">
         <item>zscale spline36 (极致)</item>
-        <item>lanczos (最佳质量)</item>
-        <item>spline (平滑高质量)</item>
-        <item>bicubic (平衡)</item>
-        <item>gauss (平滑)</item>
-        <item>sinc (锐利)</item>
-        <item>bilinear (快速)</item>
-        <item>area (快速)</item>
-        <item>neighbor (最快)</item>
+        <item>zscale spline64 (最锐)</item>
+        <item>zscale lanczos</item>
+        <item>zscale spline16</item>
+        <item>zscale bicubic</item>
+        <item>zscale bilinear (快速)</item>
+        <item>zscale point (像素)</item>
+        <item>scale lanczos (回退)</item>
+        <item>scale spline (回退)</item>
+        <item>scale bicubic (回退)</item>
+        <item>scale gauss (回退)</item>
+        <item>scale sinc (回退)</item>
+        <item>scale bilinear (回退)</item>
+        <item>scale area (回退)</item>
+        <item>scale neighbor (回退)</item>
+    </string-array>
+
+    <!-- zscale 抖动 4 档，顺序与 AppConfig.ZscaleDither 枚举一致 -->
+    <string-array name="zscale_dither">
+        <item>none (无)</item>
+        <item>ordered (有序)</item>
+        <item>random (随机)</item>
+        <item>error_diffusion (误差扩散)</item>
     </string-array>
 
     <!-- 宽高比选项 -->

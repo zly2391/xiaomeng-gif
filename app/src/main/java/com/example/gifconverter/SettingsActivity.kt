@@ -27,6 +27,7 @@ class SettingsActivity : AppCompatActivity() {
 
     // FFmpeg 配置视图
     private lateinit var spinnerScaleAlgo: Spinner
+    private lateinit var spinnerZscaleDither: Spinner
     private lateinit var spinnerAspectRatio: Spinner
     private lateinit var sliderFps: Slider
     private lateinit var sliderResolution: Slider
@@ -235,6 +236,7 @@ class SettingsActivity : AppCompatActivity() {
     private fun initViews() {
         // FFmpeg 配置视图
         spinnerScaleAlgo = findViewById(R.id.spinner_scale_algo)
+        spinnerZscaleDither = findViewById(R.id.spinner_zscale_dither)
         spinnerAspectRatio = findViewById(R.id.spinner_aspect_ratio)
         sliderFps = findViewById(R.id.slider_fps)
         sliderResolution = findViewById(R.id.slider_resolution)
@@ -369,21 +371,42 @@ class SettingsActivity : AppCompatActivity() {
                 logger.d("SettingsActivity", "Spinner item selected: $position")
                 appConfig = appConfig.copy(
                     ffmpeg = appConfig.ffmpeg.copy(
-                        scaleAlgorithm = when (position) {
-                            0 -> AppConfig.FFmpegConfig.ScaleAlgorithm.ZSCALE_SPLINE36
-                            1 -> AppConfig.FFmpegConfig.ScaleAlgorithm.LANCZOS
-                            2 -> AppConfig.FFmpegConfig.ScaleAlgorithm.SPLINE
-                            3 -> AppConfig.FFmpegConfig.ScaleAlgorithm.BICUBIC
-                            4 -> AppConfig.FFmpegConfig.ScaleAlgorithm.GAUSS
-                            5 -> AppConfig.FFmpegConfig.ScaleAlgorithm.SINC
-                            6 -> AppConfig.FFmpegConfig.ScaleAlgorithm.BILINEAR
-                            7 -> AppConfig.FFmpegConfig.ScaleAlgorithm.AREA
-                            8 -> AppConfig.FFmpegConfig.ScaleAlgorithm.NEAREST
-                            else -> AppConfig.FFmpegConfig.ScaleAlgorithm.LANCZOS
-                        }
+                        // 顺序与 arrays.xml scale_algorithms / 枚举声明一致（15 档）
+                        scaleAlgorithm = AppConfig.FFmpegConfig.ScaleAlgorithm.values()
+                            .getOrElse(position) {
+                                AppConfig.FFmpegConfig.ScaleAlgorithm.ZSCALE_SPLINE36
+                            }
                     )
                 )
                 logger.d("SettingsActivity", "Scale algorithm set to: ${appConfig.ffmpeg.scaleAlgorithm}")
+            }
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+        }
+
+        // zscale 抖动（仅 zscale 算法档生效）
+        try {
+            val ditherAdapter = ArrayAdapter.createFromResource(
+                this,
+                R.array.zscale_dither,
+                android.R.layout.simple_spinner_item
+            )
+            ditherAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+            spinnerZscaleDither.adapter = ditherAdapter
+        } catch (e: Exception) {
+            logger.e("SettingsActivity", "Error setting zscale dither spinner adapter", e)
+        }
+
+        spinnerZscaleDither.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: android.view.View?, position: Int, id: Long) {
+                if (isLoadingSettings) return
+                appConfig = appConfig.copy(
+                    ffmpeg = appConfig.ffmpeg.copy(
+                        // 顺序与 arrays.xml zscale_dither / 枚举声明一致（4 档）
+                        zscaleDither = AppConfig.FFmpegConfig.ZscaleDither.values()
+                            .getOrElse(position) { AppConfig.FFmpegConfig.ZscaleDither.NONE }
+                    )
+                )
+                logger.d("SettingsActivity", "Zscale dither set to: ${appConfig.ffmpeg.zscaleDither}")
             }
             override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
         }
@@ -1026,7 +1049,9 @@ class SettingsActivity : AppCompatActivity() {
                 quality = 70,
                 motionQuality = 70,
                 lossyQuality = 70,
-                fastMode = true
+                fastMode = true,
+                scaleAlgorithm = AppConfig.FFmpegConfig.ScaleAlgorithm.ZSCALE_BILINEAR,
+                zscaleDither = AppConfig.FFmpegConfig.ZscaleDither.NONE
             )
         }
         btnPresetStandard.setOnClickListener {
@@ -1036,7 +1061,9 @@ class SettingsActivity : AppCompatActivity() {
                 quality = 90,
                 motionQuality = 100,
                 lossyQuality = 100,
-                fastMode = false
+                fastMode = false,
+                scaleAlgorithm = AppConfig.FFmpegConfig.ScaleAlgorithm.ZSCALE_SPLINE16,
+                zscaleDither = AppConfig.FFmpegConfig.ZscaleDither.NONE
             )
         }
         btnPresetHigh.setOnClickListener {
@@ -1046,7 +1073,9 @@ class SettingsActivity : AppCompatActivity() {
                 quality = 100,
                 motionQuality = 100,
                 lossyQuality = 100,
-                fastMode = false
+                fastMode = false,
+                scaleAlgorithm = AppConfig.FFmpegConfig.ScaleAlgorithm.ZSCALE_SPLINE36,
+                zscaleDither = AppConfig.FFmpegConfig.ZscaleDither.ORDERED
             )
         }
         // 极致画质：zscale spline36 + 640 宽 + Gifski 全满，
@@ -1060,6 +1089,7 @@ class SettingsActivity : AppCompatActivity() {
                 lossyQuality = 100,
                 fastMode = false,
                 scaleAlgorithm = AppConfig.FFmpegConfig.ScaleAlgorithm.ZSCALE_SPLINE36,
+                zscaleDither = AppConfig.FFmpegConfig.ZscaleDither.ERROR_DIFFUSION,
                 autoFpsFromSource = true
             )
         }
@@ -1078,6 +1108,7 @@ class SettingsActivity : AppCompatActivity() {
         lossyQuality: Int,
         fastMode: Boolean,
         scaleAlgorithm: AppConfig.FFmpegConfig.ScaleAlgorithm? = null,
+        zscaleDither: AppConfig.FFmpegConfig.ZscaleDither? = null,
         autoFpsFromSource: Boolean = false
     ) {
         appConfig = appConfig.copy(
@@ -1085,6 +1116,7 @@ class SettingsActivity : AppCompatActivity() {
                 fps = fps,
                 resolution = resolution,
                 scaleAlgorithm = scaleAlgorithm ?: appConfig.ffmpeg.scaleAlgorithm,
+                zscaleDither = zscaleDither ?: appConfig.ffmpeg.zscaleDither,
                 autoFpsFromSource = autoFpsFromSource
             ),
             gifski = appConfig.gifski.copy(
@@ -1101,18 +1133,11 @@ class SettingsActivity : AppCompatActivity() {
     private fun loadSettings() {
         isLoadingSettings = true
         // 缩放算法
-        val scaleAlgorithmIndex = when (appConfig.ffmpeg.scaleAlgorithm) {
-            AppConfig.FFmpegConfig.ScaleAlgorithm.ZSCALE_SPLINE36 -> 0
-            AppConfig.FFmpegConfig.ScaleAlgorithm.LANCZOS -> 1
-            AppConfig.FFmpegConfig.ScaleAlgorithm.SPLINE -> 2
-            AppConfig.FFmpegConfig.ScaleAlgorithm.BICUBIC -> 3
-            AppConfig.FFmpegConfig.ScaleAlgorithm.GAUSS -> 4
-            AppConfig.FFmpegConfig.ScaleAlgorithm.SINC -> 5
-            AppConfig.FFmpegConfig.ScaleAlgorithm.BILINEAR -> 6
-            AppConfig.FFmpegConfig.ScaleAlgorithm.AREA -> 7
-            AppConfig.FFmpegConfig.ScaleAlgorithm.NEAREST -> 8
-        }
-        spinnerScaleAlgo.setSelection(scaleAlgorithmIndex)
+        // 枚举 ordinal 与 arrays.xml 顺序一致
+        spinnerScaleAlgo.setSelection(appConfig.ffmpeg.scaleAlgorithm.ordinal)
+
+        // zscale 抖动
+        spinnerZscaleDither.setSelection(appConfig.ffmpeg.zscaleDither.ordinal)
 
         // 宽高比
         val aspectRatioIndex = when (appConfig.ffmpeg.aspectRatio) {

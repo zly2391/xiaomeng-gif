@@ -982,18 +982,11 @@ class MediaProcessor(
     }
 
     private fun buildScaleFilter(config: AppConfig.FFmpegConfig, outputWidth: Int): String {
-        val filterName = config.scaleAlgorithm.filterName
-        // 不强制色彩范围转换：保持源本身的 range/primaries/transfer/matrix，
-        // 由 yuv4mpegpipe 头部透传，下游按同样的假设还原，避免明暗被压偏。
-        // zscale 的 range/primaries/transfer/matrix 默认均为 "input"（同输入），
-        // 这里显式写 rangein=input:range=input 锁定透传语义，不改写元数据
-        val filter = if (
-            config.scaleAlgorithm == AppConfig.FFmpegConfig.ScaleAlgorithm.ZSCALE_SPLINE36
-        ) {
-            "zscale=w=$outputWidth:h=-2:filter=$filterName:rangein=input:range=input"
-        } else {
-            "scale=w=$outputWidth:h=-2:flags=$filterName"
-        }
+        // 拼串在 AppConfig.buildScaleFilterString（纯函数可单测）：
+        // zscale 档带抖动并锁定 range 透传，swscale 档保持原 flags 串
+        val filter = AppConfig.buildScaleFilterString(
+            config.scaleAlgorithm, config.zscaleDither, outputWidth
+        )
         logger.i("MediaProcessor", "构建缩放滤镜: $filter, 分辨率设置: $outputWidth")
         return filter
     }

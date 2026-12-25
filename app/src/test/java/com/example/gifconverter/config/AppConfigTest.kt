@@ -196,4 +196,84 @@ class AppConfigTest {
         assertEquals(12, AppConfig.divisorFps(12f))
         assertEquals(1, AppConfig.divisorFps(0.5f))
     }
+
+    @Test
+    fun scaleAlgorithmsAre15InOrderWith7Zscale() {
+        val all = AppConfig.FFmpegConfig.ScaleAlgorithm.values()
+        assertEquals(15, all.size)
+        assertEquals(
+            listOf(
+                "spline36", "spline64", "lanczos", "spline16", "bicubic",
+                "bilinear", "point",
+                "lanczos", "spline", "bicubic", "gauss", "sinc",
+                "bilinear", "area", "neighbor"
+            ),
+            all.map { it.filterName }
+        )
+        assertEquals(7, all.count { it.isZscale })
+        assertTrue(all.take(7).all { it.isZscale })
+        assertTrue(all.drop(7).none { it.isZscale })
+        // 既有枚举名不得改名（持久化按 name 存）
+        assertEquals(
+            AppConfig.FFmpegConfig.ScaleAlgorithm.ZSCALE_SPLINE36,
+            AppConfig.FFmpegConfig.ScaleAlgorithm.valueOf("ZSCALE_SPLINE36")
+        )
+        assertEquals(
+            AppConfig.FFmpegConfig.ScaleAlgorithm.NEAREST,
+            AppConfig.FFmpegConfig.ScaleAlgorithm.valueOf("NEAREST")
+        )
+    }
+
+    @Test
+    fun zscaleDitherHas4Modes() {
+        val all = AppConfig.FFmpegConfig.ZscaleDither.values()
+        assertEquals(4, all.size)
+        assertEquals(
+            listOf("none", "ordered", "random", "error_diffusion"),
+            all.map { it.filterName }
+        )
+    }
+
+    @Test
+    fun buildScaleFilterStringForZscaleIncludesDitherAndRangePassthrough() {
+        assertEquals(
+            "zscale=w=640:h=-2:filter=spline36:dither=error_diffusion" +
+                ":rangein=input:range=input",
+            AppConfig.buildScaleFilterString(
+                AppConfig.FFmpegConfig.ScaleAlgorithm.ZSCALE_SPLINE36,
+                AppConfig.FFmpegConfig.ZscaleDither.ERROR_DIFFUSION,
+                640
+            )
+        )
+        assertEquals(
+            "zscale=w=240:h=-2:filter=bilinear:dither=none:rangein=input:range=input",
+            AppConfig.buildScaleFilterString(
+                AppConfig.FFmpegConfig.ScaleAlgorithm.ZSCALE_BILINEAR,
+                AppConfig.FFmpegConfig.ZscaleDither.NONE,
+                240
+            )
+        )
+    }
+
+    @Test
+    fun buildScaleFilterStringForSwscaleKeepsFlagsAndIgnoresDither() {
+        assertEquals(
+            "scale=w=480:h=-2:flags=lanczos",
+            AppConfig.buildScaleFilterString(
+                AppConfig.FFmpegConfig.ScaleAlgorithm.LANCZOS,
+                AppConfig.FFmpegConfig.ZscaleDither.ERROR_DIFFUSION,
+                480
+            )
+        )
+    }
+
+    @Test
+    fun defaultScaleAlgorithmIsZscaleSpline36AndDitherNone() {
+        val ffmpeg = AppConfig().ffmpeg
+        assertEquals(
+            AppConfig.FFmpegConfig.ScaleAlgorithm.ZSCALE_SPLINE36,
+            ffmpeg.scaleAlgorithm
+        )
+        assertEquals(AppConfig.FFmpegConfig.ZscaleDither.NONE, ffmpeg.zscaleDither)
+    }
 }

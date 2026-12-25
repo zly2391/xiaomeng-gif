@@ -18,7 +18,9 @@ data class AppConfig(
         val resolution: Int = 480,
         val useOriginalResolution: Boolean = false,
         val threads: Int = 4,
-        val scaleAlgorithm: ScaleAlgorithm = ScaleAlgorithm.LANCZOS,
+        val scaleAlgorithm: ScaleAlgorithm = ScaleAlgorithm.ZSCALE_SPLINE36,
+        // zscale（libzimg）抖动方式，仅 zscale 档生效；swscale 档忽略
+        val zscaleDither: ZscaleDither = ZscaleDither.NONE,
         // 极致画质预设开启：转换时按源帧率整除选取输出帧率（上限 24），
         // fps 字段此时只是占位/回退值；手动拖动帧率滑杆会关闭此项
         val autoFpsFromSource: Boolean = false,
@@ -37,18 +39,36 @@ data class AppConfig(
             RATIO_9_16("9:16", "9:16"),
             RATIO_3_4("3:4", "3:4")
         }
-        enum class ScaleAlgorithm(val filterName: String) {
-            // zscale（libzimg）spline36，filterName 为 zscale 的 filter 参数；
-            // 其余为 swscale scale 的 flags 参数，作回退保留
-            ZSCALE_SPLINE36("spline36"),
-            LANCZOS("lanczos"),
-            SPLINE("spline"),
-            BICUBIC("bicubic"),
-            GAUSS("gauss"),
-            SINC("sinc"),
-            BILINEAR("bilinear"),
-            AREA("area"),
-            NEAREST("neighbor")
+        /**
+         * 缩放算法共 15 档，顺序与 arrays.xml 的 scale_algorithms 一一对应：
+         * 前 7 档为 zscale（libzimg），filterName 为 zscale 的 filter 参数；
+         * 后 8 档为 swscale scale 的 flags 参数，作回退保留。
+         * 枚举名已持久化（按 name 存），不得改名。
+         */
+        enum class ScaleAlgorithm(val filterName: String, val isZscale: Boolean) {
+            ZSCALE_SPLINE36("spline36", true),
+            ZSCALE_SPLINE64("spline64", true),
+            ZSCALE_LANCZOS("lanczos", true),
+            ZSCALE_SPLINE16("spline16", true),
+            ZSCALE_BICUBIC("bicubic", true),
+            ZSCALE_BILINEAR("bilinear", true),
+            ZSCALE_POINT("point", true),
+            LANCZOS("lanczos", false),
+            SPLINE("spline", false),
+            BICUBIC("bicubic", false),
+            GAUSS("gauss", false),
+            SINC("sinc", false),
+            BILINEAR("bilinear", false),
+            AREA("area", false),
+            NEAREST("neighbor", false)
+        }
+
+        /** zscale 抖动方式，filterName 为 zscale 的 dither 参数；枚举名已持久化，不得改名 */
+        enum class ZscaleDither(val filterName: String) {
+            NONE("none"),
+            ORDERED("ordered"),
+            RANDOM("random"),
+            ERROR_DIFFUSION("error_diffusion")
         }
 
         data class FilterConfig(
@@ -216,6 +236,7 @@ data class AppConfig(
         private const val KEY_FFMPEG_THREADS = "ffmpeg_threads"
         private const val KEY_FFMPEG_AUTO_FPS = "ffmpeg_auto_fps_from_source"
         private const val KEY_FFMPEG_SCALE_ALGORITHM = "ffmpeg_scale_algorithm"
+        private const val KEY_FFMPEG_ZSCALE_DITHER = "ffmpeg_zscale_dither"
         private const val KEY_FFMPEG_ASPECT_RATIO = "ffmpeg_aspect_ratio"
         
         // 降噪滤镜配置键
@@ -311,6 +332,23 @@ data class AppConfig(
         }
 
         /**
+         * 拼缩放滤镜串（纯函数，供 MediaProcessor 调用与单测）：
+         * - zscale 档：显式 rangein=input:range=input 锁定色彩范围透传，
+         *   不改写 primaries/transfer/matrix（默认同为 input），避免明暗被压偏；
+         * - swscale 档：保持原 scale flags 串不变，抖动设置不生效。
+         */
+        fun buildScaleFilterString(
+            algorithm: FFmpegConfig.ScaleAlgorithm,
+            dither: FFmpegConfig.ZscaleDither,
+            width: Int
+        ): String = if (algorithm.isZscale) {
+            "zscale=w=$width:h=-2:filter=${algorithm.filterName}" +
+                ":dither=${dither.filterName}:rangein=input:range=input"
+        } else {
+            "scale=w=$width:h=-2:flags=${algorithm.filterName}"
+        }
+
+        /**
          * 从 SharedPreferences 加载配置
          */
         fun fromPrefs(prefs: SharedPreferences): AppConfig {
@@ -322,10 +360,18 @@ data class AppConfig(
                 autoFpsFromSource = prefs.getBoolean(KEY_FFMPEG_AUTO_FPS, false),
                 scaleAlgorithm = try {
                     FFmpegConfig.ScaleAlgorithm.valueOf(
-                        prefs.getString(KEY_FFMPEG_SCALE_ALGORITHM, "LANCZOS") ?: "LANCZOS"
+                        prefs.getString(KEY_FFMPEG_SCALE_ALGORITHM, "ZSCALE_SPLINE36")
+                            ?: "ZSCALE_SPLINE36"
                     )
                 } catch (e: IllegalArgumentException) {
-                    FFmpegConfig.ScaleAlgorithm.LANCZOS
+                    FFmpegConfig.ScaleAlgorithm.ZSCALE_SPLINE36
+                },
+                zscaleDither = try {
+                    FFmpegConfig.ZscaleDither.valueOf(
+                        prefs.getString(KEY_FFMPEG_ZSCALE_DITHER, "NONE") ?: "NONE"
+                    )
+                } catch (e: IllegalArgumentException) {
+                    FFmpegConfig.ZscaleDither.NONE
                 },
                 aspectRatio = try {
                     FFmpegConfig.AspectRatio.valueOf(
@@ -419,6 +465,7 @@ data class AppConfig(
         editor.putInt(KEY_FFMPEG_THREADS, ffmpeg.threads)
         editor.putBoolean(KEY_FFMPEG_AUTO_FPS, ffmpeg.autoFpsFromSource)
         editor.putString(KEY_FFMPEG_SCALE_ALGORITHM, ffmpeg.scaleAlgorithm.name)
+        editor.putString(KEY_FFMPEG_ZSCALE_DITHER, ffmpeg.zscaleDither.name)
         editor.putString(KEY_FFMPEG_ASPECT_RATIO, ffmpeg.aspectRatio.name)
         
         // 保存降噪滤镜配置

@@ -40,6 +40,7 @@
     <string name="settings_ffmpeg_section">FFmpeg 设置</string>
     <string name="settings_ffmpeg_section_desc">影响视频帧提取质量和速度</string>
     <string name="settings_scale_algorithm">缩放算法</string>
+    <string name="settings_zscale_dither">zscale 抖动</string>
     <string name="settings_output_aspect">输出宽高比</string>
     <string name="settings_threads">滤镜线程数</string>
     <string name="settings_frame_rate">帧率</string>
