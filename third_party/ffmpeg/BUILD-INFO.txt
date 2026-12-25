@@ -47,14 +47,14 @@ Configure args:
   --enable-decoder=h264,hevc,vp8,vp9,av1,vvc,mpeg4,mpeg2video,mpeg1video,mjpeg,h263,flv,vp6f,vc1,wmv3,theora,prores,dnxhd,gif,png,qtrle,cinepak,rawvideo
   --enable-parser=h264,hevc,vp8,vp9,av1,vvc,mpeg4video,mpegvideo,mjpeg,vc1,aac,ac3,mpegaudio,opus,vorbis,flac
   --enable-muxer=yuv4mpegpipe
-  --enable-encoder=rawvideo
+  --enable-encoder=wrapped_avframe
   --enable-bsf=extract_extradata,av1_frame_merge,vp9_superframe,null
   --enable-filter=buffer,buffersink,format,null,trim,setpts,fps,concat,crop,scale,setsar,transpose,hflip,vflip,eq,hue,colorchannelmixer,hqdn3d,unsharp,deband,gradfun
   --extra-cflags=-O3 -ffile-prefix-map=/home/runner/work/xiaomeng-gif/xiaomeng-gif/third_party/ffmpeg/build/ffmpeg-9.1=ffmpeg-src -Wdate-time
   --extra-ldflags=-Wl,-z,max-page-size=16384 -Wl,--build-id=none
 Output: app/src/main/jniLibs/arm64-v8a/libffmpeg.so
-Output size: 8207576 bytes
-Output SHA256: e5e2e56a695dd4bfea38606537af15dba210ed2057c363b7aecc0438c1e2fa86
+Output size: 8207912 bytes
+Output SHA256: 63f064081087193dbf6ef461196f205d05747d940102eea5802a8d821200d4c3
 DT_NEEDED:
   libm.so
   libz.so
