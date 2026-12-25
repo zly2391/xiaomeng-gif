@@ -63,7 +63,7 @@ ANDROID_NDK_HOME=/path/to/ndk/30.0.16248370 ./third_party/ffmpeg/build-ffmpeg.sh
 --enable-decoder=h264,hevc,vp8,vp9,av1,vvc,mpeg4,mpeg2video,mpeg1video,mjpeg,h263,flv,vp6f,vc1,wmv3,theora,prores,dnxhd,gif,png,qtrle,cinepak,rawvideo
 --enable-parser=h264,hevc,vp8,vp9,av1,vvc,mpeg4video,mpegvideo,mjpeg,vc1,aac,ac3,mpegaudio,opus,vorbis,flac
 --enable-muxer=yuv4mpegpipe
---enable-encoder=rawvideo
+--enable-encoder=wrapped_avframe
 --enable-bsf=extract_extradata,av1_frame_merge,vp9_superframe,null
 --enable-filter=buffer,buffersink,format,null,trim,setpts,fps,concat,crop,scale,setsar,transpose,hflip,vflip,eq,hue,colorchannelmixer,hqdn3d,unsharp,deband,gradfun
 --extra-cflags="-O3 -ffile-prefix-map=... -Wdate-time"
@@ -96,7 +96,7 @@ hqdn3d → unsharp → deband → gradfun`。选片入口是 `video/*`，任意�
 | | `prores` | iPhone ProRes mov，手机场景真实存在 |
 | | `dnxhd,theora,gif,rawvideo` | 专业/ogg/动图/未压缩 avi，小众但便宜 |
 | 解析器 | `h264,hevc,vp9,av1,vvc,mpeg4video,mpegvideo,mjpeg,vc1` | mpegts 等裸流补帧边界；容器内多不依赖，保留作保险 |
-| 输出 | `yuv4mpegpipe` muxer + `rawvideo` encoder | 代码 `-f yuv4mpegpipe -` 管道喂 gifski 的唯一输出 |
+| 输出 | `yuv4mpegpipe` muxer + `wrapped_avframe` encoder | 代码 `-f yuv4mpegpipe -` 管道喂 gifski 的唯一输出。注意该 muxer 的默认视频编码器是 `wrapped_avframe` 而非 `rawvideo`，代码未传 `-c:v`，漏启用会报 "Encoder not found"（退出码 8，2026-12-25 真机实证后修正）；`rawvideo` 只保留 decoder |
 | BSF | `extract_extradata,av1_frame_merge,null` | 个别容器 extradata 转换保险，体积可忽略 |
 | 滤镜 | 代码所用全部：`trim,setpts,fps,concat,crop,scale,setsar,eq,hue,colorchannelmixer,hqdn3d,unsharp,deband,gradfun` | 与命令拼装逐项对应 |
 | | `transpose,hflip,vflip` | 代码里没有，但 ffmpeg CLI autorotate 会自动插入处理竖屏旋转/镜像元数据，缺了竖屏视频会横过来 |

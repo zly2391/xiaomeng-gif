@@ -170,9 +170,13 @@ CONFIGURE_ARGS=(
   --enable-decoder=h264,hevc,vp8,vp9,av1,vvc,mpeg4,mpeg2video,mpeg1video,mjpeg,h263,flv,vp6f,vc1,wmv3,theora,prores,dnxhd,gif,png,qtrle,cinepak,rawvideo
   # 解析器：主要为 mpegts 等裸流场景补帧边界/extradata，容器内场景多不依赖
   --enable-parser=h264,hevc,vp8,vp9,av1,vvc,mpeg4video,mpegvideo,mjpeg,vc1,aac,ac3,mpegaudio,opus,vorbis,flac
-  # 输出：yuv4mpegpipe muxer + rawvideo encoder（代码 -f yuv4mpegpipe - 管道喂 gifski）
+  # 输出：yuv4mpegpipe muxer + wrapped_avframe encoder（代码 -f yuv4mpegpipe - 管道喂 gifski）
+  # 注意：yuv4mpegpipe 的默认视频编码器是 wrapped_avframe（libavformat/yuv4mpegenc.c
+  # .video_codec = AV_CODEC_ID_WRAPPED_AVFRAME），不是 rawvideo；代码未传 -c:v，
+  # 只启用 rawvideo encoder 会报 "Encoder not found"（退出码 8，2026-12-25 真机实证）。
+  # rawvideo encoder 无其他用途，不启用；rawvideo decoder 仍保留（未压缩 avi 等输入）。
   --enable-muxer=yuv4mpegpipe
-  --enable-encoder=rawvideo
+  --enable-encoder=wrapped_avframe
   --enable-bsf=extract_extradata,av1_frame_merge,vp9_superframe,null
   # 滤镜：代码实际用到的全部 + CLI 自动插入的 transpose/hflip/vflip（autorotate
   # 处理竖屏旋转元数据，代码里看不到但缺了竖屏视频会横过来）+ 图基础设施
