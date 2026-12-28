@@ -19,7 +19,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.ScrubbingModeParameters
 import com.example.gifconverter.Logger
 import com.example.gifconverter.R
 import kotlinx.coroutines.CancellationException
@@ -144,7 +146,10 @@ class VideoEditorActivity : AppCompatActivity() {
 
     private val handler = Handler(Looper.getMainLooper())
     private var isDragging = false
-    private var wasPlayingBeforeDrag = false
+    // 拖动会话状态机：与 ExoPlayer scrubbing mode 同步开关（见 ScrubbingState.kt）
+    private val scrubSession = ScrubSession()
+    // 本次拖动中 STATE_BUFFERING 次数，真机对比 scrubbing 前后 seek 往返
+    private var scrubBufferingCount = 0
     private var isFullscreen = false
     // 源视频单帧时长（毫秒），用于把拖动/分割位置对齐到真实帧
     private var frameDurationMs = 33L
@@ -152,9 +157,6 @@ class VideoEditorActivity : AppCompatActivity() {
     private var frameTimestampsMs = LongArray(0)
     private val maxFrameSamples = 120_000
     
-    // 延迟 seek 机制 - 避免拖动时画面抖动
-    private var pendingSeekPosition: Long = -1L
-    private var isSeekScheduled = false
     // 打开编辑器时传入的剪辑范围，加载视频信息后需要恢复（避免被 initWithVideo 覆盖）
     private var pendingStartMs: Long = 0L
     private var pendingEndMs: Long = 0L
@@ -168,7 +170,6 @@ class VideoEditorActivity : AppCompatActivity() {
     private var restoreAutoPlay = false
     // onPause 暂停前是否在播（onSaveInstanceState 在 onPause 之后调用）
     private var wasPlayingBeforePause = false
-    private val seekDelayMs = 16L  // 16ms 延迟，约60fps，确保预览流畅
 
     // 帧精确同步的更新频率（约60fps）
     private val updateTimelineRunnable = object : Runnable {
@@ -182,17 +183,6 @@ class VideoEditorActivity : AppCompatActivity() {
         }
     }
     
-    // 延迟 seek 的 Runnable - Media3 使用 Long 类型的 position
-    private val delayedSeekRunnable = Runnable {
-        isSeekScheduled = false
-        if (pendingSeekPosition >= 0 && exoPlayer != null) {
-            // 无论播放状态如何，都执行 seek 以显示预览
-            seekToComposition(pendingSeekPosition)
-            pendingSeekPosition = -1L
-        }
-    }
-
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         
@@ -293,6 +283,8 @@ class VideoEditorActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        // 拖动中切后台/旋转：先关 scrubbing，避免解码器保持高工作速率
+        cancelScrubbing("onPause")
         wasPlayingBeforePause = isPlaying
         // 恢复后尚未首次就绪就切到后台：取消自动播放，避免后台出声/播放
         if (isFirstPrepared) {
@@ -305,6 +297,7 @@ class VideoEditorActivity : AppCompatActivity() {
 
     override fun onStop() {
         super.onStop()
+        cancelScrubbing("onStop")
         // 停止播放但保留播放器实例（配置变更时可快速恢复）
         exoPlayer?.pause()
         isPlaying = false
@@ -413,48 +406,38 @@ class VideoEditorActivity : AppCompatActivity() {
             override fun onTimelineScroll(positionMs: Float) {
                 currentPositionMs = positionMs.toLong()
                 updateTimeDisplay()
-                
-                // 拖动时使用延迟 seek，避免频繁调用导致卡顿
-                // currentPositionMs 是合成时间轴时间，seek 时按片段定位
-                if (isDragging && exoPlayer != null) {
-                    pendingSeekPosition = currentPositionMs
-                    
-                    // 如果已经有延迟 seek 在等待，取消它并重新开始计时
-                    if (isSeekScheduled) {
-                        handler.removeCallbacks(delayedSeekRunnable)
-                    }
-                    
-                    isSeekScheduled = true
-                    handler.postDelayed(delayedSeekRunnable, 16)  // 16ms 延迟，约60fps
+
+                // 拖动中直接 seek（官方 scrubbing 用法）：频繁 seek 由
+                // ExoPlayer 内部合并，过时 seek 被丢弃，不再本地防抖延迟
+                if (isDragging && exoPlayer != null && scrubSession.recordSeek()) {
+                    seekToComposition(currentPositionMs)
                 }
             }
 
             override fun onDraggingStart() {
                 isDragging = true
-                wasPlayingBeforeDrag = isPlaying
                 handler.removeCallbacks(updateTimelineRunnable)
-                exoPlayer?.pause()
+                beginScrubbing()
             }
 
             override fun onDraggingEnd() {
                 isDragging = false
-                
-                // 取消任何延迟的 seek
-                if (isSeekScheduled) {
-                    handler.removeCallbacks(delayedSeekRunnable)
-                    isSeekScheduled = false
-                }
-                
+
                 // 松手后对齐到真实帧，保证预览帧与导出帧一致
                 currentPositionMs = snapCompositionToFrame(currentPositionMs)
                 timelineView.setCurrentPosition(currentPositionMs)
                 updateTimeDisplay()
 
-                // 立即 seek 到最终位置（合成时间轴）
+                // 先关 scrubbing 再做最终精确 seek（拖动容差不影响落点帧），
+                // 拖动前在播的恢复播放、暂停的保持暂停
+                val resumePlaying = endScrubbing()
                 exoPlayer?.let { player ->
                     seekToComposition(currentPositionMs)
-
-                    if (wasPlayingBeforeDrag) {
+                    logger.i(
+                        "VideoEditor",
+                        "scrubbing 结束: 最终定位 ${currentPositionMs}ms, 恢复播放=$resumePlaying"
+                    )
+                    if (resumePlaying) {
                         player.play()
                         handler.post(updateTimelineRunnable)
                     }
@@ -603,6 +586,7 @@ class VideoEditorActivity : AppCompatActivity() {
         }
     }
 
+    @OptIn(UnstableApi::class)
     private fun prepareVideo() {
         val uri = videoUri ?: run {
             logger.e("VideoEditor", "视频地址无效")
@@ -638,8 +622,10 @@ class VideoEditorActivity : AppCompatActivity() {
                 // 设置音量（编辑时静音）
                 volume = 0f
 
-                // 显式使用精确 seek，避免停在关键帧而非目标帧
+                // 显式使用精确 seek，避免停在关键帧而非目标帧；
+                // 拖动时由 scrubbing mode 的容差覆盖，松手后恢复精确
                 setSeekParameters(androidx.media3.exoplayer.SeekParameters.EXACT)
+                configureScrubbingParameters(this)
                 
                 // 准备媒体源 - 每个片段一个裁剪后的 MediaItem，预览效果与分割/删除后的输出一致
                 setMediaItems(buildMediaItems(uri))
@@ -673,6 +659,7 @@ class VideoEditorActivity : AppCompatActivity() {
                                 logger.d("VideoEditor", "播放器空闲")
                             }
                             Player.STATE_BUFFERING -> {
+                                if (scrubSession.isActive) scrubBufferingCount++
                                 logger.d("VideoEditor", "视频缓冲中...")
                             }
                             Player.STATE_READY -> {
@@ -754,23 +741,100 @@ class VideoEditorActivity : AppCompatActivity() {
         val containerAspectRatio = containerWidth.toFloat() / containerHeight.toFloat()
         
         val params = surfaceView.layoutParams as RelativeLayout.LayoutParams
-        
+
+        val newWidth: Int
+        val newHeight: Int
         if (videoAspectRatio > containerAspectRatio) {
             // 视频更宽，以宽度为准
-            params.width = ViewGroup.LayoutParams.MATCH_PARENT
-            params.height = (containerWidth / videoAspectRatio).toInt()
+            newWidth = ViewGroup.LayoutParams.MATCH_PARENT
+            newHeight = (containerWidth / videoAspectRatio).toInt()
         } else {
             // 视频更高，以高度为准
-            params.width = (containerHeight * videoAspectRatio).toInt()
-            params.height = ViewGroup.LayoutParams.MATCH_PARENT
+            newWidth = (containerHeight * videoAspectRatio).toInt()
+            newHeight = ViewGroup.LayoutParams.MATCH_PARENT
         }
-        
+
+        // 尺寸未变不重赋值：STATE_READY/surfaceChanged 高频回调时
+        // 避免无谓 requestLayout 与 Surface 尺寸抖动
+        if (params.width == newWidth && params.height == newHeight) return
+        params.width = newWidth
+        params.height = newHeight
         params.addRule(RelativeLayout.CENTER_IN_PARENT)
         surfaceView.layoutParams = params
     }
 
+    /**
+     * 拖动开始：开 ExoPlayer scrubbing mode（官方用法）。
+     * 播放由 scrubbing 抑制（playWhenReady 保持），松手关模式后按
+     * 拖动前状态恢复；音频/元数据轨拖动中被禁用属预期行为。
+     */
+    @OptIn(UnstableApi::class)
+    private fun beginScrubbing() {
+        val player = exoPlayer ?: return
+        if (!scrubSession.start(isPlaying)) return
+        scrubBufferingCount = 0
+        configureScrubbingParameters(player)
+        player.setScrubbingModeEnabled(true)
+        logger.i(
+            "VideoEditor",
+            "scrubbing 开始: 位置=${currentPositionMs}ms, 拖动前播放=${scrubSession.wasPlayingBeforeDrag}"
+        )
+    }
+
+    /** 拖动正常结束：关 scrubbing，返回是否恢复播放。 */
+    @OptIn(UnstableApi::class)
+    private fun endScrubbing(): Boolean {
+        if (!scrubSession.isActive) return false
+        val resumePlaying = scrubSession.finish()
+        exoPlayer?.setScrubbingModeEnabled(false)
+        logger.i(
+            "VideoEditor",
+            "scrubbing 关闭: 拖动 seek=${scrubSession.seekCount} 次, " +
+                "BUFFERING=$scrubBufferingCount 次"
+        )
+        return resumePlaying
+    }
+
+    /** 异常路径关 scrubbing（旋转/退出/释放/重建），不恢复播放。 */
+    @OptIn(UnstableApi::class)
+    private fun cancelScrubbing(reason: String) {
+        if (!scrubSession.isActive) return
+        scrubSession.cancel()
+        isDragging = false
+        exoPlayer?.setScrubbingModeEnabled(false)
+        logger.i("VideoEditor", "scrubbing 取消($reason): BUFFERING=$scrubBufferingCount 次")
+    }
+
+    /**
+     * 配置 scrubbing 参数：以官方默认优化为基（跳过解码器 flush、
+     * 同 GOP 前向 seek 不回关键帧、提高解码速率、动态调度），
+     * 另按时间线缩放设 2dp 触摸容差（见 ScrubbingState.kt）。
+     */
+    @OptIn(UnstableApi::class)
+    private fun configureScrubbingParameters(player: ExoPlayer) {
+        val tolerance = if (::timelineView.isInitialized) {
+            scrubbingFractionalTolerance(
+                toleranceDp = SCRUBBING_TOLERANCE_DP,
+                density = resources.displayMetrics.density,
+                pixelsPerMs = timelineView.currentPixelsPerMs,
+                compositionDurationMs = clipManager.getCompositionDurationMs()
+            )
+        } else {
+            null
+        }
+        player.scrubbingModeParameters = ScrubbingModeParameters.DEFAULT.buildUpon()
+            .setAllowSkippingMediaCodecFlush(true)
+            .setAllowSkippingKeyFrameReset(true)
+            .setShouldIncreaseCodecOperatingRate(true)
+            .setShouldEnableDynamicScheduling(true)
+            .setUseDecodeOnlyFlag(true)
+            .setFractionalSeekTolerance(tolerance, tolerance)
+            .build()
+    }
+
     private fun releaseVideo() {
         handler.removeCallbacks(updateTimelineRunnable)
+        cancelScrubbing("releaseVideo")
         exoPlayer?.let { player ->
             try {
                 player.stop()
@@ -943,6 +1007,8 @@ class VideoEditorActivity : AppCompatActivity() {
 
     /** 片段增删后重建播放列表，并保持当前画面位置 */
     private fun rebuildMediaItems() {
+        // 片段重建与 scrubbing 不并存：先关拖动会话再换播放列表
+        cancelScrubbing("rebuildMediaItems")
         val player = exoPlayer ?: return
         val uri = videoUri ?: return
         val segments = clipManager.getSegments()
@@ -1095,7 +1161,7 @@ class VideoEditorActivity : AppCompatActivity() {
         currentPositionMs = snapCompositionToFrame(currentPositionMs)
         timelineView.setCurrentPosition(currentPositionMs)
         updateTimeDisplay()
-        seekToComposition(currentPositionMs)
+        // 不在此 seek：分割后 rebuildMediaItems 会按 currentPositionMs 定位
 
         val success = clipManager.splitAtComposition(currentPositionMs)
         if (success) {

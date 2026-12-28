@@ -13,14 +13,14 @@ if (keystorePropertiesFile.exists()) {
 
 android {
     namespace = 'com.example.gifconverter'
-    compileSdk = 35
+    compileSdk = 36  // Media3 1.11.x AAR metadata 要求 minCompileSdk 36
     // 仅用于剥离 jniLibs 中预编译 so 的调试符号（本项目无 native 源码）；
     // 未安装该版本时构建仍可继续，只是跳过符号剥离
     ndkVersion = "27.3.13750724"
 
     defaultConfig {
         applicationId = "com.zly2391.xiaomenggif"
-        minSdk = 21
+        minSdk = 23  // Media3 1.9+ 要求 minSdk 23（Android 6.0+）
         targetSdk = 35
         versionCode = 1
         versionName = "1.0"
@@ -96,7 +96,7 @@ dependencies {
     implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1'
 
     // ExoPlayer - 现代媒体播放器
-    implementation 'androidx.media3:media3-exoplayer:1.4.1'
+    implementation 'androidx.media3:media3-exoplayer:1.11.2'
 
     testImplementation 'junit:junit:4.13.2'
     // JVM 单元测试里 mock android.net.Uri 等 stub 类

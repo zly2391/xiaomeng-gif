@@ -49,6 +49,9 @@ class TimelineView @JvmOverloads constructor(
     private var videoDurationMs: Long = 0L
 
     private var pixelsPerMs = 0.1f
+
+    /** 当前时间线缩放（像素/毫秒），供 scrubbing 容差计算。 */
+    val currentPixelsPerMs: Float get() = pixelsPerMs
     private val minPixelsPerMs = 0.005f
     private val maxPixelsPerMs = 2.0f
     private val playheadWidth = 3f
@@ -120,9 +123,9 @@ class TimelineView @JvmOverloads constructor(
     private var lastTouchPositionMs = 0f
     private val playheadRect = RectF()
     
-    private var lastDragTime = 0L
-    private val dragDebounceMs = 16L
-    private var pendingPositionMs: Float? = null
+    // 上次已上报的拖动位置（毫秒取整）：位置没变不重复上报，
+    // 频繁 seek 的合并交给 ExoPlayer scrubbing mode，不再本地防抖
+    private var lastEmittedDragMs = Long.MIN_VALUE
 
     private val segments = mutableListOf<VideoSegment>()
     private var selectedSegmentId: Long = -1
@@ -407,6 +410,7 @@ class TimelineView @JvmOverloads constructor(
                         lastTouchX = event.x
                         lastTouchPositionMs = currentPositionMs
                         parent.requestDisallowInterceptTouchEvent(true)
+                        lastEmittedDragMs = Long.MIN_VALUE
                         listener?.onDraggingStart()
                         return true
                     }
@@ -436,6 +440,7 @@ class TimelineView @JvmOverloads constructor(
                         lastTouchX = event.x
                         lastTouchPositionMs = currentPositionMs
                         parent.requestDisallowInterceptTouchEvent(true)
+                        lastEmittedDragMs = Long.MIN_VALUE
                         listener?.onDraggingStart()
                     }
                 }
@@ -452,15 +457,14 @@ class TimelineView @JvmOverloads constructor(
                     targetMs = snapToSegmentBoundary(targetMs)
                     
                     currentPositionMs = targetMs.toFloat()
-                    
-                    val now = System.currentTimeMillis()
-                    if (now - lastDragTime >= dragDebounceMs) {
+
+                    // 每次移动直接上报（官方 scrubbing 用法：移动中频繁 seekTo，
+                    // 播放器内部合并过时 seek）；仅位置毫秒未变时跳过
+                    if (targetMs != lastEmittedDragMs) {
+                        lastEmittedDragMs = targetMs
                         listener?.onTimelineScroll(currentPositionMs)
-                        invalidate()
-                        lastDragTime = now
-                    } else {
-                        pendingPositionMs = currentPositionMs
                     }
+                    invalidate()
                     return true
                 }
 
@@ -515,11 +519,6 @@ class TimelineView @JvmOverloads constructor(
                         invalidate()
                         listener?.onTimelineScroll(tapMs)
                         listener?.onEmptyAreaClick(tapMs)
-                    }
-                    pendingPositionMs?.let {
-                        listener?.onTimelineScroll(it)
-                        invalidate()
-                        pendingPositionMs = null
                     }
                     listener?.onDraggingEnd()
                 }

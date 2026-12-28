@@ -3,7 +3,7 @@
 一个基于 FFmpeg + Gifski 的 Android 视频转 GIF 工具，支持视频剪辑、实时预览、高质量 GIF 导出。
 
 [![Platform](https://img.shields.io/badge/Platform-Android-green.svg)](https://developer.android.com/)
-[![Min SDK](https://img.shields.io/badge/minSdk-21-blue.svg)](https://developer.android.com/about/dashboards)
+[![Min SDK](https://img.shields.io/badge/minSdk-23-blue.svg)](https://developer.android.com/about/dashboards)
 [![License](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 ## 功能特性
@@ -28,9 +28,9 @@
 | 类别 | 技术 |
 |------|------|
 | 语言 | Kotlin |
-| 最低版本 | minSdk 21 (Android 5.0) |
+| 最低版本 | minSdk 23 (Android 6.0) |
 | 目标版本 | targetSdk 35 |
-| 播放器 | AndroidX Media3 (ExoPlayer) |
+| 播放器 | AndroidX Media3 1.11.2 (ExoPlayer，时间线拖动 scrubbing mode) |
 | 视频处理 | FFmpeg 9.1 精简版 + libzimg 3.0.6 (arm64-v8a) |
 | GIF 编码 | Gifski (arm64-v8a) |
 | 架构 | 模块化 (Activity / 自定义 View / 工具类分离) |
@@ -65,7 +65,7 @@ app/src/main/java/com/example/gifconverter/  # 源码包名（内部），应用
 
 - Android Studio ( Hedgehog 或更新版本 )
 - JDK 17
-- Android SDK 35
+- Android SDK 36（Media3 1.11.x 要求 compileSdk 36；targetSdk 仍为 35）
 - NDK 27 (仅需构建时符号剥离，本项目无 native 源码)
 
 ### 构建步骤
@@ -147,6 +147,7 @@ FFmpeg is a trademark of Fabrice Bellard.
 - 正式包名（applicationId）定为 `com.zly2391.xiaomenggif`，release 签名改读本地 `keystore.properties`
 - 输出宽度改为上限语义：设置值是最大输出宽度，实际输出不超过裁剪后源视频宽度，小源不再被放大
 - 新增转换前体积预估：选片后即时粗估（已校准），点「抽样预估」真转约 2 秒样本推算预计大小（极短片整片样本基本确切），结果带来源标注
+- Media3 升级 1.4.1 → 1.11.2，时间线拖动接入 ExoPlayer scrubbing mode（拖动中频繁 seek 由播放器合并、松手帧对齐精确 seek），最低版本抬至 minSdk 23（Android 6.0+，Media3 1.9+ 要求），compileSdk 升至 36（targetSdk 不变）
 - GitHub Actions CI 跑通（assembleDebug + 单元测试）；真机复测仍在进行，尚未发布新版本
 
 ### v1.0.0 (2026-12-24)
