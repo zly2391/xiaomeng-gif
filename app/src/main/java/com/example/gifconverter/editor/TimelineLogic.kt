@@ -248,7 +248,7 @@ fun formatTimelineLabel(ms: Long): String {
     val seconds = totalSeconds % 60
     val millis = (ms % 1000) / 100
     return if (minutes > 0) {
-        String.format(Locale.US, "%02d:%02d.%0d", minutes, seconds, millis)
+        String.format(Locale.US, "%02d:%02d.%01d", minutes, seconds, millis)
     } else {
         String.format(Locale.US, "%02d.%01d", seconds, millis)
     }
