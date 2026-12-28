@@ -225,6 +225,96 @@ class TimelineLogicTest {
         assertTrue(throttle.shouldRefresh(260, force = false))
     }
 
+    // ---------- 缩略图 aspect-fill / 槽宽 / 回退缩放 ----------
+
+    @Test
+    fun aspectFillPortraitIntoNarrowTallSlot() {
+        // 竖图 36x64 进窄高槽 50x300（截图变形场景）：保留全宽、居中裁上下，
+        // 裁剪高 = 36 / (50/300) = 216 → 钳到全高 64，实际槽宽高比更窄时裁左右
+        val src = aspectFillSourceRect(36, 64, slotWidth = 50f, slotHeight = 300f)
+        // 图宽高比 0.5625 > 槽 0.1667：裁左右，宽 = 64*0.1667 ≈ 10，居中
+        assertEquals(AspectFillSrcRect(13, 0, 23, 64), src)
+    }
+
+    @Test
+    fun aspectFillLandscapeIntoNarrowTallSlot() {
+        // 横图 64x36 进窄高槽：裁左右，宽 = 36*(50/300)=6，居中
+        val src = aspectFillSourceRect(64, 36, slotWidth = 50f, slotHeight = 300f)
+        assertEquals(AspectFillSrcRect(29, 0, 35, 36), src)
+    }
+
+    @Test
+    fun aspectFillSquareAndSameAspect() {
+        // 方图进横槽 200x100：裁上下，高 = 64/(200/100)=32，居中
+        assertEquals(
+            AspectFillSrcRect(0, 16, 64, 48),
+            aspectFillSourceRect(64, 64, slotWidth = 200f, slotHeight = 100f)
+        )
+        // 同宽高比：整幅不裁
+        assertEquals(
+            AspectFillSrcRect(0, 0, 36, 64),
+            aspectFillSourceRect(36, 64, slotWidth = 90f, slotHeight = 160f)
+        )
+        assertEquals(
+            AspectFillSrcRect(0, 0, 64, 36),
+            aspectFillSourceRect(64, 36, slotWidth = 320f, slotHeight = 180f)
+        )
+    }
+
+    @Test
+    fun aspectFillExtremeSlotsAndInvalidInput() {
+        // 极窄槽：裁剪宽至少 1px 且在图内
+        val narrow = aspectFillSourceRect(64, 64, slotWidth = 1f, slotHeight = 1000f)
+        assertTrue(narrow.right - narrow.left >= 1)
+        assertTrue(narrow.left >= 0 && narrow.right <= 64)
+        // 极宽槽：裁剪高至少 1px 且在图内
+        val wide = aspectFillSourceRect(64, 64, slotWidth = 1000f, slotHeight = 1f)
+        assertTrue(wide.bottom - wide.top >= 1)
+        assertTrue(wide.top >= 0 && wide.bottom <= 64)
+        // 非法 Bitmap 尺寸 → 空矩形（调用方跳过）
+        assertEquals(AspectFillSrcRect(0, 0, 0, 0), aspectFillSourceRect(0, 64, 50f, 300f))
+        assertEquals(AspectFillSrcRect(0, 0, 0, 0), aspectFillSourceRect(36, -1, 50f, 300f))
+        // 非法槽位 → 整幅兜底
+        assertEquals(
+            AspectFillSrcRect(0, 0, 36, 64),
+            aspectFillSourceRect(36, 64, slotWidth = 0f, slotHeight = 300f)
+        )
+        assertEquals(
+            AspectFillSrcRect(0, 0, 36, 64),
+            aspectFillSourceRect(36, 64, slotWidth = Float.NaN, slotHeight = 300f)
+        )
+    }
+
+    @Test
+    fun thumbnailSlotWidthFilmstripClamp() {
+        // 竖屏 9:16、轨道高 300px、density 2.75：300*0.5625=168.75，
+        // 在 [110, 330] 内原样取（约 61dp，接近完整画面）
+        assertEquals(168.75f, thumbnailSlotWidthPx(300f, 0.5625f, 2.75f), 0.01f)
+        // 横屏 16:9：300*1.777=533 → 钳到 120dp=330px
+        assertEquals(330f, thumbnailSlotWidthPx(300f, 16f / 9f, 2.75f), 0.01f)
+        // 极竖 9:21：300*0.4286=128.6 → 高于下限 110 原样取；
+        // 更窄 1:4：75 → 钳到 40dp=110px
+        assertEquals(110f, thumbnailSlotWidthPx(300f, 0.25f, 2.75f), 0.01f)
+        // 非法输入回退 48dp
+        assertEquals(132f, thumbnailSlotWidthPx(300f, 0f, 2.75f), 0.01f)
+        assertEquals(132f, thumbnailSlotWidthPx(0f, 0.5625f, 2.75f), 0.01f)
+        assertEquals(48f, thumbnailSlotWidthPx(300f, Float.NaN, 0f), 0.01f)
+    }
+
+    @Test
+    fun scaledThumbnailSizePreservesAspect() {
+        // 竖屏 720x1280 fit 64 盒：36x64（旧写法钳高 60 变形）
+        assertEquals(36 to 64, scaledThumbnailSize(720, 1280, 64))
+        // 横屏 1920x1080：64x36
+        assertEquals(64 to 36, scaledThumbnailSize(1920, 1080, 64))
+        // 方形与极端宽高比
+        assertEquals(64 to 64, scaledThumbnailSize(1000, 1000, 64))
+        assertEquals(64 to 1, scaledThumbnailSize(4000, 100, 64))
+        assertEquals(1 to 64, scaledThumbnailSize(100, 4000, 64))
+        // 非法源尺寸兜底
+        assertEquals(64 to 64, scaledThumbnailSize(0, 1280, 64))
+    }
+
     @Test
     fun timelineLabelFormat() {
         assertEquals("00.0", formatTimelineLabel(0))

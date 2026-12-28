@@ -253,3 +253,82 @@ fun formatTimelineLabel(ms: Long): String {
         String.format(Locale.US, "%02d.%01d", seconds, millis)
     }
 }
+
+/** aspect-fill 源裁剪矩形（像素，右/下为开区间，与 android.graphics.Rect 一致）。 */
+data class AspectFillSrcRect(val left: Int, val top: Int, val right: Int, val bottom: Int)
+
+/**
+ * aspect-fill 中心裁剪：把 Bitmap 填满槽位且不变形时应取的源矩形。
+ * Bitmap 宽高比大于槽位时居中裁左右，否则居中裁上下；
+ * 同宽高比返回整幅。Bitmap 尺寸非法返回空矩形（调用方跳过绘制），
+ * 槽位尺寸非法返回整幅（不裁剪兜底）。
+ */
+fun aspectFillSourceRect(
+    bitmapWidth: Int,
+    bitmapHeight: Int,
+    slotWidth: Float,
+    slotHeight: Float
+): AspectFillSrcRect {
+    if (bitmapWidth <= 0 || bitmapHeight <= 0) return AspectFillSrcRect(0, 0, 0, 0)
+    if (slotWidth <= 0f || slotHeight <= 0f ||
+        !slotWidth.isFinite() || !slotHeight.isFinite()
+    ) {
+        return AspectFillSrcRect(0, 0, bitmapWidth, bitmapHeight)
+    }
+    val bitmapAspect = bitmapWidth.toFloat() / bitmapHeight
+    val slotAspect = slotWidth / slotHeight
+    return if (bitmapAspect > slotAspect) {
+        // 图更宽：保留全高，居中裁左右
+        val cropWidth = (bitmapHeight * slotAspect).toInt().coerceIn(1, bitmapWidth)
+        val left = (bitmapWidth - cropWidth) / 2
+        AspectFillSrcRect(left, 0, left + cropWidth, bitmapHeight)
+    } else {
+        // 图更高（含同宽高比）：保留全宽，居中裁上下
+        val cropHeight = (bitmapWidth / slotAspect).toInt().coerceIn(1, bitmapHeight)
+        val top = (bitmapHeight - cropHeight) / 2
+        AspectFillSrcRect(0, top, bitmapWidth, top + cropHeight)
+    }
+}
+
+/**
+ * 胶片条式槽宽（像素）：按轨道高 × 视频宽高比取宽，使每格接近完整画面，
+ * 再钳制在 [40dp, 120dp]——竖屏不至过窄、横屏不至一格占满屏。
+ * 宽高比/轨道高非法时回退 48dp。槽宽只决定分格密度，
+ * 每格时间仍按片段时长均分，时间对应关系不变。
+ */
+fun thumbnailSlotWidthPx(
+    trackHeightPx: Float,
+    bitmapAspect: Float,
+    density: Float
+): Float {
+    val safeDensity = if (density > 0f && density.isFinite()) density else 1f
+    if (trackHeightPx <= 0f || !trackHeightPx.isFinite() ||
+        bitmapAspect <= 0f || !bitmapAspect.isFinite()
+    ) {
+        return 48f * safeDensity
+    }
+    return (trackHeightPx * bitmapAspect)
+        .coerceIn(40f * safeDensity, 120f * safeDensity)
+}
+
+/**
+ * 低版本回退解码的目标尺寸：在 targetPx×targetPx 盒内保宽高比 fit
+ * （与 API 27+ getScaledFrameAtTime 语义一致）。旧写法固定宽 64、
+ * 高钳制 28..60，竖屏图高被钳到 60 后 Bitmap 本身即变形。
+ * 源尺寸非法返回 targetPx×targetPx 兜底。
+ */
+fun scaledThumbnailSize(
+    sourceWidth: Int,
+    sourceHeight: Int,
+    targetPx: Int
+): Pair<Int, Int> {
+    val target = targetPx.coerceAtLeast(1)
+    if (sourceWidth <= 0 || sourceHeight <= 0) return target to target
+    val scale = minOf(
+        target.toFloat() / sourceWidth,
+        target.toFloat() / sourceHeight
+    )
+    val width = (sourceWidth * scale).toInt().coerceIn(1, target)
+    val height = (sourceHeight * scale).toInt().coerceIn(1, target)
+    return width to height
+}

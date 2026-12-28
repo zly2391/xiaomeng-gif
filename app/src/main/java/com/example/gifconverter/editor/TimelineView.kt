@@ -343,7 +343,22 @@ class TimelineView @JvmOverloads constructor(
         top: Float, bottom: Float, viewWidth: Float
     ) {
         val segmentDuration = segment.endTime - segment.startTime
-        val thumbnailCount = ((right - left) / 50f).toInt().coerceAtLeast(1)
+        // 胶片条式槽宽：轨道高 × 视频宽高比（钳制 40..120dp），
+        // 竖屏每格接近完整画面，不再是 50px 细长条；无缩略图时回退 48dp。
+        // 槽宽只定分格密度，每格时间仍按片段时长均分，映射不变。
+        val referenceBitmap = thumbnails.firstOrNull { !it.bitmap.isRecycled }?.bitmap
+        val bitmapAspect = if (referenceBitmap != null && referenceBitmap.height > 0) {
+            referenceBitmap.width.toFloat() / referenceBitmap.height
+        } else {
+            0f
+        }
+        val targetSlotWidth = thumbnailSlotWidthPx(
+            trackHeightPx = bottom - top,
+            bitmapAspect = bitmapAspect,
+            density = resources.displayMetrics.density
+        )
+        val thumbnailCount = kotlin.math.round((right - left) / targetSlotWidth)
+            .toInt().coerceAtLeast(1)
         val slotWidth = (right - left) / thumbnailCount
         if (slotWidth <= 0f) return
         // 只绘制与可见区相交的槽位，避免大缩放下每帧数千次 drawBitmap
@@ -359,10 +374,17 @@ class TimelineView @JvmOverloads constructor(
             if (thumbnail != null && !thumbnail.bitmap.isRecycled) {
                 val thumbLeft = left + (right - left) * i / thumbnailCount
                 val thumbRight = thumbLeft + (right - left) / thumbnailCount
-                val thumbWidth = thumbRight - thumbLeft
-                val thumbHeight = bottom - top
 
-                thumbnailSrcRect.set(0, 0, thumbnail.bitmap.width, thumbnail.bitmap.height)
+                // aspect-fill 中心裁剪：源矩形与槽位同宽高比，填满不变形
+                //（旧写法整幅 Bitmap 拉进窄高槽，竖屏被压扁拉长）
+                val src = aspectFillSourceRect(
+                    bitmapWidth = thumbnail.bitmap.width,
+                    bitmapHeight = thumbnail.bitmap.height,
+                    slotWidth = thumbRight - thumbLeft,
+                    slotHeight = bottom - top
+                )
+                if (src.right <= src.left || src.bottom <= src.top) continue
+                thumbnailSrcRect.set(src.left, src.top, src.right, src.bottom)
                 thumbnailDstRect.set(thumbLeft, top, thumbRight.coerceAtMost(right), bottom)
                 canvas.drawBitmap(thumbnail.bitmap, thumbnailSrcRect, thumbnailDstRect, thumbnailPaint)
             }
@@ -827,10 +849,13 @@ class TimelineView @JvmOverloads constructor(
                 timeMs * 1000,
                 MediaMetadataRetriever.OPTION_CLOSEST_SYNC
             ) ?: return null
-            val targetHeight = (THUMBNAIL_TARGET_PX.toFloat() * bitmap.height / bitmap.width)
-                .toInt().coerceIn(28, 60)
+            // 64x64 盒内保宽高比 fit（与 getScaledFrameAtTime 一致）；
+            // 旧写法固定宽 64、高钳制 28..60，竖屏 Bitmap 本身即变形
+            val (targetWidth, targetHeight) = scaledThumbnailSize(
+                bitmap.width, bitmap.height, THUMBNAIL_TARGET_PX
+            )
             val scaled = Bitmap.createScaledBitmap(
-                bitmap, THUMBNAIL_TARGET_PX, targetHeight, true
+                bitmap, targetWidth, targetHeight, true
             )
             if (scaled !== bitmap) bitmap.recycle()
             scaled
