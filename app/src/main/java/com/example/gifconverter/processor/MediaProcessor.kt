@@ -102,7 +102,9 @@ class MediaProcessor(
         ffmpegConfig: AppConfig.FFmpegConfig,
         gifskiConfig: AppConfig.GifskiConfig,
         segments: List<TimeRange> = emptyList(),
-        onProgress: ((Float) -> Unit)? = null
+        onProgress: ((Float) -> Unit)? = null,
+        // 总超时：正式转换默认 5 分钟；抽样预估传更短上限，超时即放弃回退粗估
+        timeoutMs: Long = TOTAL_TIMEOUT_MS
     ) {
         val callerJob = currentCoroutineContext()[Job]
         // C-I3：单飞，第二个转换直接报错而不是与第一个互相干扰
@@ -316,7 +318,7 @@ class MediaProcessor(
             // C-I5：双进程统一轮询等待、统一总 deadline；
             // 任一非零退出立即终止另一个，不再干等超时掩盖真实错误
             val (ffmpegExitCode, gifskiExitCode) = waitForProcesses(
-                ffmpeg, gifski, callerJob
+                ffmpeg, gifski, callerJob, timeoutMs
             ) {
                 reportProgress(onProgress, 0.85f)
             }
@@ -537,10 +539,11 @@ class MediaProcessor(
         ffmpegProcess: Process,
         gifskiProcess: Process,
         callerJob: Job?,
+        timeoutMs: Long,
         onFfmpegDone: () -> Unit
     ): Pair<Int, Int> {
         val deadlineNanos =
-            System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(TOTAL_TIMEOUT_MS)
+            System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
         var ffmpegExit: Int? = null
         var gifskiExit: Int? = null
         var survivorDeadlineNanos: Long? = null
@@ -555,7 +558,7 @@ class MediaProcessor(
             if (now >= deadlineNanos) {
                 destroyAllAndWait(listOf(ffmpegProcess, gifskiProcess))
                 throw VideoConverter.ConversionException(
-                    "转换超时（${TOTAL_TIMEOUT_MS / 1000}秒）",
+                    "转换超时（${timeoutMs / 1000}秒）",
                     ConversionStage.GIF_GENERATION
                 )
             }
@@ -857,7 +860,8 @@ class MediaProcessor(
      * 读取源视频帧率：优先 MediaExtractor 轨道格式的 KEY_FRAME_RATE，
      * 其次 MediaMetadataRetriever 的捕获帧率；都读不到返回 null（回退 15）。
      */
-    private fun readSourceFps(inputPath: String): Float? {
+    /** 读取源帧率（抽样预估算总帧数用，与转换入口 autoFps 解析同一口径） */
+    fun readSourceFps(inputPath: String): Float? {
         val extractor = android.media.MediaExtractor()
         try {
             extractor.setDataSource(inputPath)

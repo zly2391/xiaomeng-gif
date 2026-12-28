@@ -29,6 +29,7 @@ import com.example.gifconverter.converter.ConversionStage
 import com.example.gifconverter.converter.SettingsManager
 import com.example.gifconverter.converter.VideoConverter
 import com.example.gifconverter.editor.TimeRange
+import com.example.gifconverter.estimator.SampleEstimator
 import com.example.gifconverter.editor.VideoEditorActivity
 import com.example.gifconverter.exception.AppException
 import com.google.android.material.button.MaterialButton
@@ -39,6 +40,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
@@ -57,6 +59,23 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnSelectVideo: MaterialButton
     private lateinit var btnConvert: MaterialButton
     private var isConverting = false
+
+    // 体积预估：粗估即时显示，抽样预估用户点按钮触发（不随参数变化自动跑）
+    private lateinit var estimateRow: LinearLayout
+    private lateinit var tvSizeEstimate: TextView
+    private lateinit var btnEstimate: MaterialButton
+    private var isEstimating = false
+    private var estimateJob: Job? = null
+    private val estimateCache = SampleEstimator.EstimateCache()
+    // 刷新序号：参数/选片变化后旧的异步粗估结果不得覆盖新显示
+    private var estimateGeneration = 0
+    // 抽样用的源视频副本缓存（同一选片重复预估不重拷），temp_video_ 前缀
+    // 与既有过期清理规则一致；正式转换仍走自己的复制路径
+    private var estimateTempVideo: File? = null
+    private var estimateTempVideoUri: String? = null
+    // 本次正式转换开始时的预估值，成功后与实际大小对照记日志
+    private var conversionEstimateBytes: Long? = null
+    private var conversionEstimateSampled = false
     private lateinit var tvProgress: TextView
     private lateinit var tvProgressDetail: TextView
     private lateinit var progressBar: ProgressBar
@@ -67,6 +86,8 @@ class MainActivity : AppCompatActivity() {
 
     private companion object {
         const val REQUEST_WRITE_EXTERNAL_STORAGE = 1001
+        // 抽样预估总超时：样本约 2 秒，60 秒足够慢速设备；超时回退粗估
+        const val SAMPLE_ESTIMATE_TIMEOUT_MS = 60_000L
     }
     private var tempVideoFile: File? = null
 
@@ -98,7 +119,10 @@ class MainActivity : AppCompatActivity() {
                     } catch (e: Exception) {
                         logger.w("MainActivity", "无法持久化URI权限", e)
                     }
-                    // 新视频：清除上一次的裁剪区域，避免串用
+                    // 新视频：清除上一次的裁剪区域与体积预估，避免串用
+                    estimateCache.clear()
+                    deleteEstimateTempVideo()
+                    estimateGeneration++
                     settingsManager.clearPendingCrop()
                     cropLeft = 0f
                     cropTop = 0f
@@ -171,6 +195,15 @@ class MainActivity : AppCompatActivity() {
         setupListeners()
     }
     
+    override fun onResume() {
+        super.onResume()
+        // 从设置页返回时参数可能已变：缓存键不符则旧抽样结果自动失效，
+        // 这里重算粗估显示；抽样本身不自动跑，等用户点按钮
+        if (::btnEstimate.isInitialized && videoUri != null && !isConverting) {
+            refreshEstimateDisplay()
+        }
+    }
+
     private fun setupWindow() {
         val window = window
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -224,6 +257,9 @@ class MainActivity : AppCompatActivity() {
 
         btnSelectVideo = findViewById(R.id.btn_select_video)
         btnConvert = findViewById(R.id.btn_convert)
+        estimateRow = findViewById(R.id.estimate_row)
+        tvSizeEstimate = findViewById(R.id.tv_size_estimate)
+        btnEstimate = findViewById(R.id.btn_estimate)
         tvProgress = findViewById(R.id.tv_progress)
         tvProgressDetail = findViewById(R.id.tv_progress_detail)
         progressBar = findViewById(R.id.progress_bar)
@@ -233,6 +269,15 @@ class MainActivity : AppCompatActivity() {
     private fun setupListeners() {
         btnSelectVideo.setOnClickListener { selectVideo() }
         btnConvert.setOnClickListener { convertToGif() }
+        btnEstimate.setOnClickListener {
+            if (isEstimating) {
+                logger.i("MainActivity", "用户取消抽样预估")
+                estimateJob?.cancel()
+                videoConverter.cancelConversion()
+            } else {
+                startSampleEstimate()
+            }
+        }
         val btnSettings = toolbar.findViewById<android.widget.ImageButton>(R.id.btn_settings)
         btnSettings.setOnClickListener {
             startActivity(android.content.Intent(this, SettingsActivity::class.java))
@@ -285,6 +330,257 @@ class MainActivity : AppCompatActivity() {
         emptyState.visibility = View.GONE
         btnSelectVideo.visibility = View.VISIBLE
         btnConvert.visibility = View.VISIBLE
+        refreshEstimateDisplay()
+    }
+
+    /** 当前生效片段（源时间轴毫秒）：编辑器片段优先，否则起止时间单片段 */
+    private fun effectiveSegments(): List<TimeRange> = when {
+        segments.isNotEmpty() -> segments
+        segmentEnd > segmentStart -> listOf(
+            TimeRange(segmentStart.toLong() * 1000L, segmentEnd.toLong() * 1000L)
+        )
+        else -> emptyList()
+    }
+
+    private fun totalDurationMs(): Long =
+        effectiveSegments().sumOf { it.end - it.start }
+
+    /** 当前生效配置：裁剪区域以裁剪页保存值优先（与正式转换同一口径） */
+    private fun currentConfigs(): Pair<AppConfig.FFmpegConfig, AppConfig.GifskiConfig> {
+        val appConfig = settingsManager.getAppConfig()
+        val pendingCrop = videoUri?.let { settingsManager.getPendingCrop(it.toString()) }
+        val effectiveCrop = pendingCrop ?: floatArrayOf(cropLeft, cropTop, cropRight, cropBottom)
+        val ffmpegConfig = appConfig.ffmpeg.copy(
+            cropLeft = effectiveCrop[0],
+            cropTop = effectiveCrop[1],
+            cropRight = effectiveCrop[2],
+            cropBottom = effectiveCrop[3]
+        )
+        return ffmpegConfig to appConfig.gifski
+    }
+
+    private fun estimateLabel(bytes: Long, sampled: Boolean, exact: Boolean): String = when {
+        exact -> "预计 ${formatSize(bytes)}（整片样本，基本确切）"
+        sampled -> "预计约 ${formatSize(bytes)}（抽样推算）"
+        else -> "预计约 ${formatSize(bytes)}（粗估，点「抽样预估」更准）"
+    }
+
+    /**
+     * 刷新预估显示：有同键抽样缓存直接显示抽样结果，否则异步算粗估。
+     * 参数/片段/选片变化后键不符，旧抽样结果不会再显示。
+     */
+    private fun refreshEstimateDisplay() {
+        val uri = videoUri
+        if (uri == null || effectiveSegments().isEmpty()) {
+            estimateRow.visibility = View.GONE
+            return
+        }
+        estimateRow.visibility = View.VISIBLE
+        if (isEstimating) return
+        val (ffmpegConfig, gifskiConfig) = currentConfigs()
+        val key = SampleEstimator.cacheKey(
+            uri.toString(), effectiveSegments(), ffmpegConfig, gifskiConfig
+        )
+        val cached = estimateCache.get(key)
+        if (cached != null) {
+            tvSizeEstimate.text = estimateLabel(cached.first, sampled = true, exact = cached.second)
+            return
+        }
+        val generation = ++estimateGeneration
+        val durationMs = totalDurationMs()
+        tvSizeEstimate.text = "正在估算大小…"
+        lifecycleScope.launch {
+            val rough = withContext(Dispatchers.IO) {
+                estimateGifSize(uri, ffmpegConfig, gifskiConfig, durationMs)
+            }
+            if (generation == estimateGeneration && !isEstimating && videoUri == uri) {
+                tvSizeEstimate.text = estimateLabel(rough, sampled = false, exact = false)
+            }
+        }
+    }
+
+    private fun deleteEstimateTempVideo() {
+        estimateTempVideo?.delete()
+        estimateTempVideo = null
+        estimateTempVideoUri = null
+    }
+
+    /** 抽样入口：同键命中缓存不重跑；否则真转样本推算，可取消、60 秒超时 */
+    private fun startSampleEstimate() {
+        if (isConverting) {
+            showToast("正在转换中，请稍候...")
+            return
+        }
+        val uri = videoUri
+        if (uri == null || effectiveSegments().isEmpty()) {
+            showToast("请先选择视频")
+            return
+        }
+        val (ffmpegConfig, gifskiConfig) = currentConfigs()
+        val segmentsSnapshot = effectiveSegments()
+        val key = SampleEstimator.cacheKey(
+            uri.toString(), segmentsSnapshot, ffmpegConfig, gifskiConfig
+        )
+        estimateCache.get(key)?.let { cached ->
+            logger.i("MainActivity", "抽样预估命中缓存，预计 ${cached.first} bytes，不重跑样本")
+            tvSizeEstimate.text = estimateLabel(cached.first, sampled = true, exact = cached.second)
+            return
+        }
+
+        isEstimating = true
+        estimateGeneration++
+        btnEstimate.text = getString(R.string.btn_cancel_estimate)
+        btnConvert.isEnabled = false
+        btnSelectVideo.isEnabled = false
+        tvSizeEstimate.text = "正在抽样预估…（真转约 2 秒样本）"
+
+        var refreshAfter = false
+        estimateJob = lifecycleScope.launch {
+            try {
+                val result = runSampleEstimate(uri, segmentsSnapshot, ffmpegConfig, gifskiConfig)
+                if (result != null) {
+                    estimateCache.put(key, result.first, result.second)
+                    tvSizeEstimate.text =
+                        estimateLabel(result.first, sampled = true, exact = result.second)
+                } else {
+                    // 抽样失败/超时：回退粗估并明确标注
+                    val rough = withContext(Dispatchers.IO) {
+                        estimateGifSize(uri, ffmpegConfig, gifskiConfig, totalDurationMs())
+                    }
+                    tvSizeEstimate.text =
+                        "抽样预估失败，预计约 ${formatSize(rough)}（粗估）"
+                    showToast("抽样预估失败，已显示粗估")
+                }
+            } catch (e: CancellationException) {
+                refreshAfter = true
+                showToast("已取消抽样预估")
+                throw e
+            } catch (e: Exception) {
+                logger.e("MainActivity", "抽样预估异常，回退粗估", e)
+                refreshAfter = true
+            } finally {
+                isEstimating = false
+                estimateJob = null
+                btnEstimate.text = getString(R.string.btn_sample_estimate)
+                btnConvert.isEnabled = true
+                btnSelectVideo.isEnabled = true
+                if (refreshAfter) refreshEstimateDisplay()
+            }
+        }
+    }
+
+    /**
+     * 真转抽样窗口到临时文件（不存相册）并外推预计大小。
+     * 参数与正式转换完全相同（同一配置对象、同一管线），
+     * 只是片段换成抽样窗口、超时更短。失败/超时返回 null，
+     * 取消抛 CancellationException；临时样本文件必清理。
+     * @return 预计字节数 to 是否整片样本
+     */
+    private suspend fun runSampleEstimate(
+        uri: Uri,
+        segmentsSnapshot: List<TimeRange>,
+        ffmpegConfig: AppConfig.FFmpegConfig,
+        gifskiConfig: AppConfig.GifskiConfig
+    ): Pair<Long, Boolean>? {
+        val plan = SampleEstimator.planWindows(segmentsSnapshot)
+        if (plan.windows.isEmpty()) return null
+        val totalMs = segmentsSnapshot.sumOf { it.end - it.start }
+        val sampleGif = File(cacheDir, "temp_gif_sample_${System.currentTimeMillis()}.gif")
+        try {
+            val videoPath = withContext(Dispatchers.IO) { ensureEstimateTempVideo(uri) }
+            val sourceFps = withContext(Dispatchers.IO) {
+                videoConverter.readSourceFps(videoPath)
+            }
+            val effectiveFps = SampleEstimator.effectiveFps(ffmpegConfig, sourceFps)
+            val totalFrames = SampleEstimator.frameCount(totalMs, effectiveFps)
+            val sampleFrames = SampleEstimator.frameCount(plan.sampleDurationMs, effectiveFps)
+            logger.i(
+                "MainActivity",
+                "抽样预估开始: 窗口=${plan.windows} 整片样本=${plan.exact} " +
+                    "总时长=${totalMs}ms 样本时长=${plan.sampleDurationMs}ms " +
+                    "源帧率=${sourceFps ?: "未知"} 生效帧率=$effectiveFps " +
+                    "总帧数=$totalFrames 样本帧数=$sampleFrames " +
+                    "最大宽=${ffmpegConfig.resolution} 原分辨率=${ffmpegConfig.useOriginalResolution} " +
+                    "缩放=${ffmpegConfig.scaleAlgorithm} 抖动=${ffmpegConfig.zscaleDither} " +
+                    "quality=${gifskiConfig.quality} motion=${gifskiConfig.motionQuality} " +
+                    "lossy=${gifskiConfig.lossyQuality} fast=${gifskiConfig.fastMode} " +
+                    "speed=${gifskiConfig.speed}"
+            )
+            var errorMessage: String? = null
+            var succeeded = false
+            val completed = withTimeoutOrNull(SAMPLE_ESTIMATE_TIMEOUT_MS) {
+                videoConverter.convert(
+                    inputPath = videoPath,
+                    outputPath = sampleGif.absolutePath,
+                    startTime = 0,
+                    duration = ((plan.sampleDurationMs + 999) / 1000)
+                        .toInt().coerceAtLeast(1),
+                    ffmpegConfig = ffmpegConfig,
+                    gifskiConfig = gifskiConfig,
+                    segments = plan.windows,
+                    timeoutMs = SAMPLE_ESTIMATE_TIMEOUT_MS
+                ).collect { result ->
+                    when (result) {
+                        is ConversionResult.Success -> succeeded = true
+                        is ConversionResult.Error -> errorMessage = result.message
+                        is ConversionResult.Progress -> Unit
+                    }
+                }
+                true
+            }
+            if (completed == null) {
+                // 超时：结束子进程，不让样本转换拖住后续正式转换
+                videoConverter.cancelConversion()
+                logger.w(
+                    "MainActivity",
+                    "抽样预估超时（${SAMPLE_ESTIMATE_TIMEOUT_MS / 1000}秒），回退粗估"
+                )
+                return null
+            }
+            if (!succeeded || !sampleGif.isFile || sampleGif.length() <= 0L) {
+                logger.w("MainActivity", "抽样预估失败: ${errorMessage ?: "样本文件无效"}，回退粗估")
+                return null
+            }
+            val sampleBytes = sampleGif.length()
+            val estimated = if (plan.exact) {
+                sampleBytes
+            } else {
+                SampleEstimator.extrapolateBytes(sampleBytes, sampleFrames, totalFrames)
+            }
+            val rough = withContext(Dispatchers.IO) {
+                estimateGifSize(uri, ffmpegConfig, gifskiConfig, totalMs)
+            }
+            logger.i(
+                "MainActivity",
+                "抽样预估完成: 样本字节=$sampleBytes 样本帧数=$sampleFrames " +
+                    "总帧数=$totalFrames 预计大小=$estimated bytes " +
+                    "（${formatSize(estimated)}，整片样本=${plan.exact}），粗估对照=$rough bytes"
+            )
+            return estimated to plan.exact
+        } finally {
+            if (sampleGif.exists() && !sampleGif.delete()) {
+                logger.w("MainActivity", "删除抽样临时文件失败: ${sampleGif.name}")
+            }
+        }
+    }
+
+    /** 抽样用源视频副本：同一选片复用，换片重拷；阻塞 IO，须在 IO 线程调用 */
+    private fun ensureEstimateTempVideo(uri: Uri): String {
+        val existing = estimateTempVideo
+        if (existing != null && existing.isFile && existing.length() > 0L &&
+            estimateTempVideoUri == uri.toString()
+        ) {
+            return existing.absolutePath
+        }
+        deleteEstimateTempVideo()
+        val tempFile = File(cacheDir, "temp_video_estimate_${System.currentTimeMillis()}.mp4")
+        contentResolver.openInputStream(uri)?.use { input ->
+            tempFile.outputStream().use { output -> input.copyTo(output, 8192) }
+        } ?: throw AppException.FileException("无法打开视频输入流")
+        estimateTempVideo = tempFile
+        estimateTempVideoUri = uri.toString()
+        logger.d("MainActivity", "抽样源视频副本就绪: ${tempFile.name}")
+        return tempFile.absolutePath
     }
 
     private fun formatTime(seconds: Int): String {
@@ -315,6 +611,10 @@ class MainActivity : AppCompatActivity() {
     private fun convertToGif() {
         if (isConverting) {
             showToast("正在转换中，请稍候...")
+            return
+        }
+        if (isEstimating) {
+            showToast("正在抽样预估，请先取消或等待完成")
             return
         }
 
@@ -356,22 +656,13 @@ class MainActivity : AppCompatActivity() {
         tvProgressDetail.text = "正在复制视频文件..."
         isConverting = true
 
-        val appConfig = settingsManager.getAppConfig()
-        // 裁剪区域以裁剪页保存的值优先，其次用编辑器回传值，保证裁剪一定生效
-        val pendingCrop = videoUri?.let { settingsManager.getPendingCrop(it.toString()) }
-        val effectiveCrop = pendingCrop ?: floatArrayOf(cropLeft, cropTop, cropRight, cropBottom)
-        val ffmpegConfig = appConfig.ffmpeg.copy(
-            cropLeft = effectiveCrop[0],
-            cropTop = effectiveCrop[1],
-            cropRight = effectiveCrop[2],
-            cropBottom = effectiveCrop[3]
-        )
-        val gifskiConfig = appConfig.gifski
+        val (ffmpegConfig, gifskiConfig) = currentConfigs()
 
         logger.progress("开始转换", "片段: ${segments.size} 个, 最大输出宽度: ${ffmpegConfig.resolution}")
         logger.i(
             "MainActivity",
-            "裁剪区域: left=${effectiveCrop[0]} top=${effectiveCrop[1]} right=${effectiveCrop[2]} bottom=${effectiveCrop[3]}"
+            "裁剪区域: left=${ffmpegConfig.cropLeft} top=${ffmpegConfig.cropTop} " +
+                "right=${ffmpegConfig.cropRight} bottom=${ffmpegConfig.cropBottom}"
         )
 
         val outputName = "gif_${System.currentTimeMillis()}.gif"
@@ -386,10 +677,27 @@ class MainActivity : AppCompatActivity() {
                     showToast("视频信息已失效，请重新选择")
                     return@launch
                 }
-                val sizeEstimate = withContext(Dispatchers.IO) {
-                    estimateGifSize(sourceUri, ffmpegConfig, gifskiConfig, duration)
+                // 有同键抽样缓存用抽样推算值，否则校准后的粗估；文案区分来源
+                val estimateKey = SampleEstimator.cacheKey(
+                    sourceUri.toString(), effectiveSegments(), ffmpegConfig, gifskiConfig
+                )
+                val cachedEstimate = estimateCache.get(estimateKey)
+                val sizeEstimate = cachedEstimate?.first ?: withContext(Dispatchers.IO) {
+                    estimateGifSize(sourceUri, ffmpegConfig, gifskiConfig, totalDurationMs())
                 }
-                tvProgressDetail.text = "预计输出约 ${formatSize(sizeEstimate)}，正在复制视频文件..."
+                conversionEstimateBytes = sizeEstimate
+                conversionEstimateSampled = cachedEstimate != null
+                val estimateKind = when {
+                    cachedEstimate?.second == true -> "整片样本"
+                    cachedEstimate != null -> "抽样推算"
+                    else -> "粗估"
+                }
+                logger.i(
+                    "MainActivity",
+                    "转换前预计大小: $sizeEstimate bytes（${formatSize(sizeEstimate)}，$estimateKind）"
+                )
+                tvProgressDetail.text =
+                    "预计输出约 ${formatSize(sizeEstimate)}（$estimateKind），正在复制视频文件..."
                 val videoPath = copyUriToAppDirAsync(sourceUri)
                 videoConverter.convert(
                     inputPath = videoPath,
@@ -415,6 +723,21 @@ class MainActivity : AppCompatActivity() {
                             tvProgressDetail.text = result.detail
                         }
                         is ConversionResult.Success -> {
+                            // 预估 vs 实际对照日志，便于真机核对抽样/粗估误差
+                            conversionEstimateBytes?.let { estimated ->
+                                val errorPercent = if (estimated > 0) {
+                                    (result.fileSize - estimated) * 100.0 / estimated
+                                } else {
+                                    0.0
+                                }
+                                logger.i(
+                                    "MainActivity",
+                                    "预计大小对照: 预计=$estimated bytes " +
+                                        "（${if (conversionEstimateSampled) "抽样推算" else "粗估"}），" +
+                                        "实际=${result.fileSize} bytes，" +
+                                        "误差=${String.format(Locale.US, "%+.1f%%", errorPercent)}"
+                                )
+                            }
                             val savedUri = exportGif(tempGif, outputName)
                             finishConversion()
                             if (savedUri != null) {
@@ -458,6 +781,12 @@ class MainActivity : AppCompatActivity() {
         conversionJob = null
         tempVideoFile?.delete()
         tempVideoFile = null
+        // 选片随转换结束失效，预估缓存与抽样副本一并清理
+        estimateCache.clear()
+        deleteEstimateTempVideo()
+        estimateGeneration++
+        conversionEstimateBytes = null
+        conversionEstimateSampled = false
         videoUri = null
         segmentStart = 0
         segmentEnd = 0
@@ -630,12 +959,16 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** 按输出宽度、帧数与质量系数粗略估算输出体积 */
+    /**
+     * 即时粗估输出体积（校准公式见 SampleEstimator.roughEstimateBytes）：
+     * 帧数 = 生效帧率 × 片段总时长，speed 不计入（只改播放帧间隔），
+     * autoFps 计入源帧率整除后的生效值。阻塞 IO，须在 IO 线程调用。
+     */
     private fun estimateGifSize(
         uri: Uri,
         ffmpegConfig: AppConfig.FFmpegConfig,
         gifskiConfig: AppConfig.GifskiConfig,
-        durationSec: Int
+        durationMs: Long
     ): Long {
         var srcWidth = 0
         var srcHeight = 0
@@ -684,14 +1017,47 @@ class MainActivity : AppCompatActivity() {
             AppConfig.FFmpegConfig.AspectRatio.RATIO_3_4 -> 3f / 4f
         }
         val outHeight = (outWidth / ratio).toInt().coerceAtLeast(1)
-        val effectiveFps = (ffmpegConfig.fps * gifskiConfig.speed).coerceAtMost(50f)
-        val frameCount = (effectiveFps * durationSec).coerceAtLeast(1f)
-        // 每像素每帧的压缩字节系数：质量越高、有损越少，体积越大
-        val qualityFactor = 0.05f + 0.15f * (gifskiConfig.quality / 100f)
-        val lossyFactor = 0.6f + 0.4f * (gifskiConfig.lossyQuality / 100f)
-        val fastFactor = if (gifskiConfig.fastMode) 0.85f else 1f
-        val bytes = outWidth.toFloat() * outHeight * frameCount * qualityFactor * lossyFactor * fastFactor
-        return bytes.toLong().coerceAtLeast(1L)
+        val sourceFps = if (ffmpegConfig.autoFpsFromSource) readSourceFps(uri) else null
+        val effectiveFps = SampleEstimator.effectiveFps(ffmpegConfig, sourceFps)
+        val frameCount = SampleEstimator.frameCount(durationMs, effectiveFps)
+        return SampleEstimator.roughEstimateBytes(outWidth, outHeight, frameCount, gifskiConfig)
+    }
+
+    /**
+     * 读取源帧率（粗估 autoFps 用）：优先 MediaExtractor 轨道格式，
+     * 其次捕获帧率元数据，与 MediaProcessor 转换入口口径一致。
+     * 阻塞 IO，须在 IO 线程调用；读不到返回 null（回退默认帧率）。
+     */
+    private fun readSourceFps(uri: Uri): Float? {
+        val extractor = android.media.MediaExtractor()
+        try {
+            extractor.setDataSource(this, uri, null)
+            for (i in 0 until extractor.trackCount) {
+                val format = extractor.getTrackFormat(i)
+                val mime = format.getString(android.media.MediaFormat.KEY_MIME) ?: continue
+                if (!mime.startsWith("video/")) continue
+                if (format.containsKey(android.media.MediaFormat.KEY_FRAME_RATE)) {
+                    val fps = format.getInteger(android.media.MediaFormat.KEY_FRAME_RATE)
+                    if (fps > 0) return fps.toFloat()
+                }
+            }
+        } catch (e: Exception) {
+            logger.w("MainActivity", "MediaExtractor 读取源帧率失败，尝试元数据", e)
+        } finally {
+            runCatching { extractor.release() }
+        }
+        val retriever = android.media.MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(this, uri)
+            retriever.extractMetadata(
+                android.media.MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE
+            )?.toFloatOrNull()?.takeIf { it > 0f }
+        } catch (e: Exception) {
+            logger.w("MainActivity", "读取源帧率失败，回退默认帧率", e)
+            null
+        } finally {
+            runCatching { retriever.release() }
+        }
     }
 
     private fun formatSize(bytes: Long): String {

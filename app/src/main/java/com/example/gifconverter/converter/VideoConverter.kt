@@ -36,6 +36,9 @@ class VideoConverter(appContext: Context) {
         mediaProcessor.cancelConversion()
     }
 
+    /** 读取源帧率（抽样预估算生效帧率/总帧数用，口径与转换入口一致） */
+    fun readSourceFps(inputPath: String): Float? = mediaProcessor.readSourceFps(inputPath)
+
     fun convert(
         inputPath: String,
         outputPath: String,
@@ -44,7 +47,9 @@ class VideoConverter(appContext: Context) {
         ffmpegConfig: AppConfig.FFmpegConfig,
         gifskiConfig: AppConfig.GifskiConfig,
         segments: List<TimeRange> = emptyList(),
-        onProgress: ((Float) -> Unit)? = null
+        onProgress: ((Float) -> Unit)? = null,
+        // 总超时透传 MediaProcessor：正式转换默认 5 分钟，抽样预估传更短
+        timeoutMs: Long = 5 * 60 * 1000L
     ): Flow<ConversionResult> = flow {
         // 临时目录唯一命名（时间戳 + UUID），同毫秒并发也不会撞名
         val tempDir = File(
@@ -92,7 +97,8 @@ class VideoConverter(appContext: Context) {
                     ffmpegConfig = ffmpegConfig,
                     gifskiConfig = gifskiConfig,
                     segments = normalizedSegments,
-                    onProgress = onProgress
+                    onProgress = onProgress,
+                    timeoutMs = timeoutMs
                 )
                 logger.i("VideoConverter", "管道化转换成功")
             } catch (e: CancellationException) {

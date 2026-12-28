@@ -146,6 +146,7 @@ FFmpeg is a trademark of Fabrice Bellard.
 - 新增「极致画质」预设；缩放算法扩至 15 档（zscale 7 档 + swscale 回退 8 档，默认 zscale spline36），新增 zscale 抖动 4 档，四个预设全改 zscale
 - 正式包名（applicationId）定为 `com.zly2391.xiaomenggif`，release 签名改读本地 `keystore.properties`
 - 输出宽度改为上限语义：设置值是最大输出宽度，实际输出不超过裁剪后源视频宽度，小源不再被放大
+- 新增转换前体积预估：选片后即时粗估（已校准），点「抽样预估」真转约 2 秒样本推算预计大小（极短片整片样本基本确切），结果带来源标注
 - GitHub Actions CI 跑通（assembleDebug + 单元测试）；真机复测仍在进行，尚未发布新版本
 
 ### v1.0.0 (2026-12-24)

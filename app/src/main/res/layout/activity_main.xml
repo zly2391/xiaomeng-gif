@@ -152,13 +152,45 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom"
-        android:orientation="horizontal"
-        android:gravity="center"
+        android:orientation="vertical"
         android:padding="@dimen/spacing_medium"
         android:paddingBottom="32dp"
         android:background="@color/color_surface"
         android:elevation="12dp"
         android:fitsSystemWindows="true">
+
+        <!-- 体积预估行：选片后显示粗估，点按钮抽样实测推算；未选片隐藏 -->
+        <LinearLayout
+            android:id="@+id/estimate_row"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:paddingBottom="@dimen/spacing_small"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/tv_size_estimate"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:textSize="@dimen/text_body"
+                android:textColor="@color/color_text_secondary"/>
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btn_estimate"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/btn_sample_estimate"
+                style="@style/Widget.MaterialComponents.Button.OutlinedButton"/>
+
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center">
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btn_select_video"
@@ -196,6 +228,8 @@
             app:iconPadding="12dp"
             app:iconTint="@color/white"
             app:elevation="4dp"/>
+
+        </LinearLayout>
 
     </LinearLayout>
 
