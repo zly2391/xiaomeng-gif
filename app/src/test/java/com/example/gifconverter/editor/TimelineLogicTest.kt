@@ -6,6 +6,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+/** 时间线纯逻辑单测：前缀和/缩略图档位与缓存/播放列表 diff/节流。 */
 class TimelineLogicTest {
 
     private fun span(start: Long, end: Long) = SegmentSpan(start, end)
