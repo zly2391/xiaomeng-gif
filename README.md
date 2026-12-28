@@ -34,7 +34,7 @@
 | 视频处理 | FFmpeg 9.1 精简版 + libzimg 3.0.6 (arm64-v8a) |
 | GIF 编码 | Gifski (arm64-v8a) |
 | 架构 | 模块化 (Activity / 自定义 View / 工具类分离) |
-| CI / 测试 | GitHub Actions（assembleDebug + 47 个 JVM 单元测试；lint 非阻塞） |
+| CI / 测试 | GitHub Actions（assembleDebug + 101 个 JVM 单元测试；lint 非阻塞） |
 
 ## 项目结构
 
@@ -148,6 +148,7 @@ FFmpeg is a trademark of Fabrice Bellard.
 - 输出宽度改为上限语义：设置值是最大输出宽度，实际输出不超过裁剪后源视频宽度，小源不再被放大
 - 新增转换前体积预估：选片后即时粗估（已校准），点「抽样预估」真转约 2 秒样本推算预计大小（极短片整片样本基本确切），结果带来源标注
 - Media3 升级 1.4.1 → 1.11.2，时间线拖动接入 ExoPlayer scrubbing mode（拖动中频繁 seek 由播放器合并、松手帧对齐精确 seek），最低版本抬至 minSdk 23（Android 6.0+，Media3 1.9+ 要求），compileSdk 升至 36（targetSdk 不变）
+- 时间线全优化：缩略图分档缓存+可见区优先+增量发布（API 27+ 直接解小图）、片段分割/删除/撤销改 Media3 增量更新播放列表（不重新 prepare）、播放刷新节流、渲染缓存与前缀和、默认缩放缩略图可见、旋转恢复时间线缩放
 - GitHub Actions CI 跑通（assembleDebug + 单元测试）；真机复测仍在进行，尚未发布新版本
 
 ### v1.0.0 (2026-12-24)

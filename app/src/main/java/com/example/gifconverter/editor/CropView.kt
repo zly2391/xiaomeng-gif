@@ -32,6 +32,8 @@ class CropView @JvmOverloads constructor(
 
     private var currentAspectRatio = AspectRatio.FREE
     private var cropRect = RectF()
+    // 预分配 overlay Path，避免 onDraw 每帧新建
+    private val overlayPath = Path()
     private var videoDisplayRect = RectF()
     private var videoWidth = 0
     private var videoHeight = 0
@@ -285,11 +287,10 @@ class CropView @JvmOverloads constructor(
     }
 
     private fun drawOverlay(canvas: Canvas, viewWidth: Float, viewHeight: Float) {
-        val path = Path().apply {
-            addRect(0f, 0f, viewWidth, viewHeight, Path.Direction.CW)
-            addRect(cropRect, Path.Direction.CCW)
-        }
-        canvas.drawPath(path, overlayPaint)
+        overlayPath.reset()
+        overlayPath.addRect(0f, 0f, viewWidth, viewHeight, Path.Direction.CW)
+        overlayPath.addRect(cropRect, Path.Direction.CCW)
+        canvas.drawPath(overlayPath, overlayPaint)
     }
 
     private fun drawGrid(canvas: Canvas) {

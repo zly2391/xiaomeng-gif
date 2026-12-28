@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
@@ -59,6 +60,7 @@ class VideoEditorActivity : AppCompatActivity() {
         private const val STATE_PENDING_START = "state_pending_start"
         private const val STATE_PENDING_END = "state_pending_end"
         private const val STATE_IS_FULLSCREEN = "state_is_fullscreen"
+        private const val STATE_TIMELINE_ZOOM = "state_timeline_zoom"
 
         fun newIntent(
             context: Context,
@@ -168,6 +170,13 @@ class VideoEditorActivity : AppCompatActivity() {
     private var pendingRestoreState: Bundle? = null
     // 恢复时旋转前是否在播；首次 STATE_READY 后按此决定是否自动播放
     private var restoreAutoPlay = false
+    // 旋转恢复的时间线缩放（setupTimelineView 时应用，先于缩略图加载定档）
+    private var pendingTimelineZoom: Float? = null
+    // 已应用到播放器的片段区间：增量 diff 的旧列表（空=未应用，走整表）
+    private var appliedSpans: List<SegmentSpan> = emptyList()
+    // 时间文本节流：播放中 100ms 刷一次，显式操作 force 立即刷
+    private val timeTextThrottle = RefreshThrottle(100)
+    private var lastDisplayedTotalMs = Long.MIN_VALUE
     // onPause 暂停前是否在播（onSaveInstanceState 在 onPause 之后调用）
     private var wasPlayingBeforePause = false
 
@@ -241,6 +250,9 @@ class VideoEditorActivity : AppCompatActivity() {
         outState.putFloat(EXTRA_CROP_RIGHT, cropRight)
         outState.putFloat(EXTRA_CROP_BOTTOM, cropBottom)
         outState.putBoolean(STATE_IS_FULLSCREEN, isFullscreen)
+        if (::timelineView.isInitialized) {
+            outState.putFloat(STATE_TIMELINE_ZOOM, timelineView.currentPixelsPerMs)
+        }
     }
 
     private fun restoreEditorState(savedInstanceState: Bundle) {
@@ -263,6 +275,9 @@ class VideoEditorActivity : AppCompatActivity() {
             cropTop = restoredTop
             cropRight = restoredRight
             cropBottom = restoredBottom
+        }
+        if (savedInstanceState.containsKey(STATE_TIMELINE_ZOOM)) {
+            pendingTimelineZoom = savedInstanceState.getFloat(STATE_TIMELINE_ZOOM)
         }
         if (savedInstanceState.getBoolean(STATE_IS_FULLSCREEN, false)) {
             isFullscreen = true
@@ -425,8 +440,8 @@ class VideoEditorActivity : AppCompatActivity() {
 
                 // 松手后对齐到真实帧，保证预览帧与导出帧一致
                 currentPositionMs = snapCompositionToFrame(currentPositionMs)
-                timelineView.setCurrentPosition(currentPositionMs)
-                updateTimeDisplay()
+                timelineView.setCurrentPosition(currentPositionMs, forceRedraw = true)
+                updateTimeDisplay(force = true)
 
                 // 先关 scrubbing 再做最终精确 seek（拖动容差不影响落点帧），
                 // 拖动前在播的恢复播放、暂停的保持暂停
@@ -454,8 +469,8 @@ class VideoEditorActivity : AppCompatActivity() {
                 // 点击位置也做帧对齐，避免停在前一帧/后一帧之间
                 currentPositionMs = snapCompositionToFrame(currentPositionMs)
                 seekToComposition(currentPositionMs)
-                timelineView.setCurrentPosition(currentPositionMs)
-                updateTimeDisplay()
+                timelineView.setCurrentPosition(currentPositionMs, forceRedraw = true)
+                updateTimeDisplay(force = true)
             }
 
             override fun onEmptyAreaClick(positionMs: Float) {
@@ -534,9 +549,9 @@ class VideoEditorActivity : AppCompatActivity() {
                         isVideoInfoLoaded = true
                         updateSaveEnabled()
                         updateUndoRedoButtons()
-                        updateTimeDisplay()
+                        updateTimeDisplay(force = true)
                         setupTimelineView()
-                        timelineView.setCurrentPosition(currentPositionMs)
+                        timelineView.setCurrentPosition(currentPositionMs, forceRedraw = true)
 
                         // 片段模型已就绪后再准备预览，保证预览与模型一致；
                         // 若播放器已存在（异常时序），无条件按片段重建播放列表
@@ -570,6 +585,9 @@ class VideoEditorActivity : AppCompatActivity() {
     }
 
     private fun setupTimelineView() {
+        // 先恢复缩放再加载缩略图，首档即按恢复档位解码不浪费
+        pendingTimelineZoom?.let { timelineView.setPixelsPerMs(it) }
+        pendingTimelineZoom = null
         videoUri?.let { timelineView.setVideoUri(it, clipManager.videoDurationMs) }
         updateTimelineSegments()
     }
@@ -629,6 +647,7 @@ class VideoEditorActivity : AppCompatActivity() {
                 
                 // 准备媒体源 - 每个片段一个裁剪后的 MediaItem，预览效果与分割/删除后的输出一致
                 setMediaItems(buildMediaItems(uri))
+                appliedSpans = currentSpans()
                 logger.d("VideoEditor", "MediaItems 已设置: ${clipManager.getSegments().size} 个片段")
                 
                 // 准备媒体 - 异步加载
@@ -678,8 +697,8 @@ class VideoEditorActivity : AppCompatActivity() {
                                         0L, clipManager.getCompositionDurationMs()
                                     )
                                     seekToComposition(currentPositionMs)
-                                    timelineView.setCurrentPosition(currentPositionMs)
-                                    updateTimeDisplay()
+                                    timelineView.setCurrentPosition(currentPositionMs, forceRedraw = true)
+                                    updateTimeDisplay(force = true)
                                     playWhenReady = restoreAutoPlay
                                     restoreAutoPlay = false
                                     isFirstPrepared = false
@@ -835,6 +854,7 @@ class VideoEditorActivity : AppCompatActivity() {
     private fun releaseVideo() {
         handler.removeCallbacks(updateTimelineRunnable)
         cancelScrubbing("releaseVideo")
+        appliedSpans = emptyList()
         exoPlayer?.let { player ->
             try {
                 player.stop()
@@ -851,19 +871,27 @@ class VideoEditorActivity : AppCompatActivity() {
         if (isPlaying) pause() else play()
     }
 
+    private fun currentSpans(): List<SegmentSpan> =
+        clipManager.getSegments().map { SegmentSpan(it.startTime, it.endTime) }
+
     /** 每个片段一个 MediaItem（带裁剪区间），预览即为最终拼接效果 */
-    private fun buildMediaItems(uri: Uri): List<androidx.media3.common.MediaItem> {
-        val segments = clipManager.getSegments()
-        if (segments.isEmpty()) {
+    private fun buildMediaItems(uri: Uri): List<androidx.media3.common.MediaItem> =
+        buildMediaItems(uri, currentSpans())
+
+    private fun buildMediaItems(
+        uri: Uri,
+        spans: List<SegmentSpan>
+    ): List<androidx.media3.common.MediaItem> {
+        if (spans.isEmpty()) {
             return listOf(androidx.media3.common.MediaItem.fromUri(uri))
         }
-        return segments.map { segment ->
+        return spans.map { span ->
             androidx.media3.common.MediaItem.Builder()
                 .setUri(uri)
                 .setClippingConfiguration(
                     androidx.media3.common.MediaItem.ClippingConfiguration.Builder()
-                        .setStartPositionMs(segment.startTime.coerceAtLeast(0L))
-                        .setEndPositionMs(segment.endTime)
+                        .setStartPositionMs(span.startMs.coerceAtLeast(0L))
+                        .setEndPositionMs(span.endMs)
                         .build()
                 )
                 .build()
@@ -921,7 +949,7 @@ class VideoEditorActivity : AppCompatActivity() {
                 withContext(Dispatchers.Main) {
                     if (!isActive || isDestroyed || isFinishing) return@withContext
                     frameTimestampsMs = frames
-                    updateTimeDisplay()
+                    updateTimeDisplay(force = true)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -1005,32 +1033,99 @@ class VideoEditorActivity : AppCompatActivity() {
         return clipManager.getCompositionStart(index) + offset
     }
 
-    /** 片段增删后重建播放列表，并保持当前画面位置 */
+    /**
+     * 片段增删后增量更新播放列表（Media3 add/remove/replace，不调 prepare，
+     * 解码器不 flush 无闪烁）；旧列表未知或与播放器不一致时整表兜底。
+     * 保持当前合成位置与播放/暂停状态（playWhenReady 不动）。
+     */
     private fun rebuildMediaItems() {
-        // 片段重建与 scrubbing 不并存：先关拖动会话再换播放列表
+        // 片段更新与 scrubbing 不并存：先关拖动会话再换播放列表
         cancelScrubbing("rebuildMediaItems")
         val player = exoPlayer ?: return
         val uri = videoUri ?: return
-        val segments = clipManager.getSegments()
-        if (segments.isEmpty()) return
+        val newSpans = currentSpans()
+        if (newSpans.isEmpty()) return
 
-        val wasPlaying = player.isPlaying
-        var acc = 0L
-        var targetIndex = 0
-        var targetPos = 0L
-        for ((index, segment) in segments.withIndex()) {
-            val length = segment.endTime - segment.startTime
-            if (currentPositionMs < acc + length || index == segments.lastIndex) {
-                targetIndex = index
-                targetPos = (currentPositionMs - acc).coerceIn(0L, length)
-                break
-            }
-            acc += length
+        val oldCurrentIndex = player.currentMediaItemIndex
+        val op = if (appliedSpans.isEmpty() ||
+            player.mediaItemCount != appliedSpans.size
+        ) {
+            PlaylistOp.FullRebuild
+        } else {
+            computePlaylistDiff(appliedSpans, newSpans)
         }
 
-        player.setMediaItems(buildMediaItems(uri), targetIndex, targetPos)
-        player.prepare()
-        if (wasPlaying) player.play()
+        when (op) {
+            is PlaylistOp.None -> {
+                logger.d("VideoEditor", "片段未变化，播放列表不动")
+                return
+            }
+            is PlaylistOp.FullRebuild -> {
+                logger.i(
+                    "VideoEditor",
+                    "播放列表整表重建（兜底）: ${appliedSpans.size} -> ${newSpans.size} 段"
+                )
+                val (targetIndex, targetPos) = compositionTarget(newSpans)
+                player.setMediaItems(buildMediaItems(uri, newSpans), targetIndex, targetPos)
+                player.prepare()
+            }
+            is PlaylistOp.Add -> {
+                logger.i("VideoEditor", "播放列表增量 Add: index=${op.index} +${op.spans.size} 段")
+                player.addMediaItems(op.index, buildMediaItems(uri, op.spans))
+                reseekAfterPlaylistOp(player, newSpans, oldCurrentIndex, op.index, op.index)
+            }
+            is PlaylistOp.Remove -> {
+                logger.i(
+                    "VideoEditor",
+                    "播放列表增量 Remove: [${op.fromIndex}, ${op.toIndex})"
+                )
+                player.removeMediaItems(op.fromIndex, op.toIndex)
+                reseekAfterPlaylistOp(player, newSpans, oldCurrentIndex, op.fromIndex, op.toIndex)
+            }
+            is PlaylistOp.Replace -> {
+                logger.i(
+                    "VideoEditor",
+                    "播放列表增量 Replace: [${op.fromIndex}, ${op.toIndex}) -> ${op.spans.size} 段"
+                )
+                player.replaceMediaItems(
+                    op.fromIndex, op.toIndex, buildMediaItems(uri, op.spans)
+                )
+                reseekAfterPlaylistOp(player, newSpans, oldCurrentIndex, op.fromIndex, op.toIndex)
+            }
+        }
+        appliedSpans = newSpans
+    }
+
+    /** 当前合成位置在新片段表中的 (下标, 片段内偏移)。 */
+    private fun compositionTarget(spans: List<SegmentSpan>): Pair<Int, Long> {
+        val prefix = segmentPrefixSums(spans)
+        return compositionToSegment(prefix, currentPositionMs) ?: (0 to 0L)
+    }
+
+    /**
+     * 增量操作后校准位置：播放中且当前片段不在被动区间内不 seek
+     * （增删其他片段时当前片段无缝续播，索引平移由播放器处理）；
+     * 当前片段被删/替换或暂停位置不一致时 seek 到当前合成位置校准。
+     * [affectedFrom, affectedTo) 为旧列表中被动区间（Add 为空区间）。
+     */
+    private fun reseekAfterPlaylistOp(
+        player: ExoPlayer,
+        newSpans: List<SegmentSpan>,
+        oldCurrentIndex: Int,
+        affectedFrom: Int,
+        affectedTo: Int
+    ) {
+        val (targetIndex, targetPos) = compositionTarget(newSpans)
+        if (player.playWhenReady && oldCurrentIndex !in affectedFrom until affectedTo) {
+            return
+        }
+        if (!player.playWhenReady &&
+            player.currentMediaItemIndex == targetIndex &&
+            kotlin.math.abs(player.currentPosition - targetPos) <= 1L
+        ) {
+            return
+        }
+        player.seekTo(targetIndex, targetPos)
     }
 
     private fun play() {
@@ -1045,7 +1140,7 @@ class VideoEditorActivity : AppCompatActivity() {
                     currentPositionMs = 0L
                 } else {
                     currentPositionMs = currentPos
-                    timelineView.setCurrentPosition(currentPositionMs)
+                    timelineView.setCurrentPosition(currentPositionMs, forceRedraw = true)
                 }
                 
                 player.play()
@@ -1065,7 +1160,7 @@ class VideoEditorActivity : AppCompatActivity() {
             try {
                 player.pause()
                 currentPositionMs = playerCompositionPosition()
-                timelineView.setCurrentPosition(currentPositionMs)
+                timelineView.setCurrentPosition(currentPositionMs, forceRedraw = true)
                 isPlaying = false
                 btnPlayPause.setImageResource(R.drawable.ic_play)
                 handler.removeCallbacks(updateTimelineRunnable)
@@ -1087,9 +1182,18 @@ class VideoEditorActivity : AppCompatActivity() {
         }
     }
 
-    private fun updateTimeDisplay() {
+    /**
+     * 时间文本刷新：播放/拖动中 100ms 节流，显式操作 force 立即刷；
+     * 总时长仅在合成时长变化时设（片段增删后）。
+     */
+    private fun updateTimeDisplay(force: Boolean = false) {
+        val totalMs = clipManager.getCompositionDurationMs()
+        if (totalMs != lastDisplayedTotalMs) {
+            lastDisplayedTotalMs = totalMs
+            tvTotalTime.text = formatTime(totalMs)
+        }
+        if (!timeTextThrottle.shouldRefresh(SystemClock.elapsedRealtime(), force)) return
         tvCurrentTime.text = formatTime(currentPositionMs)
-        tvTotalTime.text = formatTime(clipManager.getCompositionDurationMs())
         updateFrameInfo()
     }
 
@@ -1131,8 +1235,8 @@ class VideoEditorActivity : AppCompatActivity() {
         if (target == currentPositionMs) return
         currentPositionMs = target.coerceIn(0L, clipManager.getCompositionDurationMs())
         seekToComposition(currentPositionMs)
-        timelineView.setCurrentPosition(currentPositionMs)
-        updateTimeDisplay()
+        timelineView.setCurrentPosition(currentPositionMs, forceRedraw = true)
+        updateTimeDisplay(force = true)
     }
 
     /** 源帧时间落在某个片段内时，返回它在合成时间轴上的位置 */
@@ -1159,8 +1263,8 @@ class VideoEditorActivity : AppCompatActivity() {
         // currentPositionMs 为合成时间，按所在片段换算后分割
         // 先对齐到帧，再分割，避免切点落在两帧之间
         currentPositionMs = snapCompositionToFrame(currentPositionMs)
-        timelineView.setCurrentPosition(currentPositionMs)
-        updateTimeDisplay()
+        timelineView.setCurrentPosition(currentPositionMs, forceRedraw = true)
+        updateTimeDisplay(force = true)
         // 不在此 seek：分割后 rebuildMediaItems 会按 currentPositionMs 定位
 
         val success = clipManager.splitAtComposition(currentPositionMs)
@@ -1185,8 +1289,8 @@ class VideoEditorActivity : AppCompatActivity() {
         } else {
             currentPositionMs.coerceIn(0L, compDuration - 1L)
         }
-        timelineView.setCurrentPosition(currentPositionMs)
-        updateTimeDisplay()
+        timelineView.setCurrentPosition(currentPositionMs, forceRedraw = true)
+        updateTimeDisplay(force = true)
     }
 
     private fun deleteSelectedSegment() {

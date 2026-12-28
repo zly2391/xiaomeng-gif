@@ -1,0 +1,255 @@
+package com.example.gifconverter.editor
+
+import java.util.Locale
+import kotlin.math.abs
+
+/**
+ * 时间线纯逻辑：片段前缀和、缩略图档位/排序/缓存、播放列表 diff、
+ * 刷新节流判定、刻度标签格式化。无 Android 依赖，可 JVM 单测。
+ */
+
+/** 片段在源视频中的区间（毫秒），播放列表 diff 的比较单位。 */
+data class SegmentSpan(val startMs: Long, val endMs: Long) {
+    val durationMs: Long get() = endMs - startMs
+}
+
+/** 前缀和：result[i] 为前 i 个片段的总时长，result[size] 为合成总时长。 */
+fun segmentPrefixSums(spans: List<SegmentSpan>): LongArray {
+    val result = LongArray(spans.size + 1)
+    for (i in spans.indices) {
+        result[i + 1] = result[i] + spans[i].durationMs
+    }
+    return result
+}
+
+/**
+ * 合成时间 → (片段下标, 片段内偏移)。prefixSums 来自 [segmentPrefixSums]。
+ * 位置恰在片段边界时归入后一片段（与 seek 语义一致）；末尾归入最后片段末端。
+ * 无片段返回 null。
+ */
+fun compositionToSegment(prefixSums: LongArray, compositionMs: Long): Pair<Int, Long>? {
+    val count = prefixSums.size - 1
+    if (count <= 0) return null
+    val total = prefixSums[count]
+    val clamped = compositionMs.coerceIn(0L, total)
+    // 二分找最后一个 prefixSums[i] <= clamped 的 i（i 为片段下标）
+    var lo = 0
+    var hi = count - 1
+    while (lo < hi) {
+        val mid = (lo + hi + 1) ushr 1
+        if (prefixSums[mid] <= clamped) lo = mid else hi = mid - 1
+    }
+    val offset = (clamped - prefixSums[lo]).coerceAtMost(prefixSums[lo + 1] - prefixSums[lo])
+    return lo to offset
+}
+
+/** 默认缩放（像素/毫秒）：打开编辑页的初始值，缩略图在此档可见。 */
+const val DEFAULT_PIXELS_PER_MS = 0.1f
+
+/** 缩略图绘制的最低缩放：默认档恰好可见（>=），再缩小才隐藏。 */
+const val THUMBNAIL_MIN_PIXELS_PER_MS = 0.1f
+
+/** 单档缩略图数量上限（超长视频降低采样密度）。 */
+const val MAX_THUMBNAIL_COUNT = 400L
+
+/**
+ * 缩略图采样间隔（毫秒），同时作为缓存档位键：
+ * 高缩放 1s、默认档 2s、低缩放 5s；超长视频按 400 张封顶放大间隔。
+ * 档位边界与绘制可见阈值对齐（默认 0.1 落入 2s 档）。
+ */
+fun thumbnailIntervalMs(pixelsPerMs: Float, videoDurationMs: Long): Long {
+    var interval = when {
+        pixelsPerMs > 0.2f -> 1000L
+        pixelsPerMs >= THUMBNAIL_MIN_PIXELS_PER_MS -> 2000L
+        else -> 5000L
+    }
+    if (videoDurationMs > 0 && videoDurationMs / interval > MAX_THUMBNAIL_COUNT) {
+        interval = (videoDurationMs / MAX_THUMBNAIL_COUNT).coerceAtLeast(1000L)
+    }
+    return interval
+}
+
+/** 某档位下全部采样时刻（升序，含 0，不含时长末端）。 */
+fun thumbnailSampleTimes(videoDurationMs: Long, intervalMs: Long): List<Long> {
+    if (videoDurationMs <= 0L || intervalMs <= 0L) return emptyList()
+    val result = ArrayList<Long>()
+    var timeMs = 0L
+    while (timeMs < videoDurationMs) {
+        result.add(timeMs)
+        timeMs += intervalMs
+    }
+    return result
+}
+
+/**
+ * 可见区优先排序：距可见区间 [visibleStartMs, visibleEndMs] 越近越先解码，
+ * 区间内距离为 0 并按时间升序，其余按距离、再按时间升序（稳定确定）。
+ */
+fun visibleFirstOrder(
+    timesMs: List<Long>,
+    visibleStartMs: Long,
+    visibleEndMs: Long
+): List<Long> {
+    val start = minOf(visibleStartMs, visibleEndMs)
+    val end = maxOf(visibleStartMs, visibleEndMs)
+    fun distance(t: Long): Long = when {
+        t < start -> start - t
+        t > end -> t - end
+        else -> 0L
+    }
+    return timesMs.sortedWith(compareBy({ distance(it) }, { it }))
+}
+
+/**
+ * 缩略图分档缓存（泛型，Bitmap 所有权由调用方经 [onEvict] 回收）。
+ *
+ * - 键为档位间隔，档内按采样时刻存值；同档命中不重解码；
+ * - 总条目有界（[maxTotalEntries]），超限时整档淘汰最久未用的非当前档；
+ * - [put] 同键覆盖时旧值经 [onEvict] 交还调用方回收；
+ * - [clear] 全部交还回收（换视频/detach）。
+ *
+ * 非线程安全：仅主线程访问（解码在 IO、发布回主线程入缓存）。
+ */
+class ThumbnailTierCache<T>(
+    private val maxTotalEntries: Int,
+    private val onEvict: (T) -> Unit
+) {
+    // accessOrder=true：get/put 刷新档位 LRU 顺序
+    private val tiers = LinkedHashMap<Long, LinkedHashMap<Long, T>>(4, 0.75f, true)
+    private var currentTier: Long = Long.MIN_VALUE
+
+    val totalEntries: Int get() = tiers.values.sumOf { it.size }
+    val tierCount: Int get() = tiers.size
+
+    /** 标记当前使用档（淘汰时保护该档），并刷新其 LRU 顺序。 */
+    fun touchTier(tierIntervalMs: Long) {
+        currentTier = tierIntervalMs
+        tiers[tierIntervalMs] // accessOrder 下 get 刷新顺序
+    }
+
+    fun get(tierIntervalMs: Long, timeMs: Long): T? = tiers[tierIntervalMs]?.get(timeMs)
+
+    fun contains(tierIntervalMs: Long, timeMs: Long): Boolean =
+        tiers[tierIntervalMs]?.containsKey(timeMs) == true
+
+    /** 某档全部条目（时刻升序），供增量发布时重建显示列表。 */
+    fun entries(tierIntervalMs: Long): List<Pair<Long, T>> =
+        tiers[tierIntervalMs]?.entries
+            ?.map { it.key to it.value }
+            ?.sortedBy { it.first }
+            ?: emptyList()
+
+    fun put(tierIntervalMs: Long, timeMs: Long, value: T) {
+        val tier = tiers.getOrPut(tierIntervalMs) { LinkedHashMap() }
+        val replaced = tier.put(timeMs, value)
+        if (replaced != null && replaced !== value) onEvict(replaced)
+        trimToBound()
+    }
+
+    fun clear() {
+        for (tier in tiers.values) {
+            for (value in tier.values) onEvict(value)
+        }
+        tiers.clear()
+        currentTier = Long.MIN_VALUE
+    }
+
+    private fun trimToBound() {
+        while (totalEntries > maxTotalEntries) {
+            // 淘汰最久未用且非当前档；只剩当前档时不再淘汰
+            // （单档本身受 400 张封顶，不会无限增长）
+            val victimKey = tiers.keys.firstOrNull { it != currentTier } ?: return
+            val victim = tiers.remove(victimKey) ?: return
+            for (value in victim.values) onEvict(value)
+        }
+    }
+}
+
+/** 播放列表增量操作（对应 Media3 Player 的 add/remove/replace）。 */
+sealed class PlaylistOp {
+    object None : PlaylistOp()
+    data class Add(val index: Int, val spans: List<SegmentSpan>) : PlaylistOp()
+    data class Remove(val fromIndex: Int, val toIndex: Int) : PlaylistOp()
+    data class Replace(
+        val fromIndex: Int,
+        val toIndex: Int,
+        val spans: List<SegmentSpan>
+    ) : PlaylistOp()
+
+    /** 无法增量等价（旧列表为空等），调用方整表重建。 */
+    object FullRebuild : PlaylistOp()
+}
+
+/**
+ * 最小单区间 diff：公共前缀/后缀不动，中间段按增/删/替换处理。
+ * 覆盖分割（1→2 Replace）、删除（Remove）、撤销分割（2→1 Replace）、
+ * 撤销删除（Add）、裁剪区间变化（Replace）等全部片段操作。
+ */
+fun computePlaylistDiff(old: List<SegmentSpan>, new: List<SegmentSpan>): PlaylistOp {
+    if (old == new) return PlaylistOp.None
+    if (old.isEmpty() || new.isEmpty()) return PlaylistOp.FullRebuild
+
+    var prefix = 0
+    val maxPrefix = minOf(old.size, new.size)
+    while (prefix < maxPrefix && old[prefix] == new[prefix]) prefix++
+
+    var suffix = 0
+    val maxSuffix = minOf(old.size - prefix, new.size - prefix)
+    while (suffix < maxSuffix &&
+        old[old.size - 1 - suffix] == new[new.size - 1 - suffix]
+    ) {
+        suffix++
+    }
+
+    val oldMidEnd = old.size - suffix
+    val newMid = new.subList(prefix, new.size - suffix)
+    return when {
+        prefix == oldMidEnd && newMid.isNotEmpty() ->
+            PlaylistOp.Add(prefix, newMid.toList())
+        newMid.isEmpty() && prefix < oldMidEnd ->
+            PlaylistOp.Remove(prefix, oldMidEnd)
+        else ->
+            PlaylistOp.Replace(prefix, oldMidEnd, newMid.toList())
+    }
+}
+
+/**
+ * 播放中重绘节流：播放头位移不足 1px 不重绘。
+ * 高缩放下每帧位移大、恒重绘（平滑不倒退）；低缩放省主线程。
+ */
+fun shouldRedrawForPosition(
+    lastDrawnPositionMs: Float,
+    newPositionMs: Float,
+    pixelsPerMs: Float
+): Boolean {
+    if (pixelsPerMs <= 0f) return true
+    return abs(newPositionMs - lastDrawnPositionMs) * pixelsPerMs >= 1f
+}
+
+/** 文本刷新节流（注入时钟可测）：force 立即刷新并重置计时。 */
+class RefreshThrottle(private val intervalMs: Long) {
+    private var lastRefreshMs: Long = Long.MIN_VALUE
+
+    fun shouldRefresh(nowMs: Long, force: Boolean): Boolean {
+        if (force || lastRefreshMs == Long.MIN_VALUE ||
+            nowMs - lastRefreshMs >= intervalMs
+        ) {
+            lastRefreshMs = nowMs
+            return true
+        }
+        return false
+    }
+}
+
+/** 时间线刻度标签（与原 formatTime 输出一致）。 */
+fun formatTimelineLabel(ms: Long): String {
+    val totalSeconds = ms / 1000
+    val minutes = totalSeconds / 60
+    val seconds = totalSeconds % 60
+    val millis = (ms % 1000) / 100
+    return if (minutes > 0) {
+        String.format(Locale.US, "%02d:%02d.%0d", minutes, seconds, millis)
+    } else {
+        String.format(Locale.US, "%02d.%01d", seconds, millis)
+    }
+}
