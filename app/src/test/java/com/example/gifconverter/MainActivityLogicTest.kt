@@ -66,6 +66,6 @@ class MainActivityLogicTest {
     fun formatSizeUnits() {
         assertEquals("512 KB", formatSize(512L * 1024))
         assertEquals("1.0 MB", formatSize(1024L * 1024))
-        assertEquals("15.6 MB", formatSize(15_613_040L))
+        assertEquals("14.9 MB", formatSize(15_613_040L))
     }
 }
