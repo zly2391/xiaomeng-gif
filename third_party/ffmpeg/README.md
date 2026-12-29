@@ -114,11 +114,11 @@ hqdn3d → unsharp → deband → gradfun`（调色/降噪/锐化/去色带/grad
 | | `mjpeg` | 相机/行车记录仪 avi/mov |
 | | `prores` | iPhone ProRes mov，手机场景真实存在 |
 | | `dnxhd,theora,gif,rawvideo` | 专业/ogg/动图/未压缩 avi，小众但便宜 |
-| 解析器 | `h264,hevc,vp9,av1,vvc,mpeg4video,mpegvideo,mjpeg,vc1` | mpegts 等裸流补帧边界；容器内多不依赖，保留作保险 |
+| 解析器 | `h264,hevc,vp8,vp9,av1,vvc,mpeg4video,mpegvideo,mjpeg,vc1`（另含 aac/ac3 等音频解析器，见上 configure 行） | mpegts 等裸流补帧边界；容器内多不依赖，保留作保险 |
 | | `png` | image2 的 PNG 文字图层在解码前给出尺寸/像素格式 |
 | 输出 | `yuv4mpegpipe` muxer + `wrapped_avframe` encoder | 代码 `-f yuv4mpegpipe -` 管道喂 gifski 的唯一输出。注意该 muxer 的默认视频编码器是 `wrapped_avframe` 而非 `rawvideo`，代码未传 `-c:v`，漏启用会报 "Encoder not found"（退出码 8，2026-12-25 真机实证后修正）；`rawvideo` 只保留 decoder |
 | BSF | `extract_extradata,av1_frame_merge,vp9_superframe,null` | 个别容器 extradata 转换保险，体积可忽略 |
-| 滤镜 | 代码所用全部：`trim,setpts,fps,concat,crop,scale,zscale,setsar,eq,hue,colorchannelmixer,hqdn3d,unsharp,deband,gradfun` | 与命令拼装逐项对应；缩放默认走 `zscale`，`scale` 作回退 |
+| 滤镜 | 代码所用全部：`trim,setpts,fps,concat,crop,scale,zscale,setsar,eq,hue,colorchannelmixer,hqdn3d,unsharp,deband,gradfun,overlay` | 与命令拼装逐项对应；缩放默认走 `zscale`，`scale` 作回退 |
 | | `overlay` | 文字功能：把透明 PNG 文字图层叠到视频上（framesync 随 overlay 自动带入，格式转换靠已有 `format`/`scale`；不编 drawtext/freetype，文字由 App Canvas 渲染、可调颜色） |
 | | `transpose,hflip,vflip` | 代码里没有，但 ffmpeg CLI autorotate 会自动插入处理竖屏旋转/镜像元数据，缺了竖屏视频会横过来 |
 | | `buffer,buffersink,format,null` | 滤镜图基础设施与像素格式自动转换 |

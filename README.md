@@ -43,7 +43,7 @@
 | 视频处理 | FFmpeg 9.1 精简版 + libzimg 3.0.6 (arm64-v8a) |
 | GIF 编码 | Gifski 1.34.0 (arm64-v8a) |
 | 架构 | 模块化 (Activity / 自定义 View / 工具类分离) |
-| CI / 测试 | GitHub Actions（assembleDebug + assembleRelease 验证 + 125 个 JVM 单元测试；lint 非阻塞） |
+| CI / 测试 | GitHub Actions（assembleDebug + assembleRelease 验证 + 147 个 JVM 单元测试；lint 非阻塞，当前 0 error） |
 
 ## 项目结构
 
@@ -86,7 +86,7 @@ app/src/main/java/com/example/gifconverter/  # 源码包名（内部），应用
 # Release 构建（有 keystore.properties 时用正式签名，否则回退 debug 签名）
 ./gradlew.bat assembleRelease
 
-# 单元测试（125 个 JVM 单元测试）
+# 单元测试（147 个 JVM 单元测试）
 ./gradlew.bat testDebugUnitTest
 
 # 代码规范检查（lint 非阻塞，当前 0 error）
@@ -161,6 +161,7 @@ FFmpeg is a trademark of Fabrice Bellard.
 ## 更新日志
 
 ### 未发布
+- 全代码检查新增重要八条：主页/设置页状态保存（旋转、切后台不丢选片/片段/文字与未保存设置，转换进度可接回）；转换失败/取消保留选片与编辑结果可直接重试（仅成功后清空）；重新选片后在编辑器取消完整回滚到旧视频旧片段；数字输入对话框不再崩溃、输入值自动对齐合法档位；旧版本遗留的超范围设置自动钳制，设置页不再打不开；导出保存移后台线程不卡界面，成品「查看/分享」改走 FileProvider 授权；仓库 LICENSE 第三方许可声明改准补全；滤镜开关关闭再打开恢复原参数，滑杆显示与实际保存一致
 - 全代码检查先修五条：时间线双指捏合松开一指后缩略图换档与剩余手指拖动修复、指距为 0 不再使缩放失效；文字 Bitmap 加像素预算（极端大字长文降采样渲染、导出等比放大，不再 OOM），预览捏合改缩放旧图+停顿重渲染；极致画质帧率×播放速度按生效帧率校验，超 GIF 上限明确报错不再静默钳速；长视频帧表稀疏采样覆盖全长、表外吸附/步进按平均帧时长外推，不再跳回截断点；删除/撤销/重做后播放头按源画面重映射，暂停删前段不再跳帧
 
 ### v1.0.0 (2026-12-29) 首个正式版
