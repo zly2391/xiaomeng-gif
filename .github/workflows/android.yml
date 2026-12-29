@@ -5,6 +5,14 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      release_mode:
+        description: 'Release 构建模式：verify=无密钥验证（debug 签名回退，仅验 R8/体积）；signed=正式签名（Secrets 注入，缺密钥直接失败）'
+        type: choice
+        options:
+          - verify
+          - signed
+        default: verify
 
 jobs:
   build:
@@ -14,7 +22,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
@@ -31,9 +39,63 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug testDebugUnitTest --stacktrace
 
-      - name: Lint (non-blocking)
+      - name: Lint (non-blocking, report in summary)
         continue-on-error: true
-        run: ./gradlew lintDebug --stacktrace
+        run: |
+          ./gradlew lintDebug --stacktrace || true
+          echo '## Lint report' >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          cat app/build/reports/lint-results-debug.txt >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || echo 'no lint txt report' >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          cat app/build/reports/lint-results-debug.txt 2>/dev/null || true
+
+      - name: Build release APK (verify, no signing key)
+        if: github.event_name != 'workflow_dispatch' || inputs.release_mode == 'verify'
+        run: |
+          ./gradlew assembleRelease --stacktrace
+          ls -l app/build/outputs/apk/release/
+          for apk in app/build/outputs/apk/release/*.apk; do
+            echo "== $apk"
+            sha256sum "$apk"
+            python3 - "$apk" <<'PY'
+          import sys, zipfile
+          z = zipfile.ZipFile(sys.argv[1])
+          for i in z.infolist():
+              if i.filename.endswith('.so'):
+                  print(i.filename, i.file_size)
+          PY
+          done
+
+      - name: Build release APK (signed)
+        if: github.event_name == 'workflow_dispatch' && inputs.release_mode == 'signed'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          for v in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [ -z "${!v}" ]; then
+              echo "::error::缺少 secret $v，正式签名构建中止"
+              exit 1
+            fi
+          done
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release-keystore.p12"
+          {
+            echo "storeFile=$RUNNER_TEMP/release-keystore.p12"
+            echo "storePassword=$KEYSTORE_PASSWORD"
+            echo "keyAlias=$KEY_ALIAS"
+            echo "keyPassword=$KEY_PASSWORD"
+          } > keystore.properties
+          ./gradlew assembleRelease -PrequireReleaseSigning=true --stacktrace
+          rm -f keystore.properties "$RUNNER_TEMP/release-keystore.p12"
+          ls -l app/build/outputs/apk/release/
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          for apk in app/build/outputs/apk/release/*.apk; do
+            echo "== $apk"
+            sha256sum "$apk"
+            "$APKSIGNER" verify --print-certs "$apk"
+          done
 
       - name: Upload debug APK
         if: always()
@@ -41,6 +103,14 @@ jobs:
         with:
           name: app-debug-apk
           path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: ignore
+
+      - name: Upload release APK
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-release-apk
+          path: app/build/outputs/apk/release/*.apk
           if-no-files-found: ignore
 
       - name: Upload lint report
