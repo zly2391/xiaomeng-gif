@@ -48,19 +48,19 @@ Configure args:
   --enable-swresample
   --disable-everything
   --enable-protocol=file,pipe
-  --enable-demuxer=mov,matroska,avi,mpegts,mpegps,flv,asf,ogg,ivf,gif,rm,mxf
+  --enable-demuxer=mov,matroska,avi,mpegts,mpegps,flv,asf,ogg,ivf,gif,rm,mxf,image2
   --enable-decoder=h264,hevc,vp8,vp9,av1,vvc,mpeg4,mpeg2video,mpeg1video,mjpeg,h263,flv,vp6f,vc1,wmv3,theora,prores,dnxhd,gif,png,qtrle,cinepak,rawvideo
-  --enable-parser=h264,hevc,vp8,vp9,av1,vvc,mpeg4video,mpegvideo,mjpeg,vc1,aac,ac3,mpegaudio,opus,vorbis,flac
+  --enable-parser=h264,hevc,vp8,vp9,av1,vvc,mpeg4video,mpegvideo,mjpeg,vc1,png,aac,ac3,mpegaudio,opus,vorbis,flac
   --enable-muxer=yuv4mpegpipe
   --enable-encoder=wrapped_avframe
   --enable-bsf=extract_extradata,av1_frame_merge,vp9_superframe,null
-  --enable-filter=buffer,buffersink,format,null,trim,setpts,fps,concat,crop,scale,zscale,setsar,transpose,hflip,vflip,eq,hue,colorchannelmixer,hqdn3d,unsharp,deband,gradfun
+  --enable-filter=buffer,buffersink,format,null,trim,setpts,fps,concat,crop,scale,zscale,setsar,transpose,hflip,vflip,eq,hue,colorchannelmixer,hqdn3d,unsharp,deband,gradfun,overlay
   --extra-cflags=-O3 -I/home/runner/work/xiaomeng-gif/xiaomeng-gif/third_party/ffmpeg/build/zimg-install-arm64-v8a-api21/include -ffile-prefix-map=/home/runner/work/xiaomeng-gif/xiaomeng-gif/third_party/ffmpeg/build/ffmpeg-9.1=ffmpeg-src -Wdate-time
   --extra-ldflags=-L/home/runner/work/xiaomeng-gif/xiaomeng-gif/third_party/ffmpeg/build/zimg-install-arm64-v8a-api21/lib -Wl,-z,max-page-size=16384 -Wl,--build-id=none
   --extra-libs=-L/home/runner/work/xiaomeng-gif/xiaomeng-gif/third_party/ffmpeg/build -lpthread_atfork_stub -lm
 Output: app/src/main/jniLibs/arm64-v8a/libffmpeg.so
-Output size: 8684880 bytes
-Output SHA256: a4d089950a700c2446a9456d0bae7e2c109454fa79760fb51b1079c2bb960835
+Output size: 8761608 bytes
+Output SHA256: 9feffe482fcab6434bb79d02824275b381279520ae41768eb54563e28f84d310
 DT_NEEDED:
   libm.so
   libz.so
