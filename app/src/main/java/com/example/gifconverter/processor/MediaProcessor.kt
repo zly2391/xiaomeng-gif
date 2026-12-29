@@ -157,6 +157,16 @@ class MediaProcessor(
             } else {
                 ffmpegConfig
             }
+            // autoFps 生效帧率已解析：按生效值复检帧率×速度，
+            // 超限明确报错（界面可感知），不再在 gifski 命令里静默钳速
+            AppConfig.speedValidationError(
+                effectiveFfmpegConfig.fps, gifskiConfig.speed
+            )?.let { error ->
+                logger.w("MediaProcessor", "帧率×速度超限: $error")
+                throw VideoConverter.ConversionException(
+                    error, ConversionStage.VALIDATION
+                )
+            }
             // 输出宽度只解析一次：设置宽度为最大输出宽度，不超过裁剪后源可见
             // 宽度（小源不放大）；FFmpeg 缩放与 Gifski --width 共用同一生效值。
             // 多片段来自同一输入文件，尺寸一致，无需逐片段取保守值。
@@ -232,27 +242,33 @@ class MediaProcessor(
             // 无文字时不渲染、不加输入，管线与旧版完全一致（零回归）。
             // 抽样预估走同一入口，文字自动计入样本。
             val activeText = textOverlay?.sanitized()?.takeIf { it.isActive }
+            var textOverlayUpscale = 1f
             if (activeText != null) {
                 val png = File(
                     context.cacheDir,
                     "temp_text_overlay_${UUID.randomUUID()}.png"
                 )
-                if (!TextOverlayRenderer.renderPng(
-                        activeText, widthResolution.effectiveWidth, png
-                    )
-                ) {
-                    throw VideoConverter.ConversionException(
-                        "文字渲染失败",
-                        ConversionStage.PREPARATION
-                    )
-                }
+                // 极端大字长文时渲染侧按像素预算降采样，返回放大倍率，
+                // FFmpeg scale 放大回原尺寸，overlay 定位比例不变
+                val upscale = TextOverlayRenderer.renderPng(
+                    activeText, widthResolution.effectiveWidth, png
+                ) ?: throw VideoConverter.ConversionException(
+                    "文字渲染失败",
+                    ConversionStage.PREPARATION
+                )
+                textOverlayUpscale = upscale
                 textPngFile = png
                 logger.i(
                     "MediaProcessor",
                     "文字叠加: 颜色=${TextOverlayConfig.hexOf(activeText.colorArgb)} " +
                         "描边=${activeText.strokeEnabled} 字号=${activeText.sizePercent}% " +
                         "位置=${activeText.posX},${activeText.posY} " +
-                        "不透明度=${activeText.opacity} PNG=${png.length()} bytes"
+                        "不透明度=${activeText.opacity} PNG=${png.length()} bytes" +
+                        if (textOverlayUpscale > 1f) {
+                            "（降采样渲染，导出放大 ${textOverlayUpscale}x）"
+                        } else {
+                            ""
+                        }
                 )
             }
 
@@ -260,7 +276,7 @@ class MediaProcessor(
             val ffmpegCommandList = buildFrameExtractCommandArray(
                 ffmpegPath, inputPath, normalizedSegments,
                 effectiveFfmpegConfig, widthResolution.effectiveWidth,
-                activeText, textPngFile?.absolutePath
+                activeText, textPngFile?.absolutePath, textOverlayUpscale
             )
             val gifskiCommandList = buildGifskiCommandArray(
                 gifskiPath, tempFile.absolutePath, gifskiConfig,
@@ -804,9 +820,18 @@ class MediaProcessor(
         config: AppConfig.FFmpegConfig,
         outputWidth: Int,
         textOverlay: TextOverlayConfig? = null,
-        textPngPath: String? = null
+        textPngPath: String? = null,
+        textOverlayUpscale: Float = 1f
     ): List<String> {
         val hasText = textOverlay != null && textPngPath != null
+        // 降采样渲染的文字 PNG 先等比放大回全尺寸再 overlay，
+        // 相对坐标定位与全尺寸渲染完全一致
+        val textChain = if (hasText && textOverlayUpscale > 1.001f) {
+            val factor = String.format(Locale.US, "%.4f", textOverlayUpscale)
+            "[1:v]scale=iw*$factor:ih*$factor:flags=lanczos[txt];[base][txt]"
+        } else {
+            "[base][1:v]"
+        }
         if (segments.size <= 1) {
             val segment = segments.first()
             val filterGraph = buildBaseFilters(config, outputWidth).joinToString(",")
@@ -830,7 +855,7 @@ class MediaProcessor(
                         "-an",
                         "-filter_complex",
                         "[0:v]$filterGraph[base];" +
-                            "[base][1:v]${textOverlay!!.overlayFilter()}[vout]",
+                            "$textChain${textOverlay!!.overlayFilter()}[vout]",
                         "-map", "[vout]"
                     )
                 )
@@ -865,7 +890,7 @@ class MediaProcessor(
         if (hasText) {
             // concat 后统一叠加文字，全程显示；overlay 在色彩滤镜之后
             graph.append("[cat]").append(tailFilters).append("[base];")
-            graph.append("[base][1:v]").append(textOverlay!!.overlayFilter())
+            graph.append(textChain).append(textOverlay!!.overlayFilter())
                 .append("[vout]")
         } else {
             graph.append("[cat]").append(tailFilters).append("[vout]")

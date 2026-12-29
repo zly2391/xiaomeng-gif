@@ -405,4 +405,24 @@ class AppConfigTest {
         )
         assertEquals(2, r.effectiveWidth)
     }
+
+    // ---------- autoFps×speed 校验口径（检查报告先修 3） ----------
+
+    @Test
+    fun autoFpsSpeedNotJudgedByPlaceholderFps() {
+        // autoFps 占位 fps=15、speed=3：validate 不拿占位值误判，
+        // 生效帧率解析后由 MediaProcessor 用同一纯函数复检
+        assertTrue(
+            config(
+                ffmpeg = AppConfig.FFmpegConfig(fps = 15, autoFpsFromSource = true),
+                gifski = AppConfig.GifskiConfig(speed = 3f)
+            ).isValid()
+        )
+        // 生效 24fps × 3x = 72 > 50：复检明确报错
+        assertTrue(AppConfig.speedValidationError(24, 3f) != null)
+        // 生效 15fps × 3x = 45 合法，不误伤低帧率源
+        assertEquals(null, AppConfig.speedValidationError(15, 3f))
+        assertEquals(null, AppConfig.speedValidationError(25, 2f))
+        assertTrue(AppConfig.speedValidationError(30, 2f) != null)
+    }
 }

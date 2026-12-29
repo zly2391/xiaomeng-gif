@@ -254,4 +254,21 @@ class TextOverlayConfigTest {
         assertEquals(0f, pos[0], 0.001f)
         assertEquals(1f, pos[1], 0.001f)
     }
+
+    // ---------- 文字 Bitmap 像素预算（检查报告先修 2） ----------
+
+    @Test
+    fun budgetedRenderWidthDownscalesExtremeText() {
+        // 常规尺寸未超预算：原样
+        assertEquals(640, TextOverlayConfig.budgetedRenderWidth(640, 500, 100))
+        // 4096 宽 + 20% 字号 + 200 字推算约 3768x24000：降采样后像素不超预算
+        val reduced = TextOverlayConfig.budgetedRenderWidth(4096, 3768, 24_000)
+        assertTrue(reduced < 4096)
+        val scale = reduced.toDouble() / 4096
+        val pixels = 3768 * scale * (24_000 * scale)
+        assertTrue(pixels <= TextOverlayConfig.MAX_BITMAP_PIXELS * 1.05)
+        // 入参非法原样返回
+        assertEquals(640, TextOverlayConfig.budgetedRenderWidth(640, 0, 100))
+        assertEquals(0, TextOverlayConfig.budgetedRenderWidth(0, 100, 100))
+    }
 }

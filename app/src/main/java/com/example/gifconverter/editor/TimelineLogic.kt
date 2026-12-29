@@ -399,3 +399,182 @@ fun scaledThumbnailSize(
     val height = (sourceHeight * scale).toInt().coerceIn(1, target)
     return width to height
 }
+
+/** ACTION_POINTER_UP 后仍留在屏幕上的手指数量（事件的 pointerCount 含抬起手指）。 */
+fun remainingPointerCountAfterUp(pointerCount: Int): Int =
+    (pointerCount - 1).coerceAtLeast(0)
+
+/**
+ * 捏合缩放后的 pixelsPerMs：指距为 0/非有限（双指重合、异常事件）时
+ * 保持当前缩放，绝不让 Infinity/NaN 污染时间线缩放状态。
+ */
+fun scaledPixelsPerMs(
+    currentPixelsPerMs: Float,
+    lastDistancePx: Float,
+    currentDistancePx: Float,
+    minPixelsPerMs: Float,
+    maxPixelsPerMs: Float
+): Float {
+    val min = if (minPixelsPerMs.isFinite() && minPixelsPerMs > 0f) {
+        minPixelsPerMs
+    } else {
+        DEFAULT_PIXELS_PER_MS
+    }
+    val max = if (maxPixelsPerMs.isFinite() && maxPixelsPerMs >= min) {
+        maxPixelsPerMs
+    } else {
+        min
+    }
+    val current = if (currentPixelsPerMs.isFinite() && currentPixelsPerMs > 0f) {
+        currentPixelsPerMs.coerceIn(min, max)
+    } else {
+        DEFAULT_PIXELS_PER_MS.coerceIn(min, max)
+    }
+    if (!lastDistancePx.isFinite() || !currentDistancePx.isFinite() ||
+        lastDistancePx <= 0f || currentDistancePx <= 0f
+    ) {
+        return current
+    }
+    val scaled = current * (currentDistancePx / lastDistancePx)
+    return if (scaled.isFinite()) scaled.coerceIn(min, max) else current
+}
+
+/**
+ * 帧表采样步长：预计帧数超过上限时每 stride 帧保留一帧，
+ * 使固定大小的帧表覆盖完整视频时长，而不是只覆盖前段后截断。
+ */
+fun frameSampleStride(expectedFrameCount: Long, maxSamples: Int): Int {
+    if (expectedFrameCount <= 0L || maxSamples <= 0) return 1
+    if (expectedFrameCount <= maxSamples) return 1
+    return ((expectedFrameCount + maxSamples - 1) / maxSamples)
+        .coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
+}
+
+private fun nearestFrameIndexIn(frames: LongArray, sourceMs: Long): Int {
+    val found = frames.binarySearch(sourceMs)
+    if (found >= 0) return found
+    val insert = -found - 1
+    if (insert <= 0) return 0
+    if (insert >= frames.size) return frames.lastIndex
+    return if (sourceMs - frames[insert - 1] <= frames[insert] - sourceMs) {
+        insert - 1
+    } else {
+        insert
+    }
+}
+
+/**
+ * 源时间吸附到帧边界：帧表覆盖范围内用真实帧时间戳；
+ * 表外（长视频后段/表前）以最近表端帧为锚按平均帧时长外推，
+ * 不再把位置拉回截断点。frames 须升序。
+ */
+fun snapSourceToFrameMs(
+    frames: LongArray,
+    sourceMs: Long,
+    frameDurationMs: Long
+): Long {
+    val duration = frameDurationMs.coerceAtLeast(1L)
+    if (frames.isEmpty()) {
+        val half = duration / 2
+        return ((sourceMs.coerceAtLeast(0L) + half) / duration) * duration
+    }
+    val first = frames.first()
+    val last = frames.last()
+    return when {
+        sourceMs < first -> {
+            val steps = (first - sourceMs + duration / 2) / duration
+            (first - steps * duration).coerceAtLeast(0L)
+        }
+        sourceMs > last -> {
+            val steps = (sourceMs - last + duration / 2) / duration
+            last + steps * duration
+        }
+        else -> frames[nearestFrameIndexIn(frames, sourceMs)]
+    }
+}
+
+/**
+ * 源时间单帧步进：表内走真实帧时间戳；跨出表端或表外时
+ * 以表端帧为锚按平均帧时长步进，长视频后段可继续前进/后退。
+ * direction 为 0 返回吸附后的当前位置。
+ */
+fun stepSourceFrameMs(
+    frames: LongArray,
+    sourceMs: Long,
+    direction: Int,
+    frameDurationMs: Long
+): Long {
+    val duration = frameDurationMs.coerceAtLeast(1L)
+    val dir = when {
+        direction > 0 -> 1
+        direction < 0 -> -1
+        else -> return snapSourceToFrameMs(frames, sourceMs, duration)
+    }
+    if (frames.isEmpty()) {
+        return (snapSourceToFrameMs(frames, sourceMs, duration) + dir * duration)
+            .coerceAtLeast(0L)
+    }
+    val first = frames.first()
+    val last = frames.last()
+    if (sourceMs > last || (dir > 0 && sourceMs >= last)) {
+        val snapped = snapSourceToFrameMs(frames, sourceMs, duration)
+        // 吸附后仍在表尾且向前：直接外推一帧，不停在截断点；
+        // 向后且吸附回表尾：先落回表尾帧本身，不跳过它
+        if (dir < 0 && snapped <= last) return last
+        val base = if (dir > 0 && snapped <= last) last else snapped
+        return (base + dir * duration).coerceAtLeast(0L)
+    }
+    if (sourceMs < first || (dir < 0 && sourceMs <= first)) {
+        val snapped = snapSourceToFrameMs(frames, sourceMs, duration)
+        if (dir > 0 && snapped >= first) return first
+        val base = if (dir < 0 && snapped >= first) first else snapped
+        return (base + dir * duration).coerceAtLeast(0L)
+    }
+    val index = nearestFrameIndexIn(frames, sourceMs)
+    // 当前位置不在帧边界上时，先落到方向侧的相邻帧
+    val current = frames[index]
+    val targetIndex = when {
+        current == sourceMs -> index + dir
+        dir > 0 && current < sourceMs -> index + 1
+        dir < 0 && current > sourceMs -> index - 1
+        else -> index
+    }
+    return when {
+        targetIndex in frames.indices -> frames[targetIndex]
+        targetIndex > frames.lastIndex -> last + duration
+        else -> (first - duration).coerceAtLeast(0L)
+    }
+}
+
+/**
+ * 片段表变更（删除/撤销/重做）后播放头位置重映射：
+ * 先把旧合成位置换算为源时间，再在新片段表中定位同一源画面，
+ * 删掉播放头之前的片段时合成位置随之平移、画面不跳。
+ * 源画面已被删除时落到其后第一个保留片段的起点；
+ * 其后无保留片段时落到新合成末尾（调用方再钳制）。
+ */
+fun remapCompositionPosition(
+    oldSpans: List<SegmentSpan>,
+    newSpans: List<SegmentSpan>,
+    oldCompositionMs: Long
+): Long {
+    if (oldSpans.isEmpty() || newSpans.isEmpty()) return 0L
+    val oldPrefix = segmentPrefixSums(oldSpans)
+    val (oldIndex, oldOffset) = compositionToSegment(oldPrefix, oldCompositionMs)
+        ?: return 0L
+    val sourceMs = oldSpans[oldIndex].startMs + oldOffset
+
+    var acc = 0L
+    for (span in newSpans) {
+        val length = span.durationMs
+        if (sourceMs >= span.startMs && sourceMs < span.endMs) {
+            return acc + (sourceMs - span.startMs)
+        }
+        if (sourceMs < span.startMs) {
+            // 源画面落在被删区间：跳到下一个保留片段起点
+            return acc
+        }
+        acc += length
+    }
+    return acc
+}

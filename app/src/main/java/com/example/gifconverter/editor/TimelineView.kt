@@ -523,26 +523,48 @@ class TimelineView @JvmOverloads constructor(
 
                 if (isPinching && event.pointerCount == 2) {
                     val currentDistance = getTouchDistance(event)
-                    val scaleFactor = currentDistance / lastTouchDistance
-
-                    val centerPosition = currentPositionMs
-
-                    pixelsPerMs = (pixelsPerMs * scaleFactor).coerceIn(minPixelsPerMs, maxPixelsPerMs)
-
-                    currentPositionMs = centerPosition
-                    lastTouchDistance = currentDistance
+                    // 指距为 0/非有限（双指重合）时保持缩放并等待重锚，
+                    // 避免 Infinity/NaN 污染 pixelsPerMs 使时间线报废
+                    pixelsPerMs = scaledPixelsPerMs(
+                        pixelsPerMs, lastTouchDistance, currentDistance,
+                        minPixelsPerMs, maxPixelsPerMs
+                    )
+                    if (currentDistance.isFinite() && currentDistance > 0f) {
+                        lastTouchDistance = currentDistance
+                    }
                     invalidate()
                     return true
                 }
             }
 
             MotionEvent.ACTION_POINTER_UP -> {
-                if (event.pointerCount < 2) {
+                // pointerCount 含正在抬起的手指，须按剩余手指判定捏合是否结束
+                // （旧写法 pointerCount < 2 永假，换档不触发、剩余手指变死指）
+                val remaining = remainingPointerCountAfterUp(event.pointerCount)
+                if (isPinching && remaining < 2) {
                     isPinching = false
+                    lastTouchDistance = 0f
                     // 缩放跨档才重载缩略图（同档命中缓存不重解，跨档旧档保留缓存）
-                    if (thumbnailIntervalMs(pixelsPerMs, videoDurationMs) != currentTierIntervalMs) {
+                    if (currentIntervalMs() != currentTierIntervalMs) {
                         loadThumbnails()
                     }
+                    if (remaining == 1) {
+                        // 剩余手指无缝接续拖动：以当前播放头位置重锚，不跳位
+                        val remainingIndex = (0 until event.pointerCount)
+                            .firstOrNull { it != event.actionIndex } ?: 0
+                        isDraggingTimeline = true
+                        draggingMoved = true
+                        lastTouchX = event.getX(remainingIndex)
+                        lastTouchPositionMs = currentPositionMs.toLong()
+                        lastEmittedDragMs = currentPositionMs.toLong()
+                        parent.requestDisallowInterceptTouchEvent(true)
+                        listener?.onDraggingStart()
+                    }
+                    return true
+                }
+                if (isPinching) {
+                    // 三指以上松开一指仍在捏合：指距基准作废，下个 MOVE 重锚
+                    lastTouchDistance = 0f
                 }
             }
 
@@ -575,8 +597,12 @@ class TimelineView @JvmOverloads constructor(
                     }
                     listener?.onDraggingEnd()
                 }
+                if (isPinching && currentIntervalMs() != currentTierIntervalMs) {
+                    loadThumbnails()
+                }
                 isDraggingTimeline = false
                 isPinching = false
+                lastTouchDistance = 0f
                 draggingMoved = false
                 parent.requestDisallowInterceptTouchEvent(false)
                 return true

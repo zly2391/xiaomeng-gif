@@ -6,6 +6,8 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
+import android.os.Handler
+import android.os.Looper
 import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.View
@@ -33,7 +35,17 @@ class TextOverlayView @JvmOverloads constructor(
     // 导出可见画面在本 View 坐标系中的矩形（由 Activity 按 Surface 位置+裁剪映射传入）
     private val frameRect = RectF()
     private var bitmap: Bitmap? = null
-    private var bitmapKey: String? = null
+    // 位图缓存键（不含字号/位置）：字号变化时先等比缩放旧图显示，
+    // 停顿后再重渲染，避免捏合/滑杆逐事件主线程重渲染整块 Bitmap
+    private var bitmapBaseKey: String? = null
+    private var bitmapSizePercent = 0f
+    private var bitmapRenderFrameWidth = 0
+    private var bitmapTargetWidth = 0
+    private val refreshHandler = Handler(Looper.getMainLooper())
+    private val refreshRunnable = Runnable {
+        bitmapBaseKey = null
+        invalidate()
+    }
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
     private val density = resources.displayMetrics.density
@@ -104,31 +116,55 @@ class TextOverlayView @JvmOverloads constructor(
             return null
         }
         // 按预览画面宽渲染（上限 1440 防大屏内存浪费），比例与导出一致。
-        // 位图内容与位置无关，缓存键不含 posX/posY，拖动时不重渲染。
+        // 位图内容与位置无关，缓存键不含 posX/posY，拖动时不重渲染；
+        // 字号变化（捏合/滑杆）先缩放旧图、停顿 160ms 后再重渲染，
+        // 逐事件重渲染整块 Bitmap 会掉帧，长文大字时尤其明显。
         val renderWidth = frameRect.width().toInt().coerceIn(16, 1440)
         val s = config.sanitized()
-        val key = "${s.text}|${s.colorArgb}|${s.strokeEnabled}|${s.strokeColorArgb}" +
-            "|${s.bold}|${s.sizePercent}|${s.opacity}@$renderWidth"
-        if (key != bitmapKey) {
-            recycleBitmap()
-            bitmap = TextOverlayRenderer.renderBitmap(config, renderWidth)
-            bitmapKey = key
+        val baseKey = "${s.text}|${s.colorArgb}|${s.strokeEnabled}|${s.strokeColorArgb}" +
+            "|${s.bold}|${s.opacity}@$renderWidth"
+        val cached = bitmap
+        if (cached != null && baseKey == bitmapBaseKey &&
+            renderWidth == bitmapTargetWidth
+        ) {
+            if (s.sizePercent != bitmapSizePercent) {
+                refreshHandler.removeCallbacks(refreshRunnable)
+                refreshHandler.postDelayed(refreshRunnable, 160L)
+            }
+            return cached
         }
+        refreshHandler.removeCallbacks(refreshRunnable)
+        recycleBitmap()
+        val rendered = TextOverlayRenderer.renderBitmapWithInfo(config, renderWidth)
+        bitmap = rendered?.bitmap
+        bitmapBaseKey = if (rendered != null) baseKey else null
+        bitmapSizePercent = s.sizePercent
+        bitmapRenderFrameWidth = rendered?.renderFrameWidth ?: renderWidth
+        bitmapTargetWidth = renderWidth
         return bitmap
     }
 
     private fun recycleBitmap() {
         bitmap?.let { if (!it.isRecycled) it.recycle() }
         bitmap = null
-        bitmapKey = null
+        bitmapBaseKey = null
+        bitmapSizePercent = 0f
+        bitmapRenderFrameWidth = 0
+        bitmapTargetWidth = 0
     }
 
     /** 当前文字块在本 View 坐标系中的矩形；无文字返回 null */
     private fun blockRect(): RectF? {
         val bmp = ensureBitmap() ?: return null
-        // 渲染宽可能被钳制，按比例缩放到预览画面宽
+        // 渲染宽可能被钳制/降采样，按实际渲染画面宽等比放大到预览画面；
+        // 字号刚变化、旧图尚未重渲染时再乘字号比例，尺寸与目标一致
+        val sizeRatio = if (bitmapSizePercent > 0f) {
+            config.sanitized().sizePercent / bitmapSizePercent
+        } else {
+            1f
+        }
         val scale = frameRect.width() /
-            frameRect.width().toInt().coerceIn(16, 1440).toFloat()
+            bitmapRenderFrameWidth.coerceAtLeast(1).toFloat() * sizeRatio
         val blockWidth = bmp.width * scale
         val blockHeight = bmp.height * scale
         val left = frameRect.left + TextOverlayConfig.blockLeftPx(
@@ -313,6 +349,13 @@ class TextOverlayView @JvmOverloads constructor(
         gesture = Gesture.NONE
         activePointerId = MotionEvent.INVALID_POINTER_ID
         parent?.requestDisallowInterceptTouchEvent(false)
+        // 松手立即按最终字号重渲染，不等节流延迟
+        refreshHandler.removeCallbacks(refreshRunnable)
+        if (bitmap != null &&
+            config.sanitized().sizePercent != bitmapSizePercent
+        ) {
+            bitmapBaseKey = null
+        }
         invalidate()
     }
 
@@ -323,6 +366,7 @@ class TextOverlayView @JvmOverloads constructor(
 
     override fun onDetachedFromWindow() {
         gesture = Gesture.NONE
+        refreshHandler.removeCallbacks(refreshRunnable)
         recycleBitmap()
         super.onDetachedFromWindow()
     }

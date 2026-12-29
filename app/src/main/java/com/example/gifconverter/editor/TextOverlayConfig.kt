@@ -78,6 +78,35 @@ data class TextOverlayConfig(
         const val MIN_OPACITY = 0.1f
         const val MAX_TEXT_LENGTH = 200
 
+        /**
+         * 文字 Bitmap 像素预算（ARGB_8888 约 32MB）：4096 宽+20% 字号+200 字
+         * 全尺寸渲染推算约 360MB 会 OOM 崩溃，超限时降采样渲染、
+         * 导出侧由 FFmpeg 等比放大回原尺寸，位置比例不变。
+         */
+        const val MAX_BITMAP_PIXELS = 8_388_608L
+
+        /**
+         * 给定画面宽与全尺寸文字块宽高，返回不超像素预算的渲染画面宽：
+         * 未超限原样返回；超限按面积比例开方缩宽（宽高同比例缩小）。
+         * 入参非法原样返回 frameWidth。
+         */
+        fun budgetedRenderWidth(
+            frameWidth: Int,
+            bitmapWidth: Int,
+            bitmapHeight: Int,
+            maxPixels: Long = MAX_BITMAP_PIXELS
+        ): Int {
+            if (frameWidth <= 0 || bitmapWidth <= 0 || bitmapHeight <= 0 ||
+                maxPixels <= 0L
+            ) {
+                return frameWidth
+            }
+            val pixels = bitmapWidth.toLong() * bitmapHeight.toLong()
+            if (pixels <= maxPixels) return frameWidth
+            val scale = kotlin.math.sqrt(maxPixels.toDouble() / pixels.toDouble())
+            return (frameWidth * scale).toInt().coerceIn(16, frameWidth)
+        }
+
         /** 预设色板（ARGB）：白黑 + 常用高饱和色，描边开时任何背景可读 */
         val PALETTE: List<Int> = listOf(
             0xFFFFFFFF, 0xFF000000, 0xFFFF3B30, 0xFFFF9500,

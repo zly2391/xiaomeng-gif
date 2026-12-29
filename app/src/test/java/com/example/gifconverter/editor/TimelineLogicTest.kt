@@ -403,4 +403,103 @@ class TimelineLogicTest {
         assertEquals("01:05.5", formatTimelineLabel(65_500))
         assertEquals("10:00.0", formatTimelineLabel(600_000))
     }
+
+    // ---------- 捏合守卫（检查报告先修 1） ----------
+
+    @Test
+    fun remainingPointerCountExcludesLiftedFinger() {
+        assertEquals(1, remainingPointerCountAfterUp(2))
+        assertEquals(2, remainingPointerCountAfterUp(3))
+        assertEquals(0, remainingPointerCountAfterUp(1))
+        assertEquals(0, remainingPointerCountAfterUp(0))
+    }
+
+    @Test
+    fun pinchScaleGuardsZeroAndNonFiniteDistance() {
+        // 正常缩放
+        assertEquals(0.2f, scaledPixelsPerMs(0.1f, 100f, 200f, 0.01f, 2f), 0.0001f)
+        // 双指重合/异常指距：保持当前缩放，不产生 NaN/Infinity
+        assertEquals(0.1f, scaledPixelsPerMs(0.1f, 100f, 0f, 0.01f, 2f), 0.0001f)
+        assertEquals(0.1f, scaledPixelsPerMs(0.1f, 0f, 100f, 0.01f, 2f), 0.0001f)
+        assertEquals(0.1f, scaledPixelsPerMs(0.1f, 0f, 0f, 0.01f, 2f), 0.0001f)
+        assertEquals(
+            0.1f,
+            scaledPixelsPerMs(0.1f, Float.NaN, 100f, 0.01f, 2f), 0.0001f
+        )
+        // 当前缩放已被污染时回退默认档并钳制
+        assertEquals(
+            DEFAULT_PIXELS_PER_MS,
+            scaledPixelsPerMs(Float.NaN, 100f, 200f, 0.01f, 2f), 0.0001f
+        )
+        // 钳制上下限
+        assertEquals(2f, scaledPixelsPerMs(1f, 10f, 1000f, 0.01f, 2f), 0.0001f)
+        assertEquals(0.01f, scaledPixelsPerMs(0.1f, 1000f, 10f, 0.01f, 2f), 0.0001f)
+    }
+
+    // ---------- 帧表表外回退（检查报告先修 4） ----------
+
+    @Test
+    fun frameSampleStrideCoversFullDuration() {
+        assertEquals(1, frameSampleStride(120_000, 120_000))
+        assertEquals(2, frameSampleStride(216_000, 120_000))
+        assertEquals(3, frameSampleStride(360_000, 120_000))
+        assertEquals(1, frameSampleStride(0, 120_000))
+        assertEquals(1, frameSampleStride(-1, 120_000))
+    }
+
+    @Test
+    fun snapBeyondFrameTableExtrapolatesInsteadOfJumpingBack() {
+        val frames = longArrayOf(0, 33, 66, 99)
+        // 表内真实帧
+        assertEquals(66L, snapSourceToFrameMs(frames, 70, 33))
+        // 表外后段：以表尾为锚外推，不拉回 99
+        assertEquals(99L + 33L * 10, snapSourceToFrameMs(frames, 99 + 330, 33))
+        assertEquals(99L, snapSourceToFrameMs(frames, 110, 33))
+        // 空表平均帧率吸附
+        assertEquals(99L, snapSourceToFrameMs(LongArray(0), 100, 33))
+    }
+
+    @Test
+    fun stepBeyondFrameTableKeepsMoving() {
+        val frames = longArrayOf(0, 33, 66, 99)
+        assertEquals(66L, stepSourceFrameMs(frames, 99, -1, 33))
+        // 表尾向前外推，不停在截断点
+        assertEquals(132L, stepSourceFrameMs(frames, 99, 1, 33))
+        assertEquals(165L, stepSourceFrameMs(frames, 132, 1, 33))
+        // 表外向后先落回表尾帧本身
+        assertEquals(99L, stepSourceFrameMs(frames, 110, -1, 33))
+        assertEquals(132L, stepSourceFrameMs(frames, 165, -1, 33))
+        // 表内非边界位置步进到方向侧相邻帧
+        assertEquals(66L, stepSourceFrameMs(frames, 50, 1, 33))
+        assertEquals(33L, stepSourceFrameMs(frames, 50, -1, 33))
+    }
+
+    // ---------- 删除/撤销播放头重映射（检查报告先修 5） ----------
+
+    @Test
+    fun remapPlayheadAfterDeleteBeforePlayhead() {
+        val old = listOf(span(0, 10_000), span(10_000, 20_000), span(20_000, 30_000))
+        // 播放头在第三段 25s（合成 25s），删第一段后同一画面合成位置平移 -10s
+        val afterDeleteFirst = listOf(span(10_000, 20_000), span(20_000, 30_000))
+        assertEquals(15_000L, remapCompositionPosition(old, afterDeleteFirst, 25_000))
+        // 撤销删除：位置平移回 +10s
+        assertEquals(25_000L, remapCompositionPosition(afterDeleteFirst, old, 15_000))
+        // 删播放头之后片段：位置不变
+        val afterDeleteLast = listOf(span(0, 10_000), span(10_000, 20_000))
+        assertEquals(5_000L, remapCompositionPosition(old, afterDeleteLast, 5_000))
+    }
+
+    @Test
+    fun remapPlayheadInsideDeletedSegment() {
+        val old = listOf(span(0, 10_000), span(10_000, 20_000), span(20_000, 30_000))
+        val afterDeleteMiddle = listOf(span(0, 10_000), span(20_000, 30_000))
+        // 播放头在被删中段：落到下一个保留片段起点（合成 10s）
+        assertEquals(10_000L, remapCompositionPosition(old, afterDeleteMiddle, 15_000))
+        // 被删的是最后一段且播放头在其中：落到新合成末尾
+        val afterDeleteLast = listOf(span(0, 10_000), span(10_000, 20_000))
+        assertEquals(20_000L, remapCompositionPosition(old, afterDeleteLast, 25_000))
+        // 空表兜底
+        assertEquals(0L, remapCompositionPosition(emptyList(), old, 5_000))
+        assertEquals(0L, remapCompositionPosition(old, emptyList(), 5_000))
+    }
 }

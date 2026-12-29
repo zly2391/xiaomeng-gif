@@ -202,9 +202,12 @@ data class AppConfig(
         } else if (ffmpeg.cropRight <= ffmpeg.cropLeft || ffmpeg.cropBottom <= ffmpeg.cropTop) {
             errors.add("裁剪区域无效（右/下边界必须大于左/上边界）")
         }
-        // 帧率与速度相乘后不超过 GIF 支持的 50fps
-        if (gifski.speed.isFinite() && ffmpeg.fps * gifski.speed > 50f) {
-            errors.add("帧率 × 播放速度 不能超过 50fps（GIF 上限），请降低帧率或速度")
+        // 帧率与速度相乘后不超过 GIF 支持的 50fps。autoFps 时 ffmpeg.fps
+        // 只是占位值、生效帧率转换时按源帧率解析（上限 24），此处不拿
+        // 占位值误判；MediaProcessor 解析生效帧率后用同一纯函数复检，
+        // 超限明确报错，不再静默钳速。
+        if (!ffmpeg.autoFpsFromSource) {
+            speedValidationError(ffmpeg.fps, gifski.speed)?.let { errors.add(it) }
         }
         
         return errors
@@ -299,6 +302,26 @@ data class AppConfig(
         /** 保存前同样清洗，避免把 NaN/Infinity 写回偏好。 */
         private fun Float.finiteOr(default: Float): Float =
             if (isFinite()) this else default
+
+        /** GIF 播放帧率上限（帧间隔最小 1/100 秒，超过会被播放器按 50 解释） */
+        const val MAX_GIF_FPS = 50f
+
+        /**
+         * 帧率 × 播放速度校验（纯函数）：超 GIF 上限返回错误文案，
+         * 合法返回 null。手动帧率在 validate() 查，autoFps 在
+         * MediaProcessor 解析出生效帧率后查，口径一致不静默钳制。
+         */
+        fun speedValidationError(fps: Int, speed: Float): String? {
+            if (!speed.isFinite()) return null // 非有限已由 speed 范围校验报错
+            val effective = fps * speed
+            if (effective <= MAX_GIF_FPS) return null
+            val effectiveText = if (effective % 1f == 0f) {
+                effective.toInt().toString()
+            } else {
+                String.format(java.util.Locale.US, "%.1f", effective)
+            }
+            return "帧率 $fps × 播放速度 ${speed}x = ${effectiveText}fps，超过 GIF 上限 50fps，请降低帧率或速度"
+        }
 
         /** 极致画质帧率上限 */
         const val AUTO_FPS_CAP = 24

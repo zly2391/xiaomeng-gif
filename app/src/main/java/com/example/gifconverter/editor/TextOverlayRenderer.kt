@@ -16,6 +16,11 @@ import kotlin.math.max
  * 文字块渲染：应用 Canvas 把文字（含描边）渲染成透明底 Bitmap/PNG，
  * FFmpeg overlay 叠加。避开 drawtext 的 freetype+字体依赖，
  * 中文/Emoji 走系统字体，与编辑页预览共用同一渲染，保证所见即所得。
+ *
+ * 像素预算：全尺寸文字块超过 [TextOverlayConfig.MAX_BITMAP_PIXELS] 时
+ * 按比例降采样渲染（[RenderedText.renderFrameWidth] 小于请求画面宽），
+ * 预览按比例放大显示、导出由 FFmpeg scale 放大回原尺寸，
+ * 位置与大小比例不变，只是极端大字长文时略糊，换取不 OOM 崩溃。
  */
 object TextOverlayRenderer {
 
@@ -25,14 +30,37 @@ object TextOverlayRenderer {
     /** 描边宽度相对字号的比例 */
     private const val STROKE_FRACTION = 0.14f
 
+    /** 渲染结果：Bitmap 与实际渲染所用的画面宽（降采样时小于请求宽） */
+    data class RenderedText(val bitmap: Bitmap, val renderFrameWidth: Int)
+
     /**
      * 按画面宽度 [frameWidth] 渲染文字块 Bitmap（透明底）。
      * 字号 = frameWidth × sizePercent%，预览传预览画面宽、导出传生效输出宽，
-     * 两边比例一致。无文字返回 null。
+     * 两边比例一致。无文字或渲染失败（含 OOM）返回 null，不抛 Error 崩溃。
      */
-    fun renderBitmap(config: TextOverlayConfig, frameWidth: Int): Bitmap? {
+    fun renderBitmap(config: TextOverlayConfig, frameWidth: Int): Bitmap? =
+        renderBitmapWithInfo(config, frameWidth)?.bitmap
+
+    /** 同 [renderBitmap]，并带回实际渲染画面宽供调用方等比放大。 */
+    fun renderBitmapWithInfo(
+        config: TextOverlayConfig,
+        frameWidth: Int
+    ): RenderedText? {
         val cfg = config.sanitized()
         if (!cfg.isActive || frameWidth <= 0) return null
+        return try {
+            renderAtWidth(cfg, frameWidth, allowDownscale = true)
+        } catch (e: OutOfMemoryError) {
+            // 预算钳制之外的极端内存压力：宁可无文字/报错，不崩溃
+            null
+        }
+    }
+
+    private fun renderAtWidth(
+        cfg: TextOverlayConfig,
+        frameWidth: Int,
+        allowDownscale: Boolean
+    ): RenderedText? {
 
         val fontSize = cfg.fontSizePx(frameWidth)
         val maxTextWidth = max(16, (frameWidth * MAX_WIDTH_FRACTION).toInt())
@@ -66,10 +94,19 @@ object TextOverlayRenderer {
         }
         val bitmapWidth = (ceil(contentWidth).toInt() + padding * 2)
             .coerceIn(1, frameWidth)
-        val bitmapHeight = layout.height + padding * 2
+        val bitmapHeight = max(1, layout.height + padding * 2)
+
+        if (allowDownscale) {
+            val budgeted = TextOverlayConfig.budgetedRenderWidth(
+                frameWidth, bitmapWidth, bitmapHeight
+            )
+            if (budgeted < frameWidth) {
+                return renderAtWidth(cfg, budgeted, allowDownscale = false)
+            }
+        }
 
         val bitmap = Bitmap.createBitmap(
-            bitmapWidth, max(1, bitmapHeight), Bitmap.Config.ARGB_8888
+            bitmapWidth, bitmapHeight, Bitmap.Config.ARGB_8888
         )
         val canvas = Canvas(bitmap)
         // layout 按 maxTextWidth 居中排版，画布只截实际内容宽，水平偏移对齐
@@ -85,19 +122,30 @@ object TextOverlayRenderer {
         paint.style = Paint.Style.FILL
         paint.color = withAlpha(cfg.colorArgb, alpha)
         layout.draw(canvas)
-        return bitmap
+        return RenderedText(bitmap, frameWidth)
     }
 
-    /** 渲染并写 PNG 文件（导出用）；成功返回 true，Bitmap 用完回收 */
-    fun renderPng(config: TextOverlayConfig, frameWidth: Int, output: File): Boolean {
-        val bitmap = renderBitmap(config, frameWidth) ?: return false
+    /**
+     * 渲染并写 PNG 文件（导出用）；成功返回导出侧需等比放大的倍率
+     * （1 = 全尺寸，>1 = 降采样渲染、FFmpeg scale 放大回原尺寸），
+     * 失败返回 null。Bitmap 用完回收。
+     */
+    fun renderPng(config: TextOverlayConfig, frameWidth: Int, output: File): Float? {
+        val rendered = renderBitmapWithInfo(config, frameWidth) ?: return null
+        val bitmap = rendered.bitmap
         return try {
             FileOutputStream(output).use { stream ->
                 bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)
             }
-            output.isFile && output.length() > 0L
+            if (output.isFile && output.length() > 0L) {
+                frameWidth.toFloat() / rendered.renderFrameWidth.toFloat()
+            } else {
+                null
+            }
         } catch (e: Exception) {
-            false
+            null
+        } catch (e: OutOfMemoryError) {
+            null
         } finally {
             bitmap.recycle()
         }
