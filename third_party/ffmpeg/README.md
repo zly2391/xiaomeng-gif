@@ -49,8 +49,9 @@ ANDROID_NDK_HOME=/path/to/ndk/30.0.16248370 ./third_party/ffmpeg/build-ffmpeg.sh
 
 或在 GitHub Actions 手动运行 `Build FFmpeg (arm64-v8a)` workflow
 （`.github/workflows/build-ffmpeg.yml`，修改构建脚本推到 main 也会自动触发）：
-构建后校验架构/依赖/体积，上传 artifact，并把 `libffmpeg.so` 回提交到 main，
-随即触发已有 Android CI 验证打包。
+构建后校验架构/依赖/体积，上传 artifact，并把 `libffmpeg.so` 回提交到 main。
+注意 bot 用默认 GITHUB_TOKEN 回提交**不会自动触发** Android CI，验证打包需
+手动 Run `android.yml`（workflow_dispatch）。
 
 产物：`app/src/main/jniLibs/arm64-v8a/libffmpeg.so`（已 strip，16KB 页对齐）；
 构建信息（版本、完整 configure 参数、DT_NEEDED、哈希）写入同目录 `BUILD-INFO.txt`。
@@ -74,13 +75,13 @@ ANDROID_NDK_HOME=/path/to/ndk/30.0.16248370 ./third_party/ffmpeg/build-ffmpeg.sh
 --enable-swscale --enable-swresample
 --disable-everything
 --enable-protocol=file,pipe
---enable-demuxer=mov,matroska,avi,mpegts,mpegps,flv,asf,ogg,ivf,gif,rm,mxf
+--enable-demuxer=mov,matroska,avi,mpegts,mpegps,flv,asf,ogg,ivf,gif,rm,mxf,image2
 --enable-decoder=h264,hevc,vp8,vp9,av1,vvc,mpeg4,mpeg2video,mpeg1video,mjpeg,h263,flv,vp6f,vc1,wmv3,theora,prores,dnxhd,gif,png,qtrle,cinepak,rawvideo
---enable-parser=h264,hevc,vp8,vp9,av1,vvc,mpeg4video,mpegvideo,mjpeg,vc1,aac,ac3,mpegaudio,opus,vorbis,flac
+--enable-parser=h264,hevc,vp8,vp9,av1,vvc,mpeg4video,mpegvideo,mjpeg,vc1,png,aac,ac3,mpegaudio,opus,vorbis,flac
 --enable-muxer=yuv4mpegpipe
 --enable-encoder=wrapped_avframe
 --enable-bsf=extract_extradata,av1_frame_merge,vp9_superframe,null
---enable-filter=buffer,buffersink,format,null,trim,setpts,fps,concat,crop,scale,zscale,setsar,transpose,hflip,vflip,eq,hue,colorchannelmixer,hqdn3d,unsharp,deband,gradfun
+--enable-filter=buffer,buffersink,format,null,trim,setpts,fps,concat,crop,scale,zscale,setsar,transpose,hflip,vflip,eq,hue,colorchannelmixer,hqdn3d,unsharp,deband,gradfun,overlay
 --extra-cflags="-O3 -I<zimg-prefix>/include -ffile-prefix-map=... -Wdate-time"
 --extra-ldflags="-L<zimg-prefix>/lib -Wl,-z,max-page-size=16384 -Wl,--build-id=none"
 （另含 --prefix/--sysroot/--cc/--cxx/--ar/--ranlib/--strip 等工具链参数）
@@ -104,6 +105,7 @@ hqdn3d → unsharp → deband → gradfun`（调色/降噪/锐化/去色带/grad
 | | `avi,flv,asf` | 老视频/下载站存量（wmv 走 asf） |
 | | `mpegts,mpegps` | ts/m2ts 录制、mpg/vob |
 | | `ogg,ivf,gif` | ogv、裸 vp8/vp9、动图转 GIF；体积小 |
+| | `image2` | 读 App Canvas 渲染的透明 PNG 文字图层（第二输入，配合 `overlay` 叠加；png 解码器已有，file 协议已有） |
 | 解码 | `h264,hevc` | 手机/相机绝对主力（含 10bit） |
 | | `vp8,vp9,av1` | webm 与新平台下载视频；av1 软解慢但能打开 |
 | | `vvc` | H.266 新兴，先保留防打不开（体积代价待 CI 实测评估） |
@@ -113,9 +115,11 @@ hqdn3d → unsharp → deband → gradfun`（调色/降噪/锐化/去色带/grad
 | | `prores` | iPhone ProRes mov，手机场景真实存在 |
 | | `dnxhd,theora,gif,rawvideo` | 专业/ogg/动图/未压缩 avi，小众但便宜 |
 | 解析器 | `h264,hevc,vp9,av1,vvc,mpeg4video,mpegvideo,mjpeg,vc1` | mpegts 等裸流补帧边界；容器内多不依赖，保留作保险 |
+| | `png` | image2 的 PNG 文字图层在解码前给出尺寸/像素格式 |
 | 输出 | `yuv4mpegpipe` muxer + `wrapped_avframe` encoder | 代码 `-f yuv4mpegpipe -` 管道喂 gifski 的唯一输出。注意该 muxer 的默认视频编码器是 `wrapped_avframe` 而非 `rawvideo`，代码未传 `-c:v`，漏启用会报 "Encoder not found"（退出码 8，2026-12-25 真机实证后修正）；`rawvideo` 只保留 decoder |
 | BSF | `extract_extradata,av1_frame_merge,vp9_superframe,null` | 个别容器 extradata 转换保险，体积可忽略 |
 | 滤镜 | 代码所用全部：`trim,setpts,fps,concat,crop,scale,zscale,setsar,eq,hue,colorchannelmixer,hqdn3d,unsharp,deband,gradfun` | 与命令拼装逐项对应；缩放默认走 `zscale`，`scale` 作回退 |
+| | `overlay` | 文字功能：把透明 PNG 文字图层叠到视频上（framesync 随 overlay 自动带入，格式转换靠已有 `format`/`scale`；不编 drawtext/freetype，文字由 App Canvas 渲染、可调颜色） |
 | | `transpose,hflip,vflip` | 代码里没有，但 ffmpeg CLI autorotate 会自动插入处理竖屏旋转/镜像元数据，缺了竖屏视频会横过来 |
 | | `buffer,buffersink,format,null` | 滤镜图基础设施与像素格式自动转换 |
 | zscale | `zscale` 滤镜 + libzimg 3.0.6 静态库 | **App 已调用**：默认 spline36，spline36/spline64/lanczos/spline16/bicubic/bilinear/point 7 档 + none/ordered/random/error_diffusion 4 档抖动可选；色彩范围保持透传（`rangein=input:range=input`），未做色彩空间转换/线性光/HDR tonemap |

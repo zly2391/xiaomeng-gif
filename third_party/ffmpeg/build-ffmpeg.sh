@@ -28,8 +28,8 @@ FFMPEG_SHA256="${FFMPEG_SHA256:-1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab
 FFMPEG_URL="https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz"
 
 # zimg（libzimg，提供 zscale 滤镜）：2026-12-25 查证最新稳定版 3.0.6
-# （GitHub sekrit-twc/zimg 的 release-3.0.6 标签）。当前仅编入备用，
-# App 命令仍用 scale 滤镜、尚未调用 zscale。许可 WTFPL（见 COPYING.zimg），
+# （GitHub sekrit-twc/zimg 的 release-3.0.6 标签）。App 已实际调用 zscale
+# （15 档缩放中的 zimg 档，scale 8 档作回退保留）。许可 WTFPL（见 COPYING.zimg），
 # 不需要 nonfree/version3，不改变路线 B 的 GPL-2.0-or-later 结论。
 # SHA256 于 2026-12-25 下载官方标签包计算钉版，并与 FreeBSD ports
 # distinfo 记录一致；改版本必须同步改此值。包内 graphengine 已并入
@@ -144,7 +144,7 @@ cp -f "${SRC_DIR}/COPYING.GPLv2" "${SCRIPT_DIR}/COPYING.GPLv2"
 [ -f "${SRC_DIR}/LICENSE.md" ] && cp -f "${SRC_DIR}/LICENSE.md" "${SCRIPT_DIR}/LICENSE.md" || true
 
 # ---------------------------------------------------------------- zimg 静态库
-# 先交叉编译 zimg 静态库，FFmpeg 再以 --enable-libzimg 静态链入（zscale 备用）。
+# 先交叉编译 zimg 静态库，FFmpeg 再以 --enable-libzimg 静态链入（App 已调用 zscale）。
 if [ ! -f "${ZIMG_TARBALL}" ]; then
   log "下载 ${ZIMG_URL}"
   curl -fL --retry 3 -o "${ZIMG_TARBALL}.part" "${ZIMG_URL}"
@@ -241,14 +241,14 @@ CONFIGURE_ARGS=(
   # 去掉 nonfree/openssl/version3 后可合法再分发；纯 LGPL（路线 A）须把
   # eq/hqdn3d 换成近似滤镜并改设置代码，行为会变。无论哪条路线都禁用
   # nonfree/version3，不引入 openssl/x264 等外部库。唯一外部库是 zimg
-  # （WTFPL，静态链入，zscale 滤镜仅备用、App 尚未调用）。
+  # （WTFPL，静态链入，zscale 滤镜已被 App 缩放档位实际调用）。
   # --disable-autodetect 防止 CI 机器上装了什么就链什么，保证可复现。
   --enable-gpl
   --disable-nonfree
   --disable-version3
   --disable-autodetect
   --enable-zlib
-  # libzimg：提供 zscale 滤镜（仅备用）。pkg-config 指向上面自编的静态库，
+  # libzimg：提供 zscale 滤镜（App 已调用）。pkg-config 指向上面自编的静态库，
   # --static 让 Libs.private 里的 libc++ 静态库一并链入（见 zimg 编译段）。
   --enable-libzimg
   --pkg-config-flags=--static
@@ -275,12 +275,15 @@ CONFIGURE_ARGS=(
   --disable-everything
   # 协议：本地文件输入、pipe 输出（含 -progress pipe:2 与 stdout 的 "-"）
   --enable-protocol=file,pipe
-  # 容器：mov 覆盖 mp4/mov/m4v/3gp，matroska 覆盖 mkv/webm
-  --enable-demuxer=mov,matroska,avi,mpegts,mpegps,flv,asf,ogg,ivf,gif,rm,mxf
+  # 容器：mov 覆盖 mp4/mov/m4v/3gp，matroska 覆盖 mkv/webm；image2 读
+  # App Canvas 渲染的透明 PNG 文字图层（第二输入，配合 overlay 叠加；
+  # png 解码器已在下方清单，file 协议已启用，无需额外 protocol）
+  --enable-demuxer=mov,matroska,avi,mpegts,mpegps,flv,asf,ogg,ivf,gif,rm,mxf,image2
   # 视频解码（-an，无任何音频解码器）：手机/相机/下载视频常见编码
   --enable-decoder=h264,hevc,vp8,vp9,av1,vvc,mpeg4,mpeg2video,mpeg1video,mjpeg,h263,flv,vp6f,vc1,wmv3,theora,prores,dnxhd,gif,png,qtrle,cinepak,rawvideo
-  # 解析器：主要为 mpegts 等裸流场景补帧边界/extradata，容器内场景多不依赖
-  --enable-parser=h264,hevc,vp8,vp9,av1,vvc,mpeg4video,mpegvideo,mjpeg,vc1,aac,ac3,mpegaudio,opus,vorbis,flac
+  # 解析器：主要为 mpegts 等裸流场景补帧边界/extradata，容器内场景多不依赖；
+  # png parser 供 image2 的 PNG 文字图层在解码前给出尺寸/像素格式
+  --enable-parser=h264,hevc,vp8,vp9,av1,vvc,mpeg4video,mpegvideo,mjpeg,vc1,png,aac,ac3,mpegaudio,opus,vorbis,flac
   # 输出：yuv4mpegpipe muxer + wrapped_avframe encoder（代码 -f yuv4mpegpipe - 管道喂 gifski）
   # 注意：yuv4mpegpipe 的默认视频编码器是 wrapped_avframe（libavformat/yuv4mpegenc.c
   # .video_codec = AV_CODEC_ID_WRAPPED_AVFRAME），不是 rawvideo；代码未传 -c:v，
@@ -291,11 +294,13 @@ CONFIGURE_ARGS=(
   --enable-bsf=extract_extradata,av1_frame_merge,vp9_superframe,null
   # 滤镜：代码实际用到的全部 + CLI 自动插入的 transpose/hflip/vflip（autorotate
   # 处理竖屏旋转元数据，代码里看不到但缺了竖屏视频会横过来）+ 图基础设施
-  # buffer/buffersink/format/null + zscale（libzimg，仅备用，App 尚未调用，
-  # 现仍用 scale）。scale 的 lanczos/spline/bicubic/gauss/sinc/
-  # bilinear/area/neighbor 是 swscale 的 flags 选项，随 libswscale 全量保留，
-  # 不是独立滤镜，无需逐项启用。
-  --enable-filter=buffer,buffersink,format,null,trim,setpts,fps,concat,crop,scale,zscale,setsar,transpose,hflip,vflip,eq,hue,colorchannelmixer,hqdn3d,unsharp,deband,gradfun
+  # buffer/buffersink/format/null + zscale（libzimg，App 15 档缩放已实际
+  # 调用）+ overlay（把透明 PNG 文字图层叠到视频上；framesync.o 由
+  # libavfilter/Makefile 随 overlay 自动带入，格式转换靠已有 format/scale
+  # 自动插入，无需额外滤镜；不编 drawtext/freetype，文字由 App Canvas 渲染）。
+  # scale 的 lanczos/spline/bicubic/gauss/sinc/bilinear/area/neighbor 是
+  # swscale 的 flags 选项，随 libswscale 全量保留，不是独立滤镜，无需逐项启用。
+  --enable-filter=buffer,buffersink,format,null,trim,setpts,fps,concat,crop,scale,zscale,setsar,transpose,hflip,vflip,eq,hue,colorchannelmixer,hqdn3d,unsharp,deband,gradfun,overlay
   # 性能优先：不用 --enable-small（体积换速度，本项目解码/滤镜是瓶颈）。
   # -O3 为 FFmpeg 默认优化等级，这里显式写明；16KB 页对齐满足新设备要求。
   # -I/-L 指向自编 zimg（与 pkg-config 结果一致，双保险防 pkg-config 路径差异）。
@@ -376,7 +381,8 @@ make -C "${BUILD_DIR}" -j"${JOBS}" ffmpeg 2>&1 | tee "${WORK_DIR}/make.log" \
 [ -f "${BUILD_DIR}/ffmpeg" ] || die "构建产物不存在：${BUILD_DIR}/ffmpeg"
 "${STRIP}" --strip-all "${BUILD_DIR}/ffmpeg"
 
-# 产物断言：zscale 必须真的编进去（滤镜名出现在二进制字符串中），
+# 产物断言：zscale/overlay 滤镜与 image2 demuxer 必须真的编进去
+# （组件名出现在二进制字符串中），
 # 且不得依赖 libc++_shared.so（zimg 的 C++ 运行时须静态链入）。
 # 先落临时文件再 grep：strings | grep -q 在 pipefail 下会因 grep 提前
 # 退出让 strings 吃 SIGPIPE，断言误报失败（Build #10 疑似此因）。
@@ -387,6 +393,10 @@ else
 fi
 grep -qx 'zscale' "${WORK_DIR}/ffmpeg.strings" \
   || die "产物中找不到 zscale 滤镜，libzimg 未正确编入"
+grep -qx 'overlay' "${WORK_DIR}/ffmpeg.strings" \
+  || die "产物中找不到 overlay 滤镜，文字图层叠加未正确编入"
+grep -qx 'image2' "${WORK_DIR}/ffmpeg.strings" \
+  || die "产物中找不到 image2 demuxer，PNG 文字图层输入未正确编入"
 if [ -x "${READELF}" ]; then
   "${READELF}" -d "${BUILD_DIR}/ffmpeg" > "${WORK_DIR}/ffmpeg.dynamic"
   if grep -q 'libc++_shared' "${WORK_DIR}/ffmpeg.dynamic"; then
@@ -397,7 +407,7 @@ if [ -x "${READELF}" ]; then
   grep -q 'Shared library: \[libc\.so\]' "${WORK_DIR}/ffmpeg.dynamic" \
     || die "产物 DT_NEEDED 无 libc.so（疑似全静态链接），请检查 extra-ldflags 的 -L 路径"
 fi
-log "断言通过：zscale 已编入、无 libc++_shared 依赖、动态链接 libc"
+log "断言通过：zscale/overlay/image2 已编入、无 libc++_shared 依赖、动态链接 libc"
 
 mkdir -p "$(dirname "${OUTPUT}")"
 install -m 0755 "${BUILD_DIR}/ffmpeg" "${OUTPUT}"
