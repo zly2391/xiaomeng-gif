@@ -555,7 +555,7 @@ class TimelineView @JvmOverloads constructor(
                         isDraggingTimeline = true
                         draggingMoved = true
                         lastTouchX = event.getX(remainingIndex)
-                        lastTouchPositionMs = currentPositionMs.toLong()
+                        lastTouchPositionMs = currentPositionMs
                         lastEmittedDragMs = currentPositionMs.toLong()
                         parent.requestDisallowInterceptTouchEvent(true)
                         listener?.onDraggingStart()
