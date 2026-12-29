@@ -11,6 +11,8 @@
 - **视频选择**：支持相册选择和文件浏览器选择两种方式
 - **视频剪辑**：时间线分割、片段删除、撤销/重做
 - **可视化裁剪**：支持 1:1、4:3、16:9、9:16、3:4 等多种比例
+- **剪辑文字**：剪辑时添加多行文字，颜色可调（色板/HSV/十六进制），单指拖动位置、双指捏合缩放字号，导出烧进 GIF
+- **体积预估**：选片后粗估 + 抽样实测预估预计文件大小
 - **实时预览**：基于 ExoPlayer (Media3) 帧级同步预览
 - **高质量导出**：FFmpeg（zscale/libzimg）缩放 + Gifski 编码，质量可调
 - **参数自定义**：
@@ -34,7 +36,7 @@
 | 视频处理 | FFmpeg 9.1 精简版 + libzimg 3.0.6 (arm64-v8a) |
 | GIF 编码 | Gifski (arm64-v8a) |
 | 架构 | 模块化 (Activity / 自定义 View / 工具类分离) |
-| CI / 测试 | GitHub Actions（assembleDebug + 101 个 JVM 单元测试；lint 非阻塞） |
+| CI / 测试 | GitHub Actions（assembleDebug + assembleRelease 验证 + 125 个 JVM 单元测试；lint 非阻塞） |
 
 ## 项目结构
 
@@ -77,7 +79,7 @@ app/src/main/java/com/example/gifconverter/  # 源码包名（内部），应用
 # Release 构建（有 keystore.properties 时用正式签名，否则回退 debug 签名）
 ./gradlew.bat assembleRelease
 
-# 单元测试（47 个 JVM 单元测试）
+# 单元测试（125 个 JVM 单元测试）
 ./gradlew.bat testDebugUnitTest
 
 # 代码规范检查（lint 非阻塞，既有问题待修，报告不代表全过）
@@ -97,6 +99,12 @@ Linux/macOS 下把 `./gradlew.bat` 换成 `./gradlew`。
    该文件已加入 `.gitignore`，切勿提交到仓库。
 3. 执行 `./gradlew assembleRelease`，构建脚本会自动使用正式签名；
    没有 `keystore.properties` 时回退 debug 签名，仅供本地验证，不要用于发布。
+
+正式发布包亦可由 GitHub Actions 手动触发 `Android CI` 的 signed 模式构建：
+密钥经仓库 Secrets 注入（`KEYSTORE_BASE64` / `KEYSTORE_PASSWORD` /
+`KEY_ALIAS` / `KEY_PASSWORD`），缺任一 secret 时构建直接失败，不回退 debug 签名。
+正式签名证书 SHA-256 指纹：
+`9E:8E:9E:33:B6:DF:CD:D7:B6:F9:05:55:9F:D2:A2:E7:E1:6A:DE:64:1D:B7:DE:B4:26:C7:D4:3E:D4:DC:53:6A`
 
 ### 预编译二进制说明
 
@@ -125,9 +133,9 @@ Linux/macOS 下把 `./gradlew.bat` 换成 `./gradlew`。
 |------|------|--------|------|
 | FFmpeg | 9.1 | GPL-2.0-or-later | 以独立可执行文件形式随应用分发（`libffmpeg.so`），含 GPL 滤镜 eq/hqdn3d 与 libzimg（zscale），未启用 nonfree 组件；构建脚本、完整 configure 参数与源码获取方式见 [third_party/ffmpeg](third_party/ffmpeg/README.md) |
 | zimg | 3.0.6 | WTFPL | 静态链入 FFmpeg、提供 zscale 滤镜；许可文本见 [third_party/ffmpeg/COPYING.zimg](third_party/ffmpeg/COPYING.zimg) |
-| Gifski | （待核实） | AGPL-3.0-or-later | 以独立可执行文件形式随应用分发（`libgifski.so`）；许可合规补齐专项进行中，未完成前不宣称已合规 |
+| Gifski | 1.34.0 | AGPL-3.0-or-later | 含 libimagequant；以独立可执行文件形式随应用分发（`libgifski.so`）；许可与对应源码获取方式见 [third_party/gifski](third_party/gifski/README.md) |
 | AndroidX / Jetpack | — | Apache License 2.0 | |
-| Media3 (ExoPlayer) | — | Apache License 2.0 | |
+| Media3 (ExoPlayer) | 1.11.2 | Apache License 2.0 | 源码：https://github.com/androidx/media |
 
 This software uses code of [FFmpeg](https://ffmpeg.org) licensed under the
 [GPLv2](third_party/ffmpeg/COPYING.GPLv2) and its source can be
@@ -141,7 +149,7 @@ FFmpeg is a trademark of Fabrice Bellard.
 
 ## 更新日志
 
-### 未发布 (2026-12-25)
+### v1.0.0 (2026-12-29) 首个正式版
 - 内置 FFmpeg 换为 9.1 精简重编版（GPL-2.0-or-later，含 libzimg 3.0.6/zscale），替代旧 nonfree 全功能版
 - 新增「极致画质」预设；缩放算法扩至 15 档（zscale 7 档 + swscale 回退 8 档，默认 zscale spline36），新增 zscale 抖动 4 档，四个预设全改 zscale
 - 正式包名（applicationId）定为 `com.zly2391.xiaomenggif`，release 签名改读本地 `keystore.properties`
@@ -150,8 +158,7 @@ FFmpeg is a trademark of Fabrice Bellard.
 - Media3 升级 1.4.1 → 1.11.2，时间线拖动接入 ExoPlayer scrubbing mode（拖动中频繁 seek 由播放器合并、松手帧对齐精确 seek），最低版本抬至 minSdk 23（Android 6.0+，Media3 1.9+ 要求），compileSdk 升至 36（targetSdk 不变）
 - 时间线全优化：缩略图分档缓存+可见区优先+增量发布（API 27+ 直接解小图）、片段分割/删除/撤销改 Media3 增量更新播放列表（不重新 prepare）、播放刷新节流、渲染缓存与前缀和、默认缩放缩略图可见、旋转恢复时间线缩放；缩略图改胶片条式槽宽+aspect-fill 中心裁剪，竖屏/横屏均不变形；缩略图解码尺寸按轨道高取档（约 320px 与槽位 1:1 显示，不再放大发糊），缓存改 32MB 字节预算有界
 - 剪辑页新增文字功能：剪辑时输入文字（多行），16 色色板 + HSV/十六进制自定义颜色，字号（占画面宽百分比）/描边开关与描边色/粗体/不透明度可调，九宫格定位 + 预览上单指拖动位置、双指捏合缩放字号（带选中框与字号提示），实时预览叠加（按裁剪后可见画面映射）；导出时 Canvas 渲染透明 PNG 经 FFmpeg overlay 烧进 GIF 全程，抽样预估同样计入文字；文字为单次剪辑内容，不进设置持久化
-- GitHub Actions CI 跑通（assembleDebug + 单元测试）；真机复测仍在进行，尚未发布新版本
+- 系统要求：Android 6.0（API 23）及以上，仅 arm64-v8a 设备；成品保存在 `Pictures/小萌GIF/`
+- 设置页新增「开源许可」入口，列明 FFmpeg / zimg / Gifski / AndroidX 等组件的版本、许可与源码获取方式
+- GitHub Actions CI 跑通（assembleDebug + assembleRelease 验证 + 125 个单元测试）
 
-### v1.0.0 (2026-12-24)
-- 首个开源版本发布
-- 支持视频剪辑、裁剪、GIF 导出

@@ -1646,6 +1646,20 @@
                 app:strokeColor="@color/text_hint"
                 app:strokeWidth="1dp"/>
 
+            <!-- 开源许可入口 -->
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btn_licenses"
+                android:layout_width="match_parent"
+                android:layout_height="56dp"
+                android:layout_marginTop="16dp"
+                android:text="@string/btn_open_source_licenses"
+                android:textSize="@dimen/text_button"
+                android:textColor="@color/color_text_secondary"
+                app:backgroundTint="@color/color_background"
+                app:cornerRadius="28dp"
+                app:strokeColor="@color/text_hint"
+                app:strokeWidth="1dp"/>
+
             <!-- 底部占位 -->
             <View
                 android:layout_width="match_parent"

@@ -10,6 +10,11 @@ def keystoreProperties = new Properties()
 if (keystorePropertiesFile.exists()) {
     keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
 }
+// 正式发布构建（CI signed 模式传 -PrequireReleaseSigning=true）：缺密钥直接失败，
+// 绝不悄悄回退 debug 签名冒充正式包。日常 CI/本地验证不传此属性，不受影响。
+if (project.hasProperty('requireReleaseSigning') && !keystorePropertiesFile.exists()) {
+    throw new GradleException('requireReleaseSigning 已开启但 keystore.properties 不存在：正式发布构建必须注入签名密钥')
+}
 
 android {
     namespace = 'com.example.gifconverter'
@@ -23,7 +28,7 @@ android {
         minSdk = 23  // Media3 1.9+ 要求 minSdk 23（Android 6.0+）
         targetSdk = 35
         versionCode = 1
-        versionName = "1.0"
+        versionName = "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

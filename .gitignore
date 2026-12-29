@@ -31,3 +31,5 @@ build_output.txt
 keystore.properties
 *.jks
 *.keystore
+*.p12
+*.pfx

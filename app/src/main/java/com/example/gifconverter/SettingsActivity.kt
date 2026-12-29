@@ -7,6 +7,7 @@ import android.view.View
 import android.widget.ArrayAdapter
 import android.widget.EditText
 import android.widget.Spinner
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
@@ -56,6 +57,7 @@ class SettingsActivity : AppCompatActivity() {
     // 按钮
     private lateinit var btnSave: MaterialButton
     private lateinit var btnReset: MaterialButton
+    private lateinit var btnLicenses: MaterialButton
 
     // 参数预设
     private lateinit var btnPresetSmall: MaterialButton
@@ -262,6 +264,7 @@ class SettingsActivity : AppCompatActivity() {
         // 按钮
         btnSave = findViewById(R.id.btn_save)
         btnReset = findViewById(R.id.btn_reset)
+        btnLicenses = findViewById(R.id.btn_licenses)
 
         // 参数预设
         btnPresetSmall = findViewById(R.id.btn_preset_small)
@@ -1038,6 +1041,8 @@ class SettingsActivity : AppCompatActivity() {
             saveSettings()
         }
 
+        btnLicenses.setOnClickListener { showOpenSourceLicenses() }
+
         btnReset.setOnClickListener {
             resetSettings()
         }
@@ -1697,5 +1702,48 @@ class SettingsActivity : AppCompatActivity() {
                 )
             }
         }
+    }
+
+    /** 开源许可展示：列明随应用分发的第三方组件、版本、许可与源码获取方式。 */
+    private fun showOpenSourceLicenses() {
+        val density = resources.displayMetrics.density
+        val padding = (20 * density).toInt()
+        val textView = TextView(this).apply {
+            text = OPEN_SOURCE_LICENSES_TEXT
+            textSize = 13f
+            setPadding(padding, padding, padding, padding)
+            setTextIsSelectable(true)
+        }
+        val scrollView = ScrollView(this).apply { addView(textView) }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.licenses_title)
+            .setView(scrollView)
+            .setPositiveButton("关闭", null)
+            .show()
+    }
+
+    companion object {
+        private const val OPEN_SOURCE_LICENSES_TEXT = """小萌GIF 本体以 MIT License 发布。
+
+FFmpeg 9.1（精简版，以独立可执行文件 libffmpeg.so 形式随应用分发）
+许可：GPL-2.0-or-later（含 GPL 滤镜 eq/hqdn3d，未启用 nonfree 组件）
+源码：https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz
+构建脚本与 configure 参数：https://github.com/zly2391/xiaomeng-gif/tree/main/third_party/ffmpeg
+FFmpeg is a trademark of Fabrice Bellard.
+
+zimg 3.0.6（静态链入 FFmpeg，提供 zscale 滤镜）
+许可：WTFPL
+源码：https://github.com/sekrit-twc/zimg
+
+Gifski 1.34.0（含 libimagequant，以独立可执行文件 libgifski.so 形式随应用分发）
+许可：AGPL-3.0-or-later，许可全文：https://www.gnu.org/licenses/agpl-3.0.txt
+对应源码：https://github.com/ImageOptim/gifski/releases/tag/1.34.0
+声明见仓库 third_party/gifski/README.md。
+
+AndroidX / Jetpack、Media3 (ExoPlayer) 1.11.2、Kotlin 标准库与协程
+许可：Apache License 2.0
+源码：https://github.com/androidx/media 、https://github.com/JetBrains/kotlin
+
+各组件的完整许可文本与源码获取方式亦见仓库 README 的「开源许可」一节。"""
     }
 }

@@ -89,6 +89,8 @@
     <string name="settings_motion_quality">运动质量</string>
     <string name="btn_reset_settings">恢复默认设置</string>
     <string name="btn_save_settings">保存设置</string>
+    <string name="btn_open_source_licenses">开源许可</string>
+    <string name="licenses_title">开源许可</string>
 
     <!-- 视频编辑界面 -->
     <string name="editor_title">剪辑</string>
