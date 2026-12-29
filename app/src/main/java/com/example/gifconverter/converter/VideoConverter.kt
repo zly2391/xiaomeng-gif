@@ -5,6 +5,7 @@ import android.media.MediaMetadataRetriever
 import com.example.gifconverter.BinaryManager
 import com.example.gifconverter.Logger
 import com.example.gifconverter.config.AppConfig
+import com.example.gifconverter.editor.TextOverlayConfig
 import com.example.gifconverter.editor.TimeRange
 import com.example.gifconverter.processor.MediaProcessor
 import kotlinx.coroutines.CancellationException
@@ -47,6 +48,7 @@ class VideoConverter(appContext: Context) {
         ffmpegConfig: AppConfig.FFmpegConfig,
         gifskiConfig: AppConfig.GifskiConfig,
         segments: List<TimeRange> = emptyList(),
+        textOverlay: TextOverlayConfig? = null,
         onProgress: ((Float) -> Unit)? = null,
         // 总超时透传 MediaProcessor：正式转换默认 5 分钟，抽样预估传更短
         timeoutMs: Long = 5 * 60 * 1000L
@@ -97,6 +99,7 @@ class VideoConverter(appContext: Context) {
                     ffmpegConfig = ffmpegConfig,
                     gifskiConfig = gifskiConfig,
                     segments = normalizedSegments,
+                    textOverlay = textOverlay,
                     onProgress = onProgress,
                     timeoutMs = timeoutMs
                 )

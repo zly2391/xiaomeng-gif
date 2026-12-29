@@ -1,6 +1,7 @@
 package com.example.gifconverter.estimator
 
 import com.example.gifconverter.config.AppConfig
+import com.example.gifconverter.editor.TextOverlayConfig
 import com.example.gifconverter.editor.TimeRange
 import kotlin.math.pow
 import kotlin.math.roundToLong
@@ -164,10 +165,13 @@ object SampleEstimator {
         sourceId: String,
         segments: List<TimeRange>,
         ffmpeg: AppConfig.FFmpegConfig,
-        gifski: AppConfig.GifskiConfig
+        gifski: AppConfig.GifskiConfig,
+        textOverlay: TextOverlayConfig? = null
     ): String {
         val segmentPart = segments.joinToString(",") { "${it.start}-${it.end}" }
-        return "$sourceId|$segmentPart|$ffmpeg|$gifski"
+        // 文字参数纳入键：改文字/颜色/字号/位置后旧抽样结果自动失效
+        val textPart = textOverlay?.cacheKeyPart() ?: ""
+        return "$sourceId|$segmentPart|$ffmpeg|$gifski|$textPart"
     }
 
     /** 单条内存缓存：只保留最近一次抽样结果，键不符即视为失效 */

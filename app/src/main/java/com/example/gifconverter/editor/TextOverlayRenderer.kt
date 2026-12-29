@@ -1,0 +1,108 @@
+package com.example.gifconverter.editor
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Typeface
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
+import java.io.File
+import java.io.FileOutputStream
+import kotlin.math.ceil
+import kotlin.math.max
+
+/**
+ * 文字块渲染：应用 Canvas 把文字（含描边）渲染成透明底 Bitmap/PNG，
+ * FFmpeg overlay 叠加。避开 drawtext 的 freetype+字体依赖，
+ * 中文/Emoji 走系统字体，与编辑页预览共用同一渲染，保证所见即所得。
+ */
+object TextOverlayRenderer {
+
+    /** 文字块最大宽度占画面宽度的比例，超出自动换行 */
+    private const val MAX_WIDTH_FRACTION = 0.92f
+
+    /** 描边宽度相对字号的比例 */
+    private const val STROKE_FRACTION = 0.14f
+
+    /**
+     * 按画面宽度 [frameWidth] 渲染文字块 Bitmap（透明底）。
+     * 字号 = frameWidth × sizePercent%，预览传预览画面宽、导出传生效输出宽，
+     * 两边比例一致。无文字返回 null。
+     */
+    fun renderBitmap(config: TextOverlayConfig, frameWidth: Int): Bitmap? {
+        val cfg = config.sanitized()
+        if (!cfg.isActive || frameWidth <= 0) return null
+
+        val fontSize = cfg.fontSizePx(frameWidth)
+        val maxTextWidth = max(16, (frameWidth * MAX_WIDTH_FRACTION).toInt())
+        val alpha = (cfg.opacity * 255f).toInt().coerceIn(0, 255)
+
+        val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = fontSize
+            typeface = if (cfg.bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+            // 描边与填充同宽测量，避免两遍绘制错位
+            strokeJoin = Paint.Join.ROUND
+            strokeCap = Paint.Cap.ROUND
+        }
+
+        val layout = StaticLayout.Builder
+            .obtain(cfg.text, 0, cfg.text.length, paint, maxTextWidth)
+            .setAlignment(Layout.Alignment.ALIGN_CENTER)
+            .setLineSpacing(0f, 1.08f)
+            .setIncludePad(false)
+            .build()
+
+        val strokeWidth = if (cfg.strokeEnabled) {
+            max(1f, fontSize * STROKE_FRACTION)
+        } else {
+            0f
+        }
+        val padding = ceil(strokeWidth).toInt() + 2
+
+        var contentWidth = 0f
+        for (i in 0 until layout.lineCount) {
+            contentWidth = max(contentWidth, layout.getLineWidth(i))
+        }
+        val bitmapWidth = (ceil(contentWidth).toInt() + padding * 2)
+            .coerceIn(1, frameWidth)
+        val bitmapHeight = layout.height + padding * 2
+
+        val bitmap = Bitmap.createBitmap(
+            bitmapWidth, max(1, bitmapHeight), Bitmap.Config.ARGB_8888
+        )
+        val canvas = Canvas(bitmap)
+        // layout 按 maxTextWidth 居中排版，画布只截实际内容宽，水平偏移对齐
+        val dx = padding - (maxTextWidth - contentWidth) / 2f
+        canvas.translate(dx, padding.toFloat())
+
+        if (cfg.strokeEnabled) {
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = strokeWidth
+            paint.color = withAlpha(cfg.strokeColorArgb, alpha)
+            layout.draw(canvas)
+        }
+        paint.style = Paint.Style.FILL
+        paint.color = withAlpha(cfg.colorArgb, alpha)
+        layout.draw(canvas)
+        return bitmap
+    }
+
+    /** 渲染并写 PNG 文件（导出用）；成功返回 true，Bitmap 用完回收 */
+    fun renderPng(config: TextOverlayConfig, frameWidth: Int, output: File): Boolean {
+        val bitmap = renderBitmap(config, frameWidth) ?: return false
+        return try {
+            FileOutputStream(output).use { stream ->
+                bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)
+            }
+            output.isFile && output.length() > 0L
+        } catch (e: Exception) {
+            false
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    private fun withAlpha(argb: Int, alpha: Int): Int =
+        (alpha shl 24) or (argb and 0x00FFFFFF)
+}

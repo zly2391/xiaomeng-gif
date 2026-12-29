@@ -30,6 +30,7 @@ import com.example.gifconverter.converter.SettingsManager
 import com.example.gifconverter.converter.VideoConverter
 import com.example.gifconverter.editor.TimeRange
 import com.example.gifconverter.estimator.SampleEstimator
+import com.example.gifconverter.editor.TextOverlayConfig
 import com.example.gifconverter.editor.VideoEditorActivity
 import com.example.gifconverter.exception.AppException
 import com.google.android.material.button.MaterialButton
@@ -103,6 +104,8 @@ class MainActivity : AppCompatActivity() {
     private var cropTop = 0f
     private var cropRight = 1f
     private var cropBottom = 1f
+    // 剪辑页回传的文字叠加（单次编辑内容，不进设置持久化）
+    private var textOverlay = TextOverlayConfig()
 
     private val videoPickerLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         if (it.resultCode == RESULT_OK) {
@@ -128,6 +131,7 @@ class MainActivity : AppCompatActivity() {
                     cropTop = 0f
                     cropRight = 1f
                     cropBottom = 1f
+                    textOverlay = TextOverlayConfig()
                     openTrimActivity(uri)
                 } ?: run {
                     showToast("未选择视频")
@@ -156,6 +160,35 @@ class MainActivity : AppCompatActivity() {
                 cropTop = data.getFloatExtra(VideoEditorActivity.EXTRA_CROP_TOP, 0f)
                 cropRight = data.getFloatExtra(VideoEditorActivity.EXTRA_CROP_RIGHT, 1f)
                 cropBottom = data.getFloatExtra(VideoEditorActivity.EXTRA_CROP_BOTTOM, 1f)
+                textOverlay = TextOverlayConfig(
+                    text = data.getStringExtra(VideoEditorActivity.EXTRA_TEXT) ?: "",
+                    colorArgb = data.getIntExtra(
+                        VideoEditorActivity.EXTRA_TEXT_COLOR, TextOverlayConfig().colorArgb
+                    ),
+                    strokeEnabled = data.getBooleanExtra(
+                        VideoEditorActivity.EXTRA_TEXT_STROKE_ENABLED, true
+                    ),
+                    strokeColorArgb = data.getIntExtra(
+                        VideoEditorActivity.EXTRA_TEXT_STROKE_COLOR,
+                        TextOverlayConfig().strokeColorArgb
+                    ),
+                    bold = data.getBooleanExtra(VideoEditorActivity.EXTRA_TEXT_BOLD, true),
+                    sizePercent = data.getFloatExtra(
+                        VideoEditorActivity.EXTRA_TEXT_SIZE_PERCENT,
+                        TextOverlayConfig.DEFAULT_SIZE_PERCENT
+                    ),
+                    posX = data.getFloatExtra(VideoEditorActivity.EXTRA_TEXT_POS_X, 0.5f),
+                    posY = data.getFloatExtra(VideoEditorActivity.EXTRA_TEXT_POS_Y, 0.92f),
+                    opacity = data.getFloatExtra(VideoEditorActivity.EXTRA_TEXT_OPACITY, 1f)
+                ).sanitized()
+                if (textOverlay.isActive) {
+                    logger.i(
+                        "MainActivity",
+                        "剪辑文字: 颜色=${TextOverlayConfig.hexOf(textOverlay.colorArgb)} " +
+                            "字号=${textOverlay.sizePercent}% 位置=" +
+                            "${textOverlay.posX},${textOverlay.posY}"
+                    )
+                }
                 
                 uri?.let {
                     videoUri = it
@@ -379,7 +412,7 @@ class MainActivity : AppCompatActivity() {
         if (isEstimating) return
         val (ffmpegConfig, gifskiConfig) = currentConfigs()
         val key = SampleEstimator.cacheKey(
-            uri.toString(), effectiveSegments(), ffmpegConfig, gifskiConfig
+            uri.toString(), effectiveSegments(), ffmpegConfig, gifskiConfig, textOverlay
         )
         val cached = estimateCache.get(key)
         if (cached != null) {
@@ -419,7 +452,7 @@ class MainActivity : AppCompatActivity() {
         val (ffmpegConfig, gifskiConfig) = currentConfigs()
         val segmentsSnapshot = effectiveSegments()
         val key = SampleEstimator.cacheKey(
-            uri.toString(), segmentsSnapshot, ffmpegConfig, gifskiConfig
+            uri.toString(), segmentsSnapshot, ffmpegConfig, gifskiConfig, textOverlay
         )
         estimateCache.get(key)?.let { cached ->
             logger.i("MainActivity", "抽样预估命中缓存，预计 ${cached.first} bytes，不重跑样本")
@@ -518,6 +551,7 @@ class MainActivity : AppCompatActivity() {
                     ffmpegConfig = ffmpegConfig,
                     gifskiConfig = gifskiConfig,
                     segments = plan.windows,
+                    textOverlay = textOverlay,
                     timeoutMs = SAMPLE_ESTIMATE_TIMEOUT_MS
                 ).collect { result ->
                     when (result) {
@@ -679,7 +713,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 // 有同键抽样缓存用抽样推算值，否则校准后的粗估；文案区分来源
                 val estimateKey = SampleEstimator.cacheKey(
-                    sourceUri.toString(), effectiveSegments(), ffmpegConfig, gifskiConfig
+                    sourceUri.toString(), effectiveSegments(), ffmpegConfig, gifskiConfig, textOverlay
                 )
                 val cachedEstimate = estimateCache.get(estimateKey)
                 val sizeEstimate = cachedEstimate?.first ?: withContext(Dispatchers.IO) {
@@ -707,6 +741,7 @@ class MainActivity : AppCompatActivity() {
                     ffmpegConfig = ffmpegConfig,
                     gifskiConfig = gifskiConfig,
                     segments = segments,
+                    textOverlay = textOverlay,
                     onProgress = { progress ->
                         runOnUiThread {
                             if (isConverting) {
@@ -791,6 +826,7 @@ class MainActivity : AppCompatActivity() {
         segmentStart = 0
         segmentEnd = 0
         segments = emptyList()
+        textOverlay = TextOverlayConfig()
         updateUI()
     }
 

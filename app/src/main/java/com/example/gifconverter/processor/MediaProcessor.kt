@@ -7,6 +7,8 @@ import com.example.gifconverter.Logger
 import com.example.gifconverter.config.AppConfig
 import com.example.gifconverter.converter.ConversionStage
 import com.example.gifconverter.converter.VideoConverter
+import com.example.gifconverter.editor.TextOverlayConfig
+import com.example.gifconverter.editor.TextOverlayRenderer
 import com.example.gifconverter.editor.TimeRange
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -102,6 +104,7 @@ class MediaProcessor(
         ffmpegConfig: AppConfig.FFmpegConfig,
         gifskiConfig: AppConfig.GifskiConfig,
         segments: List<TimeRange> = emptyList(),
+        textOverlay: TextOverlayConfig? = null,
         onProgress: ((Float) -> Unit)? = null,
         // 总超时：正式转换默认 5 分钟；抽样预估传更短上限，超时即放弃回退粗估
         timeoutMs: Long = TOTAL_TIMEOUT_MS
@@ -117,6 +120,8 @@ class MediaProcessor(
         conversionRunning = true
         cancelled = false
         var tempOutputFile: File? = null
+        // 文字叠加临时 PNG（用完清理，失败/取消同样清理）
+        var textPngFile: File? = null
         // 临时文件是否已校验并落盘到最终位置；未落盘时 finally 负责删除临时文件
         var tempCommitted = false
         var ffmpegProcess: Process? = null
@@ -223,10 +228,39 @@ class MediaProcessor(
             }
             val totalDurationMs = normalizedSegments.sumOf { it.end - it.start }
 
+            // 剪辑文字：按生效输出宽渲染透明 PNG 作第二输入 overlay 叠加；
+            // 无文字时不渲染、不加输入，管线与旧版完全一致（零回归）。
+            // 抽样预估走同一入口，文字自动计入样本。
+            val activeText = textOverlay?.sanitized()?.takeIf { it.isActive }
+            if (activeText != null) {
+                val png = File(
+                    context.cacheDir,
+                    "temp_text_overlay_${UUID.randomUUID()}.png"
+                )
+                if (!TextOverlayRenderer.renderPng(
+                        activeText, widthResolution.effectiveWidth, png
+                    )
+                ) {
+                    throw VideoConverter.ConversionException(
+                        "文字渲染失败",
+                        ConversionStage.PREPARATION
+                    )
+                }
+                textPngFile = png
+                logger.i(
+                    "MediaProcessor",
+                    "文字叠加: 颜色=${TextOverlayConfig.hexOf(activeText.colorArgb)} " +
+                        "描边=${activeText.strokeEnabled} 字号=${activeText.sizePercent}% " +
+                        "位置=${activeText.posX},${activeText.posY} " +
+                        "不透明度=${activeText.opacity} PNG=${png.length()} bytes"
+                )
+            }
+
             // 使用数组构建命令，避免字符串转义问题
             val ffmpegCommandList = buildFrameExtractCommandArray(
                 ffmpegPath, inputPath, normalizedSegments,
-                effectiveFfmpegConfig, widthResolution.effectiveWidth
+                effectiveFfmpegConfig, widthResolution.effectiveWidth,
+                activeText, textPngFile?.absolutePath
             )
             val gifskiCommandList = buildGifskiCommandArray(
                 gifskiPath, tempFile.absolutePath, gifskiConfig,
@@ -430,6 +464,11 @@ class MediaProcessor(
                     if (temp.exists() && !temp.delete()) {
                         logger.w("MediaProcessor", "删除临时输出文件失败: ${temp.name}")
                     }
+                }
+            }
+            textPngFile?.let { png ->
+                if (png.exists() && !png.delete()) {
+                    logger.w("MediaProcessor", "删除文字临时 PNG 失败: ${png.name}")
                 }
             }
             conversionRunning = false
@@ -763,12 +802,15 @@ class MediaProcessor(
         inputPath: String,
         segments: List<com.example.gifconverter.editor.TimeRange>,
         config: AppConfig.FFmpegConfig,
-        outputWidth: Int
+        outputWidth: Int,
+        textOverlay: TextOverlayConfig? = null,
+        textPngPath: String? = null
     ): List<String> {
+        val hasText = textOverlay != null && textPngPath != null
         if (segments.size <= 1) {
             val segment = segments.first()
             val filterGraph = buildBaseFilters(config, outputWidth).joinToString(",")
-            return listOf(
+            val command = mutableListOf(
                 ffmpegPath,
                 "-nostdin", "-y",
                 "-ss", formatSeconds(segment.start),
@@ -777,13 +819,32 @@ class MediaProcessor(
                 // -threads 对 rawvideo 输出基本无效，真正影响滤镜并行的是下面两个参数
                 "-filter_threads", config.threads.toString(),
                 "-filter_complex_threads", config.threads.toString(),
-                "-i", inputPath,
-                "-an",
-                "-vf", filterGraph,
-                "-threads", config.threads.toString(),
-                "-f", "yuv4mpegpipe",
-                "-"
+                "-i", inputPath
             )
+            if (hasText) {
+                // 单帧 PNG 第二输入；overlay 在全部色彩滤镜之后叠加，
+                // 文字颜色不被调色/降噪改变。eof_action=repeat 全程显示。
+                command.addAll(listOf("-i", textPngPath!!))
+                command.addAll(
+                    listOf(
+                        "-an",
+                        "-filter_complex",
+                        "[0:v]$filterGraph[base];" +
+                            "[base][1:v]${textOverlay!!.overlayFilter()}[vout]",
+                        "-map", "[vout]"
+                    )
+                )
+            } else {
+                command.addAll(listOf("-an", "-vf", filterGraph))
+            }
+            command.addAll(
+                listOf(
+                    "-threads", config.threads.toString(),
+                    "-f", "yuv4mpegpipe",
+                    "-"
+                )
+            )
+            return command
         }
 
         // 从最早片段开始读取，各片段时间相对于该起点
@@ -801,9 +862,16 @@ class MediaProcessor(
         val tailFilters = buildBaseFilters(config, outputWidth)
             .filterNot { it.startsWith("fps=") }
             .joinToString(",")
-        graph.append("[cat]").append(tailFilters).append("[vout]")
+        if (hasText) {
+            // concat 后统一叠加文字，全程显示；overlay 在色彩滤镜之后
+            graph.append("[cat]").append(tailFilters).append("[base];")
+            graph.append("[base][1:v]").append(textOverlay!!.overlayFilter())
+                .append("[vout]")
+        } else {
+            graph.append("[cat]").append(tailFilters).append("[vout]")
+        }
 
-        return listOf(
+        val command = mutableListOf(
             ffmpegPath,
             "-nostdin", "-y",
             "-ss", formatSeconds(earliest),
@@ -811,14 +879,22 @@ class MediaProcessor(
             "-progress", "pipe:2", "-nostats",
             "-filter_threads", config.threads.toString(),
             "-filter_complex_threads", config.threads.toString(),
-            "-i", inputPath,
-            "-an",
-            "-filter_complex", graph.toString(),
-            "-map", "[vout]",
-            "-threads", config.threads.toString(),
-            "-f", "yuv4mpegpipe",
-            "-"
+            "-i", inputPath
         )
+        if (hasText) {
+            command.addAll(listOf("-i", textPngPath!!))
+        }
+        command.addAll(
+            listOf(
+                "-an",
+                "-filter_complex", graph.toString(),
+                "-map", "[vout]",
+                "-threads", config.threads.toString(),
+                "-f", "yuv4mpegpipe",
+                "-"
+            )
+        )
+        return command
     }
 
     private fun formatSeconds(ms: Long): String {

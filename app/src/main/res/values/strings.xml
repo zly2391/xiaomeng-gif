@@ -94,6 +94,7 @@
     <string name="editor_title">剪辑</string>
     <string name="editor_split">分割</string>
     <string name="editor_delete">删除</string>
+    <string name="editor_text">文字</string>
 
     <!-- 无障碍操作 -->
     <string name="action_back">返回</string>

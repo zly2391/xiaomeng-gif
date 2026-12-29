@@ -24,6 +24,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.ScrubbingModeParameters
 import com.example.gifconverter.Logger
+import com.example.gifconverter.config.AppConfig
 import com.example.gifconverter.R
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -46,6 +47,16 @@ class VideoEditorActivity : AppCompatActivity() {
         const val EXTRA_CROP_TOP = "crop_top"
         const val EXTRA_CROP_RIGHT = "crop_right"
         const val EXTRA_CROP_BOTTOM = "crop_bottom"
+        // 剪辑文字叠加（单次编辑内容，随结果回传，不进设置持久化）
+        const val EXTRA_TEXT = "text_overlay_text"
+        const val EXTRA_TEXT_COLOR = "text_overlay_color"
+        const val EXTRA_TEXT_STROKE_ENABLED = "text_overlay_stroke_enabled"
+        const val EXTRA_TEXT_STROKE_COLOR = "text_overlay_stroke_color"
+        const val EXTRA_TEXT_BOLD = "text_overlay_bold"
+        const val EXTRA_TEXT_SIZE_PERCENT = "text_overlay_size_percent"
+        const val EXTRA_TEXT_POS_X = "text_overlay_pos_x"
+        const val EXTRA_TEXT_POS_Y = "text_overlay_pos_y"
+        const val EXTRA_TEXT_OPACITY = "text_overlay_opacity"
 
         // onSaveInstanceState keys（旋转/进程重建恢复）
         private const val STATE_VIDEO_URI = "state_video_uri"
@@ -85,6 +96,8 @@ class VideoEditorActivity : AppCompatActivity() {
     private lateinit var btnSplit: ImageButton
     private lateinit var btnDelete: ImageButton
     private lateinit var btnCropTool: ImageButton
+    private lateinit var btnTextTool: ImageButton
+    private lateinit var textOverlayView: TextOverlayView
     private lateinit var btnFullscreen: ImageButton
     private lateinit var btnPrevFrame: ImageButton
     private lateinit var btnNextFrame: ImageButton
@@ -108,6 +121,14 @@ class VideoEditorActivity : AppCompatActivity() {
     private var cropTop = 0f
     private var cropRight = 1f
     private var cropBottom = 1f
+
+    // 剪辑文字叠加配置（预览实时叠加，保存随结果回传主页烧进 GIF）
+    private var textConfig = TextOverlayConfig()
+    // 源视频显示尺寸（旋转换算后），文字预览可见区映射用
+    private var videoDisplayWidth = 0
+    private var videoDisplayHeight = 0
+    // 设置页宽高比（导出裁剪口径之一），首次用时读
+    private var settingsAspectRatio: Float? = null
 
     private val cropActivityLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == RESULT_OK) {
@@ -137,6 +158,7 @@ class VideoEditorActivity : AppCompatActivity() {
                 val widthPercent = ((cropRight - cropLeft) * 100).toInt()
                 val heightPercent = ((cropBottom - cropTop) * 100).toInt()
                 showToast("裁剪区域已设置: 宽 ${widthPercent}% × 高 ${heightPercent}%")
+                updateTextOverlayFrame()
             }
         }
     }
@@ -250,6 +272,15 @@ class VideoEditorActivity : AppCompatActivity() {
         outState.putFloat(EXTRA_CROP_RIGHT, cropRight)
         outState.putFloat(EXTRA_CROP_BOTTOM, cropBottom)
         outState.putBoolean(STATE_IS_FULLSCREEN, isFullscreen)
+        outState.putString(EXTRA_TEXT, textConfig.text)
+        outState.putInt(EXTRA_TEXT_COLOR, textConfig.colorArgb)
+        outState.putBoolean(EXTRA_TEXT_STROKE_ENABLED, textConfig.strokeEnabled)
+        outState.putInt(EXTRA_TEXT_STROKE_COLOR, textConfig.strokeColorArgb)
+        outState.putBoolean(EXTRA_TEXT_BOLD, textConfig.bold)
+        outState.putFloat(EXTRA_TEXT_SIZE_PERCENT, textConfig.sizePercent)
+        outState.putFloat(EXTRA_TEXT_POS_X, textConfig.posX)
+        outState.putFloat(EXTRA_TEXT_POS_Y, textConfig.posY)
+        outState.putFloat(EXTRA_TEXT_OPACITY, textConfig.opacity)
         if (::timelineView.isInitialized) {
             outState.putFloat(STATE_TIMELINE_ZOOM, timelineView.currentPixelsPerMs)
         }
@@ -278,6 +309,26 @@ class VideoEditorActivity : AppCompatActivity() {
         }
         if (savedInstanceState.containsKey(STATE_TIMELINE_ZOOM)) {
             pendingTimelineZoom = savedInstanceState.getFloat(STATE_TIMELINE_ZOOM)
+        }
+        textConfig = TextOverlayConfig(
+            text = savedInstanceState.getString(EXTRA_TEXT) ?: "",
+            colorArgb = savedInstanceState.getInt(
+                EXTRA_TEXT_COLOR, TextOverlayConfig().colorArgb
+            ),
+            strokeEnabled = savedInstanceState.getBoolean(EXTRA_TEXT_STROKE_ENABLED, true),
+            strokeColorArgb = savedInstanceState.getInt(
+                EXTRA_TEXT_STROKE_COLOR, TextOverlayConfig().strokeColorArgb
+            ),
+            bold = savedInstanceState.getBoolean(EXTRA_TEXT_BOLD, true),
+            sizePercent = savedInstanceState.getFloat(
+                EXTRA_TEXT_SIZE_PERCENT, TextOverlayConfig.DEFAULT_SIZE_PERCENT
+            ),
+            posX = savedInstanceState.getFloat(EXTRA_TEXT_POS_X, 0.5f),
+            posY = savedInstanceState.getFloat(EXTRA_TEXT_POS_Y, 0.92f),
+            opacity = savedInstanceState.getFloat(EXTRA_TEXT_OPACITY, 1f)
+        ).sanitized()
+        if (::textOverlayView.isInitialized) {
+            textOverlayView.setConfig(textConfig)
         }
         if (savedInstanceState.getBoolean(STATE_IS_FULLSCREEN, false)) {
             isFullscreen = true
@@ -361,6 +412,12 @@ class VideoEditorActivity : AppCompatActivity() {
         btnSplit = findViewById(R.id.btn_split)
         btnDelete = findViewById(R.id.btn_delete)
         btnCropTool = findViewById(R.id.btn_crop_tool)
+        btnTextTool = findViewById(R.id.btn_text_tool)
+        textOverlayView = findViewById(R.id.text_overlay_view)
+        textOverlayView.setConfig(textConfig)
+        textOverlayView.onPositionChanged = { posX, posY ->
+            textConfig = textConfig.copy(posX = posX, posY = posY)
+        }
         btnFullscreen = findViewById(R.id.btn_fullscreen)
         btnPrevFrame = findViewById(R.id.btn_prev_frame)
         btnNextFrame = findViewById(R.id.btn_next_frame)
@@ -377,6 +434,7 @@ class VideoEditorActivity : AppCompatActivity() {
         videoWrapper.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
             if ((right - left) != (oldRight - oldLeft) || (bottom - top) != (oldBottom - oldTop)) {
                 exoPlayer?.let { adjustVideoAspectRatioForPlayer(it) }
+                updateTextOverlayFrame()
             }
         }
         
@@ -412,6 +470,7 @@ class VideoEditorActivity : AppCompatActivity() {
         btnSplit.setOnClickListener { splitVideo() }
         btnDelete.setOnClickListener { deleteSelectedSegment() }
         btnCropTool.setOnClickListener { cropVideo() }
+        btnTextTool.setOnClickListener { openTextEditor() }
         btnFullscreen.setOnClickListener { toggleFullscreen() }
         btnPrevFrame.setOnClickListener { stepFrame(-1) }
         btnNextFrame.setOnClickListener { stepFrame(1) }
@@ -750,6 +809,8 @@ class VideoEditorActivity : AppCompatActivity() {
 
     private fun adjustVideoAspectRatio(videoWidth: Int, videoHeight: Int) {
         if (videoWidth <= 0 || videoHeight <= 0) return
+        videoDisplayWidth = videoWidth
+        videoDisplayHeight = videoHeight
         
         val videoAspectRatio = videoWidth.toFloat() / videoHeight.toFloat()
         val containerWidth = videoWrapper.width
@@ -775,11 +836,83 @@ class VideoEditorActivity : AppCompatActivity() {
 
         // 尺寸未变不重赋值：STATE_READY/surfaceChanged 高频回调时
         // 避免无谓 requestLayout 与 Surface 尺寸抖动
-        if (params.width == newWidth && params.height == newHeight) return
+        if (params.width == newWidth && params.height == newHeight) {
+            updateTextOverlayFrame()
+            return
+        }
         params.width = newWidth
         params.height = newHeight
         params.addRule(RelativeLayout.CENTER_IN_PARENT)
         surfaceView.layoutParams = params
+        // Surface 重新布局后其 left/top 才更新，下一帧再算文字可见区
+        surfaceView.post { updateTextOverlayFrame() }
+    }
+
+    /**
+     * 把导出可见画面（裁剪框优先、否则设置宽高比居中裁）映射到
+     * 预览坐标，文字预览按此区域定位，与导出 overlay 同口径。
+     */
+    private fun updateTextOverlayFrame() {
+        if (!::textOverlayView.isInitialized || !::surfaceView.isInitialized) return
+        val surfaceWidth = surfaceView.width
+        val surfaceHeight = surfaceView.height
+        if (surfaceWidth <= 0 || surfaceHeight <= 0) return
+        val aspect = settingsAspectRatio ?: run {
+            val ratio = try {
+                val prefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
+                when (AppConfig.fromPrefs(prefs).ffmpeg.aspectRatio) {
+                    AppConfig.FFmpegConfig.AspectRatio.RATIO_16_9 -> 16f / 9f
+                    AppConfig.FFmpegConfig.AspectRatio.RATIO_4_3 -> 4f / 3f
+                    AppConfig.FFmpegConfig.AspectRatio.RATIO_1_1 -> 1f
+                    AppConfig.FFmpegConfig.AspectRatio.RATIO_9_16 -> 9f / 16f
+                    AppConfig.FFmpegConfig.AspectRatio.RATIO_3_4 -> 3f / 4f
+                    AppConfig.FFmpegConfig.AspectRatio.AUTO -> 0f
+                }
+            } catch (e: Exception) {
+                0f
+            }
+            settingsAspectRatio = ratio
+            ratio
+        }
+        val fractions = TextOverlayConfig.visibleRectFractions(
+            cropLeft, cropTop, cropRight, cropBottom,
+            aspect, videoDisplayWidth, videoDisplayHeight
+        )
+        // surfaceView 在 videoWrapper 内居中，wrapper 与叠加层同为容器全尺寸
+        val baseLeft = surfaceView.left.toFloat()
+        val baseTop = surfaceView.top.toFloat()
+        textOverlayView.setFrameRect(
+            baseLeft + fractions[0] * surfaceWidth,
+            baseTop + fractions[1] * surfaceHeight,
+            baseLeft + fractions[2] * surfaceWidth,
+            baseTop + fractions[3] * surfaceHeight
+        )
+        textOverlayView.setConfig(textConfig)
+    }
+
+    /** 打开文字编辑对话框：改动实时预览，取消恢复打开前配置 */
+    private fun openTextEditor() {
+        val before = textConfig
+        TextEditDialog.show(
+            context = this,
+            initial = before,
+            onLiveChange = { updated ->
+                textConfig = updated
+                textOverlayView.setConfig(updated)
+                updateTextOverlayFrame()
+            },
+            onConfirm = { confirmed ->
+                textConfig = confirmed
+                textOverlayView.setConfig(confirmed)
+                if (confirmed.isActive) {
+                    showToast("文字已设置，可在预览上拖动位置")
+                }
+            },
+            onCancel = {
+                textConfig = before
+                textOverlayView.setConfig(before)
+            }
+        )
     }
 
     /**
@@ -1428,6 +1561,16 @@ class VideoEditorActivity : AppCompatActivity() {
             putExtra(EXTRA_CROP_TOP, cropTop)
             putExtra(EXTRA_CROP_RIGHT, cropRight)
             putExtra(EXTRA_CROP_BOTTOM, cropBottom)
+            val text = textConfig.sanitized()
+            putExtra(EXTRA_TEXT, text.text)
+            putExtra(EXTRA_TEXT_COLOR, text.colorArgb)
+            putExtra(EXTRA_TEXT_STROKE_ENABLED, text.strokeEnabled)
+            putExtra(EXTRA_TEXT_STROKE_COLOR, text.strokeColorArgb)
+            putExtra(EXTRA_TEXT_BOLD, text.bold)
+            putExtra(EXTRA_TEXT_SIZE_PERCENT, text.sizePercent)
+            putExtra(EXTRA_TEXT_POS_X, text.posX)
+            putExtra(EXTRA_TEXT_POS_Y, text.posY)
+            putExtra(EXTRA_TEXT_OPACITY, text.opacity)
         }
         setResult(RESULT_OK, resultIntent)
         showToast("已保存剪辑参数")
