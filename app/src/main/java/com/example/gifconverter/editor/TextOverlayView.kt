@@ -3,17 +3,26 @@ package com.example.gifconverter.editor
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.View
+import java.util.Locale
+import kotlin.math.hypot
 
 /**
  * 编辑页文字预览叠加层：盖在视频预览之上，按导出可见画面矩形
  * （裁剪框/宽高比映射后的区域）定位文字，与导出 overlay 同口径。
- * 文字块可直接拖动改位置；触摸不在文字块上时不拦截，
- * 播放/撤销等按钮照常可用。
+ *
+ * 手势（仅存在文字时拦截预览区触摸，无文字时完全透传）：
+ * - 单指按住文字块拖动改位置（钳制在画面内）；
+ * - 双指在预览画面内捏合缩放字号（与对话框滑杆同一参数），
+ *   文字中心锚定并随捏合中点平移，可边捏边移；
+ * - 单指落在文字外不移动文字，等待第二指进入捏合。
+ * 播放/上一帧/下一帧/全屏等控件在本层之上，触摸优先归控件，
+ * 不会被手势抢走；时间线是独立 View，双指缩放互不串扰。
  */
 class TextOverlayView @JvmOverloads constructor(
     context: Context,
@@ -27,12 +36,48 @@ class TextOverlayView @JvmOverloads constructor(
     private var bitmapKey: String? = null
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
-    /** 拖动改位置回调（相对坐标 0..1） */
-    var onPositionChanged: ((posX: Float, posY: Float) -> Unit)? = null
+    private val density = resources.displayMetrics.density
+    private val selectionPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1.5f * density
+        color = Color.WHITE
+        setShadowLayer(2f * density, 0f, 0f, Color.BLACK)
+    }
+    private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = Color.WHITE
+    }
+    private val handleStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1f * density
+        color = Color.BLACK
+    }
+    private val labelBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = 0xCC000000.toInt()
+    }
+    private val labelTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        textSize = 12f * density
+        textAlign = Paint.Align.CENTER
+    }
 
-    private var dragging = false
+    /** 手势改动回调（位置/字号已写入新配置，与对话框共用同一参数通路） */
+    var onGestureConfigChanged: ((TextOverlayConfig) -> Unit)? = null
+
+    private enum class Gesture { NONE, PENDING, DRAG, PINCH }
+
+    private var gesture = Gesture.NONE
+    private var activePointerId = MotionEvent.INVALID_POINTER_ID
     private var dragOffsetX = 0f
     private var dragOffsetY = 0f
+    // 捏合基准：开始时的指距/字号/中点/文字中心，移动时按增量映射不跳变
+    private var pinchStartSpan = 0f
+    private var pinchStartSizePercent = TextOverlayConfig.DEFAULT_SIZE_PERCENT
+    private var pinchStartMidX = 0f
+    private var pinchStartMidY = 0f
+    private var pinchStartCenterX = 0f
+    private var pinchStartCenterY = 0f
 
     fun setConfig(newConfig: TextOverlayConfig) {
         if (newConfig == config) return
@@ -58,9 +103,12 @@ class TextOverlayView @JvmOverloads constructor(
             recycleBitmap()
             return null
         }
-        // 按预览画面宽渲染（上限 1440 防大屏内存浪费），比例与导出一致
+        // 按预览画面宽渲染（上限 1440 防大屏内存浪费），比例与导出一致。
+        // 位图内容与位置无关，缓存键不含 posX/posY，拖动时不重渲染。
         val renderWidth = frameRect.width().toInt().coerceIn(16, 1440)
-        val key = "${config.cacheKeyPart()}@$renderWidth"
+        val s = config.sanitized()
+        val key = "${s.text}|${s.colorArgb}|${s.strokeEnabled}|${s.strokeColorArgb}" +
+            "|${s.bold}|${s.sizePercent}|${s.opacity}@$renderWidth"
         if (key != bitmapKey) {
             recycleBitmap()
             bitmap = TextOverlayRenderer.renderBitmap(config, renderWidth)
@@ -97,6 +145,47 @@ class TextOverlayView @JvmOverloads constructor(
         val bmp = ensureBitmap() ?: return
         val rect = blockRect() ?: return
         canvas.drawBitmap(bmp, null, rect, bitmapPaint)
+        if (gesture == Gesture.DRAG || gesture == Gesture.PINCH) {
+            drawSelection(canvas, rect)
+        }
+        if (gesture == Gesture.PINCH) {
+            drawSizeLabel(canvas, rect)
+        }
+    }
+
+    /** 拖动/捏合时的选中框 + 四角手柄，松手消失 */
+    private fun drawSelection(canvas: Canvas, rect: RectF) {
+        val pad = 4f * density
+        val sel = RectF(rect.left - pad, rect.top - pad, rect.right + pad, rect.bottom + pad)
+        canvas.drawRoundRect(sel, 4f * density, 4f * density, selectionPaint)
+        val r = 5f * density
+        for ((cx, cy) in listOf(
+            sel.left to sel.top, sel.right to sel.top,
+            sel.left to sel.bottom, sel.right to sel.bottom
+        )) {
+            canvas.drawCircle(cx, cy, r, handlePaint)
+            canvas.drawCircle(cx, cy, r, handleStrokePaint)
+        }
+    }
+
+    /** 捏合时在文字块上方显示当前字号百分比 */
+    private fun drawSizeLabel(canvas: Canvas, rect: RectF) {
+        val label = String.format(Locale.US, "字号 %.1f%%", config.sanitized().sizePercent)
+        val textWidth = labelTextPaint.measureText(label)
+        val padH = 8f * density
+        val labelHeight = 22f * density
+        val centerX = ((rect.left + rect.right) / 2f)
+            .coerceIn(textWidth / 2f + padH, width - textWidth / 2f - padH)
+        var labelTop = rect.top - labelHeight - 10f * density
+        if (labelTop < 0f) labelTop = rect.bottom + 10f * density
+        val bg = RectF(
+            centerX - textWidth / 2f - padH, labelTop,
+            centerX + textWidth / 2f + padH, labelTop + labelHeight
+        )
+        canvas.drawRoundRect(bg, labelHeight / 2f, labelHeight / 2f, labelBgPaint)
+        val baseline = labelTop + labelHeight / 2f -
+            (labelTextPaint.descent() + labelTextPaint.ascent()) / 2f
+        canvas.drawText(label, centerX, baseline, labelTextPaint)
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -104,39 +193,127 @@ class TextOverlayView @JvmOverloads constructor(
         val rect = blockRect() ?: return false
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                // 扩大命中区便于手指拖动
-                val hit = RectF(rect).apply { inset(-24f, -24f) }
-                if (!hit.contains(event.x, event.y)) return false
-                dragging = true
-                dragOffsetX = event.x - rect.left
-                dragOffsetY = event.y - rect.top
+                // 只接管导出画面内的触摸；画面外（黑边）透传
+                if (!frameRect.contains(event.x, event.y)) return false
+                activePointerId = event.getPointerId(0)
+                // 扩大命中区便于手指拖动；落在文字外只等待第二指捏合，不移动
+                val hit = RectF(rect).apply { inset(-16f * density, -16f * density) }
+                gesture = if (hit.contains(event.x, event.y)) {
+                    dragOffsetX = event.x - rect.left
+                    dragOffsetY = event.y - rect.top
+                    Gesture.DRAG
+                } else {
+                    Gesture.PENDING
+                }
                 parent?.requestDisallowInterceptTouchEvent(true)
+                invalidate()
+                return true
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                if (gesture == Gesture.NONE || event.pointerCount < 2) return false
+                startPinch(event, rect)
+                invalidate()
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
-                if (!dragging) return false
-                val newLeft = event.x - dragOffsetX - frameRect.left
-                val newTop = event.y - dragOffsetY - frameRect.top
-                val posX = TextOverlayConfig.posFromBlockLeftPx(
-                    frameRect.width().toInt(), rect.width().toInt(), newLeft
-                )
-                val posY = TextOverlayConfig.posFromBlockTopPx(
-                    frameRect.height().toInt(), rect.height().toInt(), newTop
-                )
-                config = config.copy(posX = posX, posY = posY)
+                when (gesture) {
+                    Gesture.DRAG -> {
+                        val index = event.findPointerIndex(activePointerId)
+                            .takeIf { it >= 0 } ?: 0
+                        moveDragTo(event.getX(index), event.getY(index), rect)
+                        return true
+                    }
+                    Gesture.PINCH -> {
+                        if (event.pointerCount < 2) return true
+                        movePinch(event)
+                        return true
+                    }
+                    Gesture.PENDING -> return true
+                    Gesture.NONE -> return false
+                }
+            }
+            MotionEvent.ACTION_POINTER_UP -> {
+                if (gesture != Gesture.PINCH) return false
+                // 松开一指后剩余手指无缝接续拖动：以当前块位置重锚偏移，不跳位
+                val upIndex = event.actionIndex
+                val remainingIndex = if (upIndex == 0) 1 else 0
+                if (remainingIndex >= event.pointerCount) {
+                    endGesture()
+                    return true
+                }
+                activePointerId = event.getPointerId(remainingIndex)
+                dragOffsetX = event.getX(remainingIndex) - rect.left
+                dragOffsetY = event.getY(remainingIndex) - rect.top
+                gesture = Gesture.DRAG
                 invalidate()
-                onPositionChanged?.invoke(posX, posY)
                 return true
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                if (!dragging) return false
-                dragging = false
-                parent?.requestDisallowInterceptTouchEvent(false)
-                performClick()
+                if (gesture == Gesture.NONE) return false
+                val wasActive = gesture == Gesture.DRAG || gesture == Gesture.PINCH
+                endGesture()
+                if (wasActive) performClick()
                 return true
             }
         }
         return false
+    }
+
+    private fun startPinch(event: MotionEvent, rect: RectF) {
+        pinchStartSpan = spanOf(event)
+        pinchStartSizePercent = config.sanitized().sizePercent
+        pinchStartMidX = (event.getX(0) + event.getX(1)) / 2f
+        pinchStartMidY = (event.getY(0) + event.getY(1)) / 2f
+        pinchStartCenterX = (rect.left + rect.right) / 2f
+        pinchStartCenterY = (rect.top + rect.bottom) / 2f
+        gesture = Gesture.PINCH
+        parent?.requestDisallowInterceptTouchEvent(true)
+    }
+
+    private fun movePinch(event: MotionEvent) {
+        val span = spanOf(event)
+        val midX = (event.getX(0) + event.getX(1)) / 2f
+        val midY = (event.getY(0) + event.getY(1)) / 2f
+        val newSize = TextOverlayConfig.pinchSizePercent(
+            pinchStartSizePercent, pinchStartSpan, span
+        )
+        // 文字中心锚定：随捏合中点平移，尺寸变化本身不挪中心
+        val targetCenterX = pinchStartCenterX + (midX - pinchStartMidX)
+        val targetCenterY = pinchStartCenterY + (midY - pinchStartMidY)
+        config = config.copy(sizePercent = newSize)
+        val newRect = blockRect() ?: return
+        val pos = TextOverlayConfig.posForBlockCenter(
+            frameRect.width().toInt(), frameRect.height().toInt(),
+            newRect.width().toInt(), newRect.height().toInt(),
+            targetCenterX - frameRect.left, targetCenterY - frameRect.top
+        )
+        config = config.copy(posX = pos[0], posY = pos[1])
+        invalidate()
+        onGestureConfigChanged?.invoke(config)
+    }
+
+    private fun moveDragTo(x: Float, y: Float, rect: RectF) {
+        val newLeft = x - dragOffsetX - frameRect.left
+        val newTop = y - dragOffsetY - frameRect.top
+        val posX = TextOverlayConfig.posFromBlockLeftPx(
+            frameRect.width().toInt(), rect.width().toInt(), newLeft
+        )
+        val posY = TextOverlayConfig.posFromBlockTopPx(
+            frameRect.height().toInt(), rect.height().toInt(), newTop
+        )
+        config = config.copy(posX = posX, posY = posY)
+        invalidate()
+        onGestureConfigChanged?.invoke(config)
+    }
+
+    private fun spanOf(event: MotionEvent): Float =
+        hypot(event.getX(0) - event.getX(1), event.getY(0) - event.getY(1))
+
+    private fun endGesture() {
+        gesture = Gesture.NONE
+        activePointerId = MotionEvent.INVALID_POINTER_ID
+        parent?.requestDisallowInterceptTouchEvent(false)
+        invalidate()
     }
 
     override fun performClick(): Boolean {
@@ -145,6 +322,7 @@ class TextOverlayView @JvmOverloads constructor(
     }
 
     override fun onDetachedFromWindow() {
+        gesture = Gesture.NONE
         recycleBitmap()
         super.onDetachedFromWindow()
     }

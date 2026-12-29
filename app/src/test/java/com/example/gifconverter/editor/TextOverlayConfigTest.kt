@@ -188,4 +188,70 @@ class TextOverlayConfigTest {
         assertTrue(withText != otherPos)
         assertEquals("", TextOverlayConfig().cacheKeyPart())
     }
+
+    @Test
+    fun pinchSizePercentScalesAndClamps() {
+        // 指距翻倍字号翻倍、减半字号减半
+        assertEquals(12f, TextOverlayConfig.pinchSizePercent(6f, 200f, 400f), 0.001f)
+        assertEquals(3f, TextOverlayConfig.pinchSizePercent(6f, 200f, 100f), 0.001f)
+        assertEquals(6f, TextOverlayConfig.pinchSizePercent(6f, 200f, 200f), 0.001f)
+        // 钳制到滑杆同一范围 2.5–20
+        assertEquals(
+            TextOverlayConfig.MAX_SIZE_PERCENT,
+            TextOverlayConfig.pinchSizePercent(6f, 100f, 10000f), 0.001f
+        )
+        assertEquals(
+            TextOverlayConfig.MIN_SIZE_PERCENT,
+            TextOverlayConfig.pinchSizePercent(6f, 10000f, 1f), 0.001f
+        )
+        // 指距非法保持原字号，不跳变
+        assertEquals(6f, TextOverlayConfig.pinchSizePercent(6f, 0f, 300f), 0.001f)
+        assertEquals(6f, TextOverlayConfig.pinchSizePercent(6f, 200f, 0f), 0.001f)
+        assertEquals(6f, TextOverlayConfig.pinchSizePercent(6f, Float.NaN, 300f), 0.001f)
+        // 起始字号本身越界先钳制
+        assertEquals(
+            TextOverlayConfig.MAX_SIZE_PERCENT,
+            TextOverlayConfig.pinchSizePercent(99f, 200f, 200f), 0.001f
+        )
+    }
+
+    @Test
+    fun pinchKeepsBlockCenterAnchored() {
+        // 画面 1000x1000，块从 200x100 放大到 400x200，中心 (500,900) 不动
+        val before = TextOverlayConfig.blockCenterPx(1000, 1000, 200, 100, 0.5f, 1f)
+        assertEquals(500f, before[0], 0.001f)
+        assertEquals(950f, before[1], 0.001f)
+        val pos = TextOverlayConfig.posForBlockCenter(
+            1000, 1000, 400, 200, before[0], before[1]
+        )
+        val after = TextOverlayConfig.blockCenterPx(1000, 1000, 400, 200, pos[0], pos[1])
+        assertEquals(before[0], after[0], 0.001f)
+        // 中心贴底时放大后块高增加，中心被边界钳制上移，块不超出画面
+        assertTrue(after[1] <= 900f)
+        assertEquals(1f, pos[1], 0.001f)
+        // 画面中央缩放：中心严格保持
+        val centerPos = TextOverlayConfig.posForBlockCenter(
+            1000, 1000, 400, 200, 500f, 500f
+        )
+        val center = TextOverlayConfig.blockCenterPx(
+            1000, 1000, 400, 200, centerPos[0], centerPos[1]
+        )
+        assertEquals(500f, center[0], 0.001f)
+        assertEquals(500f, center[1], 0.001f)
+    }
+
+    @Test
+    fun dragPositionClampsInsideFrame() {
+        // 拖出左/上边界钳制为 0，拖出右/下钳制为 1
+        assertEquals(0f, TextOverlayConfig.posFromBlockLeftPx(1000, 200, -500f), 0.001f)
+        assertEquals(1f, TextOverlayConfig.posFromBlockLeftPx(1000, 200, 5000f), 0.001f)
+        assertEquals(0f, TextOverlayConfig.posFromBlockTopPx(1000, 100, -1f), 0.001f)
+        assertEquals(1f, TextOverlayConfig.posFromBlockTopPx(1000, 100, 9999f), 0.001f)
+        // 块大于画面时居中
+        assertEquals(0.5f, TextOverlayConfig.posFromBlockLeftPx(300, 400, 100f), 0.001f)
+        // 中心反推同样钳制
+        val pos = TextOverlayConfig.posForBlockCenter(1000, 1000, 200, 100, -100f, 2000f)
+        assertEquals(0f, pos[0], 0.001f)
+        assertEquals(1f, pos[1], 0.001f)
+    }
 }

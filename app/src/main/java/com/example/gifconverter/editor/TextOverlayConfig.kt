@@ -176,6 +176,51 @@ data class TextOverlayConfig(
         }
 
         /**
+         * 双指捏合字号：以捏合开始时的字号与指距为基准按比例缩放，
+         * 钳制到滑杆同一范围 2.5–20%；指距非法（<=0/非有限）时保持原字号，
+         * 避免两指重合或异常事件造成跳变。
+         */
+        fun pinchSizePercent(
+            startSizePercent: Float,
+            startSpanPx: Float,
+            currentSpanPx: Float
+        ): Float {
+            val start = startSizePercent.finiteOr(DEFAULT_SIZE_PERCENT)
+                .coerceIn(MIN_SIZE_PERCENT, MAX_SIZE_PERCENT)
+            if (!startSpanPx.isFinite() || !currentSpanPx.isFinite() ||
+                startSpanPx <= 0f || currentSpanPx <= 0f
+            ) {
+                return start
+            }
+            return (start * currentSpanPx / startSpanPx)
+                .coerceIn(MIN_SIZE_PERCENT, MAX_SIZE_PERCENT)
+        }
+
+        /** 文字块中心在画面内的像素坐标 [centerX, centerY]（相对画面左上角） */
+        fun blockCenterPx(
+            frameWidth: Int, frameHeight: Int,
+            blockWidth: Int, blockHeight: Int,
+            posX: Float, posY: Float
+        ): FloatArray = floatArrayOf(
+            blockLeftPx(frameWidth, blockWidth, posX) + blockWidth / 2f,
+            blockTopPx(frameHeight, blockHeight, posY) + blockHeight / 2f
+        )
+
+        /**
+         * 由目标中心像素坐标反推相对位置 [posX, posY]：捏合缩放时
+         * 块尺寸变化但中心锚定不动（或随捏合中点平移），位置随之修正；
+         * 结果钳制 0..1，文字块不拖出画面（块大于画面时居中）。
+         */
+        fun posForBlockCenter(
+            frameWidth: Int, frameHeight: Int,
+            blockWidth: Int, blockHeight: Int,
+            centerXPx: Float, centerYPx: Float
+        ): FloatArray = floatArrayOf(
+            posFromBlockLeftPx(frameWidth, blockWidth, centerXPx - blockWidth / 2f),
+            posFromBlockTopPx(frameHeight, blockHeight, centerYPx - blockHeight / 2f)
+        )
+
+        /**
          * 导出可见画面在源画面中的相对矩形 [left, top, right, bottom]（0..1）：
          * 与 MediaProcessor 滤镜链一致——用户裁剪框生效时只按裁剪框，
          * 否则按宽高比居中裁剪；都未设置时全幅。编辑页预览用它把

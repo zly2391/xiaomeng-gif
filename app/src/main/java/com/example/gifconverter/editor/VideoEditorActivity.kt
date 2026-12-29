@@ -415,8 +415,8 @@ class VideoEditorActivity : AppCompatActivity() {
         btnTextTool = findViewById(R.id.btn_text_tool)
         textOverlayView = findViewById(R.id.text_overlay_view)
         textOverlayView.setConfig(textConfig)
-        textOverlayView.onPositionChanged = { posX, posY ->
-            textConfig = textConfig.copy(posX = posX, posY = posY)
+        textOverlayView.onGestureConfigChanged = { updated ->
+            textConfig = updated
         }
         btnFullscreen = findViewById(R.id.btn_fullscreen)
         btnPrevFrame = findViewById(R.id.btn_prev_frame)
@@ -905,7 +905,7 @@ class VideoEditorActivity : AppCompatActivity() {
                 textConfig = confirmed
                 textOverlayView.setConfig(confirmed)
                 if (confirmed.isActive) {
-                    showToast("文字已设置，可在预览上拖动位置")
+                    showToast("文字已设置，可拖动位置、双指缩放大小")
                 }
             },
             onCancel = {
