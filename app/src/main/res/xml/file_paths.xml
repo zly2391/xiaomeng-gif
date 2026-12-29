@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    FileProvider 可分享路径（authority = ${applicationId}.fileprovider）：
+    - external-files-path exports/：应用外部目录导出回退位置（getExternalFilesDir("exports")）
+    - files-path / cache-path：filesDir 回退与临时文件
+    - external-path Pictures/小萌GIF/：Android 9 及以下公共相册目录旧系统路径
+    自定义导出目录若不在以上范围，getUriForFile 会抛异常，
+    writeGifToDirectory 捕获后回退 file:// 并记日志（见 MainActivity）。
+-->
+<paths>
+    <external-files-path
+        name="external_files_exports"
+        path="exports/" />
+    <files-path
+        name="files"
+        path="." />
+    <cache-path
+        name="cache"
+        path="." />
+    <external-path
+        name="external_pictures_xiaomeng"
+        path="Pictures/小萌GIF/" />
+</paths>

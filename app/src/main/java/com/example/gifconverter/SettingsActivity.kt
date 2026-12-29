@@ -43,6 +43,22 @@ class SettingsActivity : AppCompatActivity() {
     // 回填设置期间为 true，避免监听器把已保存的值覆盖成默认值
     private var isLoadingSettings = true
 
+    // 滤镜关闭前的参数缓存：关→开恢复关闭前参数而非重置为默认，
+    // 保证滑杆显示 = 实际配置 = 保存落盘。随 onSaveInstanceState 一并保存。
+    private var cachedDenoise: AppConfig.FFmpegConfig.DenoiseConfig? = null
+    private var cachedSharpen: AppConfig.FFmpegConfig.SharpenConfig? = null
+    private var cachedDeband: AppConfig.FFmpegConfig.DebandConfig? = null
+    private var cachedColorAdjust: AppConfig.FFmpegConfig.ColorAdjustConfig? = null
+
+    /**
+     * 安全给 Slider 赋值：先按滑杆自身 valueFrom/valueTo/stepSize
+     * 钳制对齐（AppConfig.alignToStep），越界或不对齐的值永不抛
+     * IllegalArgumentException。appConfig 本已 sanitized()，此为第二道防御。
+     */
+    private fun Slider.setValueSafe(value: Float) {
+        this.value = AppConfig.alignToStep(value, valueFrom, valueTo, stepSize)
+    }
+
     // Gifski 配置视图
     private lateinit var sliderMotionQuality: Slider
     private lateinit var sliderRepeat: Slider
@@ -207,7 +223,10 @@ class SettingsActivity : AppCompatActivity() {
             settingsManager = SettingsManager(this)
             logger.d("SettingsActivity", "SettingsManager initialized")
 
-            appConfig = settingsManager.getAppConfig()
+            // 旋转/进程重建时优先恢复未保存的修改，而非 prefs 里的旧值
+            appConfig = restoreConfigFromState(savedInstanceState)
+                ?: settingsManager.getAppConfig()
+            appConfig = appConfig.sanitized()
             logger.d("SettingsActivity", "appConfig: $appConfig")
 
             setupSpinners()
@@ -226,13 +245,186 @@ class SettingsActivity : AppCompatActivity() {
             logger.d("SettingsActivity", "setupNumberClickListeners completed")
 
             loadSettings()
+            restoreExportSwitchFromState(savedInstanceState)
             logger.d("SettingsActivity", "loadSettings completed")
 
             logger.d("SettingsActivity", "onCreate completed successfully")
         } catch (e: Exception) {
             logger.e("SettingsActivity", "onCreate failed", e)
+            // 不静默 finish：明确提示失败原因（钳制对齐后本不应再发生，留兜底）
+            Toast.makeText(
+                applicationContext,
+                "设置页打开失败: ${e.message ?: e.javaClass.simpleName}",
+                Toast.LENGTH_LONG
+            ).show()
             finish()
         }
+    }
+
+    /**
+     * 保存未落盘的修改：appConfig 全部字段（encodeState 键值表）、
+     * 四个滤镜的关闭前参数缓存、导出路径开关与展示文本。
+     * 保存前先把滑杆当前位置同步进 appConfig（拖动中旋转也不丢）。
+     */
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (!::appConfig.isInitialized) return
+        syncSlidersToConfig()
+        for ((key, value) in AppConfig.encodeState(appConfig)) {
+            outState.putString(STATE_CONFIG_PREFIX + key, value)
+        }
+        // 滤镜缓存借 encodeState 编码（只含该滤镜的临时配置），恢复时取回对应字段
+        cachedDenoise?.let { cache ->
+            val encoded = AppConfig.encodeState(
+                AppConfig(
+                    ffmpeg = AppConfig.FFmpegConfig(
+                        filters = AppConfig.FFmpegConfig.FilterConfig(denoise = cache)
+                    )
+                )
+            )
+            for ((key, value) in encoded) outState.putString(STATE_CACHE_DENOISE_PREFIX + key, value)
+        }
+        cachedSharpen?.let { cache ->
+            val encoded = AppConfig.encodeState(
+                AppConfig(
+                    ffmpeg = AppConfig.FFmpegConfig(
+                        filters = AppConfig.FFmpegConfig.FilterConfig(sharpen = cache)
+                    )
+                )
+            )
+            for ((key, value) in encoded) outState.putString(STATE_CACHE_SHARPEN_PREFIX + key, value)
+        }
+        cachedDeband?.let { cache ->
+            val encoded = AppConfig.encodeState(
+                AppConfig(
+                    ffmpeg = AppConfig.FFmpegConfig(
+                        filters = AppConfig.FFmpegConfig.FilterConfig(deband = cache)
+                    )
+                )
+            )
+            for ((key, value) in encoded) outState.putString(STATE_CACHE_DEBAND_PREFIX + key, value)
+        }
+        cachedColorAdjust?.let { cache ->
+            val encoded = AppConfig.encodeState(
+                AppConfig(
+                    ffmpeg = AppConfig.FFmpegConfig(
+                        filters = AppConfig.FFmpegConfig.FilterConfig(colorAdjust = cache)
+                    )
+                )
+            )
+            for ((key, value) in encoded) {
+                outState.putString(STATE_CACHE_COLOR_PREFIX + key, value)
+            }
+        }
+        if (::switchCustomExport.isInitialized) {
+            outState.putBoolean(STATE_EXPORT_SWITCH, switchCustomExport.isChecked)
+            outState.putString(STATE_EXPORT_PATH_TEXT, tvExportPath.text?.toString())
+        }
+    }
+
+    /** 从 savedInstanceState 恢复未保存修改与滤镜缓存；无保存状态返回 null。 */
+    private fun restoreConfigFromState(savedInstanceState: Bundle?): AppConfig? {
+        if (savedInstanceState == null) return null
+        fun decodeWithPrefix(prefix: String): AppConfig? {
+            val map = mutableMapOf<String, String>()
+            for (key in savedInstanceState.keySet()) {
+                if (key.startsWith(prefix)) {
+                    savedInstanceState.getString(key)?.let { map[key.removePrefix(prefix)] = it }
+                }
+            }
+            return if (map.isEmpty()) null else AppConfig.decodeState(map)
+        }
+        cachedDenoise = decodeWithPrefix(STATE_CACHE_DENOISE_PREFIX)?.ffmpeg?.filters?.denoise
+        cachedSharpen = decodeWithPrefix(STATE_CACHE_SHARPEN_PREFIX)?.ffmpeg?.filters?.sharpen
+        cachedDeband = decodeWithPrefix(STATE_CACHE_DEBAND_PREFIX)?.ffmpeg?.filters?.deband
+        cachedColorAdjust =
+            decodeWithPrefix(STATE_CACHE_COLOR_PREFIX)?.ffmpeg?.filters?.colorAdjust
+        return decodeWithPrefix(STATE_CONFIG_PREFIX)
+    }
+
+    /**
+     * 恢复导出路径开关的未保存状态（loadSettings 按已落盘路径回填后覆盖）：
+     * 如刚开启开关但尚未选目录就旋转，开关与提示文本保持原样。
+     * 不触发监听器副作用（不拉起选择器、不清除已授权目录）。
+     */
+    private fun restoreExportSwitchFromState(savedInstanceState: Bundle?) {
+        if (savedInstanceState == null ||
+            !savedInstanceState.containsKey(STATE_EXPORT_SWITCH)
+        ) {
+            return
+        }
+        isLoadingSettings = true
+        switchCustomExport.isChecked = savedInstanceState.getBoolean(STATE_EXPORT_SWITCH)
+        btnSelectExportPath.isEnabled = switchCustomExport.isChecked
+        savedInstanceState.getString(STATE_EXPORT_PATH_TEXT)?.let { tvExportPath.text = it }
+        isLoadingSettings = false
+    }
+
+    /**
+     * 把全部滑杆当前位置同步进 appConfig（滑杆平时只在松手时写回，
+     * 保存/旋转前补一次，拖动中途的值也不丢）。
+     * 帧率仅在与配置不同时写回并退出自动帧率，避免误清极致画质预设；
+     * 关闭的滤镜不写回配置（保持 null），其滑杆显示值同步进缓存。
+     */
+    private fun syncSlidersToConfig() {
+        if (!::sliderFps.isInitialized) return
+        val filters = appConfig.ffmpeg.filters
+        val denoiseFromSliders = AppConfig.FFmpegConfig.DenoiseConfig(
+            lumaNoise = sliderDenoiseLumaNoise.value,
+            chromaNoise = sliderDenoiseChromaNoise.value,
+            lumaThreshold = sliderDenoiseLumaThreshold.value,
+            chromaThreshold = sliderDenoiseChromaThreshold.value
+        )
+        val sharpenFromSliders = AppConfig.FFmpegConfig.SharpenConfig(
+            lumaSizeX = sliderSharpenLumaSizeX.value.toInt(),
+            lumaSizeY = sliderSharpenLumaSizeY.value.toInt(),
+            lumaAmount = sliderSharpenLumaAmount.value,
+            chromaSizeX = sliderSharpenChromaSizeX.value.toInt(),
+            chromaSizeY = sliderSharpenChromaSizeY.value.toInt(),
+            chromaAmount = sliderSharpenChromaAmount.value
+        )
+        val debandFromSliders = AppConfig.FFmpegConfig.DebandConfig(
+            threshold = sliderDebandThreshold.value,
+            range = sliderDebandRange.value.toInt(),
+            grain = sliderDebandGrain.value.toInt()
+        )
+        val colorFromSliders = AppConfig.FFmpegConfig.ColorAdjustConfig(
+            brightness = sliderBrightness.value,
+            contrast = sliderContrast.value,
+            saturation = sliderSaturation.value,
+            gamma = sliderGamma.value,
+            hue = sliderHue.value,
+            gain = sliderGain.value
+        )
+        if (filters.denoise == null) cachedDenoise = denoiseFromSliders
+        if (filters.sharpen == null) cachedSharpen = sharpenFromSliders
+        if (filters.deband == null) cachedDeband = debandFromSliders
+        if (filters.colorAdjust == null) cachedColorAdjust = colorFromSliders
+        val fpsFromSlider = sliderFps.value.toInt()
+        appConfig = appConfig.copy(
+            ffmpeg = appConfig.ffmpeg.copy(
+                fps = fpsFromSlider,
+                autoFpsFromSource = appConfig.ffmpeg.autoFpsFromSource &&
+                    fpsFromSlider == appConfig.ffmpeg.fps,
+                resolution = sliderResolution.value.toInt(),
+                threads = sliderThreads.value.toInt(),
+                filters = filters.copy(
+                    denoise = if (filters.denoise != null) denoiseFromSliders else null,
+                    sharpen = if (filters.sharpen != null) sharpenFromSliders else null,
+                    deband = if (filters.deband != null) debandFromSliders else null,
+                    colorAdjust = if (filters.colorAdjust != null) colorFromSliders else null,
+                    gradfunStrength = sliderGradfunStrength.value,
+                    gradfunRadius = sliderGradfunRadius.value.toInt()
+                )
+            ),
+            gifski = appConfig.gifski.copy(
+                quality = sliderQuality.value.toInt(),
+                motionQuality = sliderMotionQuality.value.toInt(),
+                repeat = sliderRepeat.value.toInt(),
+                lossyQuality = sliderLossyQuality.value.toInt(),
+                speed = sliderSpeed.value
+            )
+        ).sanitized()
     }
 
     private fun initViews() {
@@ -930,17 +1122,89 @@ class SettingsActivity : AppCompatActivity() {
         })
     }
 
+    // ---- 滤镜参数刷新：滑杆与数值文本与给定配置一致（显示=实际） ----
+
+    private fun refreshDenoiseSliders(config: AppConfig.FFmpegConfig.DenoiseConfig) {
+        sliderDenoiseLumaNoise.setValueSafe(config.lumaNoise)
+        sliderDenoiseChromaNoise.setValueSafe(config.chromaNoise)
+        sliderDenoiseLumaThreshold.setValueSafe(config.lumaThreshold)
+        sliderDenoiseChromaThreshold.setValueSafe(config.chromaThreshold)
+        tvDenoiseLumaNoiseValue.text = String.format("%.1f", sliderDenoiseLumaNoise.value)
+        tvDenoiseChromaNoiseValue.text = String.format("%.1f", sliderDenoiseChromaNoise.value)
+        tvDenoiseLumaThresholdValue.text = String.format("%.1f", sliderDenoiseLumaThreshold.value)
+        tvDenoiseChromaThresholdValue.text =
+            String.format("%.1f", sliderDenoiseChromaThreshold.value)
+    }
+
+    private fun refreshSharpenSliders(config: AppConfig.FFmpegConfig.SharpenConfig) {
+        sliderSharpenLumaSizeX.setValueSafe(config.lumaSizeX.toFloat())
+        sliderSharpenLumaSizeY.setValueSafe(config.lumaSizeY.toFloat())
+        sliderSharpenLumaAmount.setValueSafe(config.lumaAmount)
+        sliderSharpenChromaSizeX.setValueSafe(config.chromaSizeX.toFloat())
+        sliderSharpenChromaSizeY.setValueSafe(config.chromaSizeY.toFloat())
+        sliderSharpenChromaAmount.setValueSafe(config.chromaAmount)
+        tvSharpenLumaSizeXValue.text = "${sliderSharpenLumaSizeX.value.toInt()}"
+        tvSharpenLumaSizeYValue.text = "${sliderSharpenLumaSizeY.value.toInt()}"
+        tvSharpenLumaAmountValue.text = String.format("%.1f", sliderSharpenLumaAmount.value)
+        tvSharpenChromaSizeXValue.text = "${sliderSharpenChromaSizeX.value.toInt()}"
+        tvSharpenChromaSizeYValue.text = "${sliderSharpenChromaSizeY.value.toInt()}"
+        tvSharpenChromaAmountValue.text = String.format("%.1f", sliderSharpenChromaAmount.value)
+    }
+
+    private fun refreshDebandSliders(config: AppConfig.FFmpegConfig.DebandConfig) {
+        sliderDebandThreshold.setValueSafe(config.threshold)
+        sliderDebandRange.setValueSafe(config.range.toFloat())
+        sliderDebandGrain.setValueSafe(config.grain.toFloat())
+        tvDebandThresholdValue.text = String.format("%.1f", sliderDebandThreshold.value)
+        tvDebandRangeValue.text = "${sliderDebandRange.value.toInt()}"
+        tvDebandGrainValue.text = "${sliderDebandGrain.value.toInt()}"
+    }
+
+    private fun refreshColorAdjustSliders(config: AppConfig.FFmpegConfig.ColorAdjustConfig) {
+        sliderBrightness.setValueSafe(config.brightness)
+        sliderContrast.setValueSafe(config.contrast)
+        sliderSaturation.setValueSafe(config.saturation)
+        sliderGamma.setValueSafe(config.gamma)
+        sliderHue.setValueSafe(config.hue)
+        sliderGain.setValueSafe(config.gain)
+        tvBrightnessValue.text = String.format("%.2f", sliderBrightness.value)
+        tvContrastValue.text = String.format("%.2f", sliderContrast.value)
+        tvSaturationValue.text = String.format("%.2f", sliderSaturation.value)
+        tvGammaValue.text = String.format("%.2f", sliderGamma.value)
+        tvHueValue.text = String.format("%.0f", sliderHue.value)
+        tvGainValue.text = String.format("%.2f", sliderGain.value)
+    }
+
+    private fun refreshGradfunSliders() {
+        // gradfun 参数始终存放在配置里（开关只切换启用标记、不重置参数），
+        // 开关切换后按配置刷新显示，保证显示=实际=落盘
+        sliderGradfunStrength.setValueSafe(appConfig.ffmpeg.filters.gradfunStrength)
+        sliderGradfunRadius.setValueSafe(appConfig.ffmpeg.filters.gradfunRadius.toFloat())
+        tvGradfunStrengthValue.text = String.format("%.1f", sliderGradfunStrength.value)
+        tvGradfunRadiusValue.text = "${sliderGradfunRadius.value.toInt()}"
+    }
+
     private fun setupSwitches() {
-        // 降噪
+        // 降噪：关闭时缓存参数，开启时恢复缓存（无缓存才用默认）并刷新显示
         switchDenoise.setOnCheckedChangeListener { _, isChecked ->
             if (isLoadingSettings) return@setOnCheckedChangeListener
-            appConfig = appConfig.copy(
-                ffmpeg = appConfig.ffmpeg.copy(
-                    filters = appConfig.ffmpeg.filters.copy(
-                        denoise = if (isChecked) AppConfig.FFmpegConfig.DenoiseConfig() else null
+            if (isChecked) {
+                val restored = cachedDenoise ?: AppConfig.FFmpegConfig.DenoiseConfig()
+                cachedDenoise = restored
+                appConfig = appConfig.copy(
+                    ffmpeg = appConfig.ffmpeg.copy(
+                        filters = appConfig.ffmpeg.filters.copy(denoise = restored)
                     )
                 )
-            )
+                refreshDenoiseSliders(restored)
+            } else {
+                cachedDenoise = appConfig.ffmpeg.filters.denoise ?: cachedDenoise
+                appConfig = appConfig.copy(
+                    ffmpeg = appConfig.ffmpeg.copy(
+                        filters = appConfig.ffmpeg.filters.copy(denoise = null)
+                    )
+                )
+            }
             sliderDenoiseLumaNoise.isEnabled = isChecked
             sliderDenoiseChromaNoise.isEnabled = isChecked
             sliderDenoiseLumaThreshold.isEnabled = isChecked
@@ -950,13 +1214,23 @@ class SettingsActivity : AppCompatActivity() {
         // 锐化
         switchSharpen.setOnCheckedChangeListener { _, isChecked ->
             if (isLoadingSettings) return@setOnCheckedChangeListener
-            appConfig = appConfig.copy(
-                ffmpeg = appConfig.ffmpeg.copy(
-                    filters = appConfig.ffmpeg.filters.copy(
-                        sharpen = if (isChecked) AppConfig.FFmpegConfig.SharpenConfig() else null
+            if (isChecked) {
+                val restored = cachedSharpen ?: AppConfig.FFmpegConfig.SharpenConfig()
+                cachedSharpen = restored
+                appConfig = appConfig.copy(
+                    ffmpeg = appConfig.ffmpeg.copy(
+                        filters = appConfig.ffmpeg.filters.copy(sharpen = restored)
                     )
                 )
-            )
+                refreshSharpenSliders(restored)
+            } else {
+                cachedSharpen = appConfig.ffmpeg.filters.sharpen ?: cachedSharpen
+                appConfig = appConfig.copy(
+                    ffmpeg = appConfig.ffmpeg.copy(
+                        filters = appConfig.ffmpeg.filters.copy(sharpen = null)
+                    )
+                )
+            }
             sliderSharpenLumaSizeX.isEnabled = isChecked
             sliderSharpenLumaSizeY.isEnabled = isChecked
             sliderSharpenLumaAmount.isEnabled = isChecked
@@ -968,13 +1242,23 @@ class SettingsActivity : AppCompatActivity() {
         // 去色带
         switchDeband.setOnCheckedChangeListener { _, isChecked ->
             if (isLoadingSettings) return@setOnCheckedChangeListener
-            appConfig = appConfig.copy(
-                ffmpeg = appConfig.ffmpeg.copy(
-                    filters = appConfig.ffmpeg.filters.copy(
-                        deband = if (isChecked) AppConfig.FFmpegConfig.DebandConfig() else null
+            if (isChecked) {
+                val restored = cachedDeband ?: AppConfig.FFmpegConfig.DebandConfig()
+                cachedDeband = restored
+                appConfig = appConfig.copy(
+                    ffmpeg = appConfig.ffmpeg.copy(
+                        filters = appConfig.ffmpeg.filters.copy(deband = restored)
                     )
                 )
-            )
+                refreshDebandSliders(restored)
+            } else {
+                cachedDeband = appConfig.ffmpeg.filters.deband ?: cachedDeband
+                appConfig = appConfig.copy(
+                    ffmpeg = appConfig.ffmpeg.copy(
+                        filters = appConfig.ffmpeg.filters.copy(deband = null)
+                    )
+                )
+            }
             sliderDebandThreshold.isEnabled = isChecked
             sliderDebandRange.isEnabled = isChecked
             sliderDebandGrain.isEnabled = isChecked
@@ -983,13 +1267,23 @@ class SettingsActivity : AppCompatActivity() {
         // 色彩调整
         switchColorAdjust.setOnCheckedChangeListener { _, isChecked ->
             if (isLoadingSettings) return@setOnCheckedChangeListener
-            appConfig = appConfig.copy(
-                ffmpeg = appConfig.ffmpeg.copy(
-                    filters = appConfig.ffmpeg.filters.copy(
-                        colorAdjust = if (isChecked) AppConfig.FFmpegConfig.ColorAdjustConfig() else null
+            if (isChecked) {
+                val restored = cachedColorAdjust ?: AppConfig.FFmpegConfig.ColorAdjustConfig()
+                cachedColorAdjust = restored
+                appConfig = appConfig.copy(
+                    ffmpeg = appConfig.ffmpeg.copy(
+                        filters = appConfig.ffmpeg.filters.copy(colorAdjust = restored)
                     )
                 )
-            )
+                refreshColorAdjustSliders(restored)
+            } else {
+                cachedColorAdjust = appConfig.ffmpeg.filters.colorAdjust ?: cachedColorAdjust
+                appConfig = appConfig.copy(
+                    ffmpeg = appConfig.ffmpeg.copy(
+                        filters = appConfig.ffmpeg.filters.copy(colorAdjust = null)
+                    )
+                )
+            }
             sliderBrightness.isEnabled = isChecked
             sliderContrast.isEnabled = isChecked
             sliderSaturation.isEnabled = isChecked
@@ -1000,13 +1294,15 @@ class SettingsActivity : AppCompatActivity() {
 
         // 快速模式
         switchFast.setOnCheckedChangeListener { _, isChecked ->
+            if (isLoadingSettings) return@setOnCheckedChangeListener
             appConfig = appConfig.copy(
                 gifski = appConfig.gifski.copy(fastMode = isChecked)
             )
         }
 
-        // 渐变修复 (gradfun)
+        // 渐变修复 (gradfun)：参数不随开关重置，开启后按配置刷新显示
         switchGradfun.setOnCheckedChangeListener { _, isChecked ->
+            if (isLoadingSettings) return@setOnCheckedChangeListener
             appConfig = appConfig.copy(
                 ffmpeg = appConfig.ffmpeg.copy(
                     filters = appConfig.ffmpeg.filters.copy(
@@ -1014,6 +1310,7 @@ class SettingsActivity : AppCompatActivity() {
                     )
                 )
             )
+            refreshGradfunSliders()
             sliderGradfunStrength.isEnabled = isChecked
             sliderGradfunRadius.isEnabled = isChecked
         }
@@ -1138,6 +1435,9 @@ class SettingsActivity : AppCompatActivity() {
 
     private fun loadSettings() {
         isLoadingSettings = true
+        // 先钳制对齐再回填：旧 prefs 越界值也不会让 Slider 赋值抛异常，
+        // 且文本显示与实际配置一致；赋值再走 setValueSafe 第二道防御
+        appConfig = appConfig.sanitized()
         // 缩放算法
         // 枚举 ordinal 与 arrays.xml 顺序一致
         spinnerScaleAlgo.setSelection(appConfig.ffmpeg.scaleAlgorithm.ordinal)
@@ -1157,35 +1457,33 @@ class SettingsActivity : AppCompatActivity() {
         spinnerAspectRatio.setSelection(aspectRatioIndex)
 
         // FPS（极致画质为自动帧率，滑杆值仅占位，转换时按源整除选取）
-        sliderFps.value = appConfig.ffmpeg.fps.toFloat()
+        sliderFps.setValueSafe(appConfig.ffmpeg.fps.toFloat())
         tvFpsValue.text = if (appConfig.ffmpeg.autoFpsFromSource) {
             "自动≤24"
         } else {
-            "${appConfig.ffmpeg.fps}"
+            "${sliderFps.value.toInt()}"
         }
 
         // 分辨率
-        sliderResolution.value = appConfig.ffmpeg.resolution.toFloat()
-        tvResolutionValue.text = "${appConfig.ffmpeg.resolution}"
+        sliderResolution.setValueSafe(appConfig.ffmpeg.resolution.toFloat())
+        tvResolutionValue.text = "${sliderResolution.value.toInt()}"
         switchUseOriginalResolution.isChecked = appConfig.ffmpeg.useOriginalResolution
         sliderResolution.isEnabled = !appConfig.ffmpeg.useOriginalResolution
         tvResolutionValue.alpha = if (appConfig.ffmpeg.useOriginalResolution) 0.5f else 1f
 
         // 线程数
-        sliderThreads.value = appConfig.ffmpeg.threads.toFloat()
-        tvThreadsValue.text = "${appConfig.ffmpeg.threads}"
+        sliderThreads.setValueSafe(appConfig.ffmpeg.threads.toFloat())
+        tvThreadsValue.text = "${sliderThreads.value.toInt()}"
 
-        // 降噪
+        // 降噪：开启时显示配置并同步缓存；关闭时显示缓存（无缓存显示默认对象），
+        // 与之后开启时恢复的参数一致。兜底一律用 data class 默认对象字段。
         switchDenoise.isChecked = appConfig.ffmpeg.filters.denoise != null
-        val denoiseConfig = appConfig.ffmpeg.filters.denoise
-        sliderDenoiseLumaNoise.value = denoiseConfig?.lumaNoise ?: 0.1f
-        sliderDenoiseChromaNoise.value = denoiseConfig?.chromaNoise ?: 0.1f
-        sliderDenoiseLumaThreshold.value = denoiseConfig?.lumaThreshold ?: 0.1f
-        sliderDenoiseChromaThreshold.value = denoiseConfig?.chromaThreshold ?: 0.1f
-        tvDenoiseLumaNoiseValue.text = String.format("%.1f", denoiseConfig?.lumaNoise ?: 0.1f)
-        tvDenoiseChromaNoiseValue.text = String.format("%.1f", denoiseConfig?.chromaNoise ?: 0.1f)
-        tvDenoiseLumaThresholdValue.text = String.format("%.1f", denoiseConfig?.lumaThreshold ?: 0.1f)
-        tvDenoiseChromaThresholdValue.text = String.format("%.1f", denoiseConfig?.chromaThreshold ?: 0.1f)
+        appConfig.ffmpeg.filters.denoise?.let { cachedDenoise = it }
+        refreshDenoiseSliders(
+            appConfig.ffmpeg.filters.denoise
+                ?: cachedDenoise
+                ?: AppConfig.FFmpegConfig.DenoiseConfig()
+        )
         sliderDenoiseLumaNoise.isEnabled = switchDenoise.isChecked
         sliderDenoiseChromaNoise.isEnabled = switchDenoise.isChecked
         sliderDenoiseLumaThreshold.isEnabled = switchDenoise.isChecked
@@ -1193,19 +1491,12 @@ class SettingsActivity : AppCompatActivity() {
 
         // 锐化
         switchSharpen.isChecked = appConfig.ffmpeg.filters.sharpen != null
-        val sharpenConfig = appConfig.ffmpeg.filters.sharpen
-        sliderSharpenLumaSizeX.value = sharpenConfig?.lumaSizeX?.toFloat() ?: 5f
-        sliderSharpenLumaSizeY.value = sharpenConfig?.lumaSizeY?.toFloat() ?: 5f
-        sliderSharpenLumaAmount.value = sharpenConfig?.lumaAmount ?: 0.8f
-        sliderSharpenChromaSizeX.value = sharpenConfig?.chromaSizeX?.toFloat() ?: 3f
-        sliderSharpenChromaSizeY.value = sharpenConfig?.chromaSizeY?.toFloat() ?: 3f
-        sliderSharpenChromaAmount.value = sharpenConfig?.chromaAmount ?: 0.4f
-        tvSharpenLumaSizeXValue.text = "${sharpenConfig?.lumaSizeX ?: 5}"
-        tvSharpenLumaSizeYValue.text = "${sharpenConfig?.lumaSizeY ?: 5}"
-        tvSharpenLumaAmountValue.text = String.format("%.1f", sharpenConfig?.lumaAmount ?: 0.8f)
-        tvSharpenChromaSizeXValue.text = "${sharpenConfig?.chromaSizeX ?: 3}"
-        tvSharpenChromaSizeYValue.text = "${sharpenConfig?.chromaSizeY ?: 3}"
-        tvSharpenChromaAmountValue.text = String.format("%.1f", sharpenConfig?.chromaAmount ?: 0.4f)
+        appConfig.ffmpeg.filters.sharpen?.let { cachedSharpen = it }
+        refreshSharpenSliders(
+            appConfig.ffmpeg.filters.sharpen
+                ?: cachedSharpen
+                ?: AppConfig.FFmpegConfig.SharpenConfig()
+        )
         sliderSharpenLumaSizeX.isEnabled = switchSharpen.isChecked
         sliderSharpenLumaSizeY.isEnabled = switchSharpen.isChecked
         sliderSharpenLumaAmount.isEnabled = switchSharpen.isChecked
@@ -1215,32 +1506,24 @@ class SettingsActivity : AppCompatActivity() {
 
         // 去色带
         switchDeband.isChecked = appConfig.ffmpeg.filters.deband != null
-        val debandConfig = appConfig.ffmpeg.filters.deband
-        sliderDebandThreshold.value = debandConfig?.threshold ?: 0.5f
-        sliderDebandRange.value = debandConfig?.range?.toFloat() ?: 10f
-        sliderDebandGrain.value = debandConfig?.grain?.toFloat() ?: 0f
-        tvDebandThresholdValue.text = String.format("%.1f", debandConfig?.threshold ?: 0.5f)
-        tvDebandRangeValue.text = "${debandConfig?.range ?: 10}"
-        tvDebandGrainValue.text = "${debandConfig?.grain ?: 0}"
+        appConfig.ffmpeg.filters.deband?.let { cachedDeband = it }
+        refreshDebandSliders(
+            appConfig.ffmpeg.filters.deband
+                ?: cachedDeband
+                ?: AppConfig.FFmpegConfig.DebandConfig()
+        )
         sliderDebandThreshold.isEnabled = switchDeband.isChecked
         sliderDebandRange.isEnabled = switchDeband.isChecked
         sliderDebandGrain.isEnabled = switchDeband.isChecked
 
         // 色彩调整
         switchColorAdjust.isChecked = appConfig.ffmpeg.filters.colorAdjust != null
-        val colorAdjustConfig = appConfig.ffmpeg.filters.colorAdjust
-        sliderBrightness.value = colorAdjustConfig?.brightness ?: 0f
-        sliderContrast.value = colorAdjustConfig?.contrast ?: 1f
-        sliderSaturation.value = colorAdjustConfig?.saturation ?: 1f
-        sliderGamma.value = colorAdjustConfig?.gamma ?: 1f
-        sliderHue.value = colorAdjustConfig?.hue ?: 0f
-        sliderGain.value = colorAdjustConfig?.gain ?: 1f
-        tvBrightnessValue.text = String.format("%.2f", colorAdjustConfig?.brightness ?: 0f)
-        tvContrastValue.text = String.format("%.2f", colorAdjustConfig?.contrast ?: 1f)
-        tvSaturationValue.text = String.format("%.2f", colorAdjustConfig?.saturation ?: 1f)
-        tvGammaValue.text = String.format("%.2f", colorAdjustConfig?.gamma ?: 1f)
-        tvHueValue.text = String.format("%.0f", colorAdjustConfig?.hue ?: 0f)
-        tvGainValue.text = String.format("%.2f", colorAdjustConfig?.gain ?: 1f)
+        appConfig.ffmpeg.filters.colorAdjust?.let { cachedColorAdjust = it }
+        refreshColorAdjustSliders(
+            appConfig.ffmpeg.filters.colorAdjust
+                ?: cachedColorAdjust
+                ?: AppConfig.FFmpegConfig.ColorAdjustConfig()
+        )
         sliderBrightness.isEnabled = switchColorAdjust.isChecked
         sliderContrast.isEnabled = switchColorAdjust.isChecked
         sliderSaturation.isEnabled = switchColorAdjust.isChecked
@@ -1250,32 +1533,33 @@ class SettingsActivity : AppCompatActivity() {
 
         // 渐变修复
         switchGradfun.isChecked = appConfig.ffmpeg.filters.gradfun
-        sliderGradfunStrength.value = appConfig.ffmpeg.filters.gradfunStrength
-        sliderGradfunRadius.value = appConfig.ffmpeg.filters.gradfunRadius.toFloat()
-        tvGradfunStrengthValue.text = String.format("%.1f", appConfig.ffmpeg.filters.gradfunStrength)
-        tvGradfunRadiusValue.text = "${appConfig.ffmpeg.filters.gradfunRadius}"
+        refreshGradfunSliders()
         sliderGradfunStrength.isEnabled = switchGradfun.isChecked
         sliderGradfunRadius.isEnabled = switchGradfun.isChecked
 
         // Gifski 质量
-        sliderQuality.value = appConfig.gifski.quality.toFloat()
-        tvQualityValue.text = "${appConfig.gifski.quality}"
+        sliderQuality.setValueSafe(appConfig.gifski.quality.toFloat())
+        tvQualityValue.text = "${sliderQuality.value.toInt()}"
 
         // 运动质量
-        sliderMotionQuality.value = appConfig.gifski.motionQuality.toFloat()
-        tvMotionQualityValue.text = "${appConfig.gifski.motionQuality}"
+        sliderMotionQuality.setValueSafe(appConfig.gifski.motionQuality.toFloat())
+        tvMotionQualityValue.text = "${sliderMotionQuality.value.toInt()}"
 
         // 重复次数
-        sliderRepeat.value = appConfig.gifski.repeat.toFloat()
-        tvRepeatValue.text = if (appConfig.gifski.repeat == 0) "无限" else "${appConfig.gifski.repeat}"
+        sliderRepeat.setValueSafe(appConfig.gifski.repeat.toFloat())
+        tvRepeatValue.text = if (sliderRepeat.value.toInt() == 0) {
+            "无限"
+        } else {
+            "${sliderRepeat.value.toInt()}"
+        }
 
         // 有损压缩质量
-        sliderLossyQuality.value = appConfig.gifski.lossyQuality.toFloat()
-        tvLossyQualityValue.text = "${appConfig.gifski.lossyQuality}"
+        sliderLossyQuality.setValueSafe(appConfig.gifski.lossyQuality.toFloat())
+        tvLossyQualityValue.text = "${sliderLossyQuality.value.toInt()}"
 
         // 播放速度
-        sliderSpeed.value = appConfig.gifski.speed
-        tvSpeedValue.text = String.format("%.1fx", appConfig.gifski.speed)
+        sliderSpeed.setValueSafe(appConfig.gifski.speed)
+        tvSpeedValue.text = String.format("%.1fx", sliderSpeed.value)
 
         // 快速模式
         switchFast.isChecked = appConfig.gifski.fastMode
@@ -1284,7 +1568,7 @@ class SettingsActivity : AppCompatActivity() {
         val hasCustomPath = settingsManager.hasCustomExportPath()
         switchCustomExport.isChecked = hasCustomPath
         btnSelectExportPath.isEnabled = hasCustomPath
-        
+
         val exportPath = settingsManager.getExportDisplayPath()
         tvExportPath.text = if (hasCustomPath) {
             exportPath.ifEmpty { "已选择自定义目录" }
@@ -1296,6 +1580,9 @@ class SettingsActivity : AppCompatActivity() {
 
     private fun saveSettings() {
         try {
+            // 先同步滑杆当前位置并钳制对齐，保证显示=实际=落盘
+            syncSlidersToConfig()
+            appConfig = appConfig.sanitized()
             val errors = appConfig.validate()
             if (errors.isNotEmpty()) {
                 Toast.makeText(this, errors.joinToString("；"), Toast.LENGTH_LONG).show()
@@ -1311,6 +1598,11 @@ class SettingsActivity : AppCompatActivity() {
 
     private fun resetSettings() {
         settingsManager.resetToDefaults()
+        // 重置后旧的滤镜关闭前缓存一并清除，避免重置前参数再被恢复出来
+        cachedDenoise = null
+        cachedSharpen = null
+        cachedDeband = null
+        cachedColorAdjust = null
         appConfig = settingsManager.getAppConfig()
         loadSettings()
         Toast.makeText(this, "已重置为默认设置", Toast.LENGTH_SHORT).show()
@@ -1345,17 +1637,11 @@ class SettingsActivity : AppCompatActivity() {
                 }
                 try {
                     val value = input.toFloat()
-                    val clampedValue = when {
-                        value < min -> min
-                        value > max -> max
-                        else -> value
-                    }
-                    val steppedValue = if (step > 0) {
-                        Math.round(clampedValue / step) * step
-                    } else {
-                        clampedValue
-                    }
-                    onConfirm(steppedValue)
+                    // 以 min（滑杆 valueFrom）为原点先对齐再钳制、越界向内对齐，
+                    // 结果必在 [min,max] 且对齐，赋给 Slider 永不抛异常
+                    // （旧版先钳制后按 0 原点取整：锐化尺寸 10→10 不对齐、
+                    // 11→12 越界、lossy 步长不一致都会崩）
+                    onConfirm(AppConfig.alignToStep(value, min, max, step))
                 } catch (e: NumberFormatException) {
                     Toast.makeText(this, "请输入有效的数值", Toast.LENGTH_SHORT).show()
                 }
@@ -1367,49 +1653,55 @@ class SettingsActivity : AppCompatActivity() {
     private fun setupNumberClickListeners() {
         tvFpsValue.setOnClickListener {
             showNumberInputDialog("输入帧率", sliderFps.value, 5f, 30f, 1f, "%.0f", true) { value ->
-                sliderFps.value = value
-                appConfig = appConfig.copy(ffmpeg = appConfig.ffmpeg.copy(fps = value.toInt()))
+                sliderFps.setValueSafe(value)
+                // 手动输入帧率同样退出极致画质的自动帧率
+                appConfig = appConfig.copy(
+                    ffmpeg = appConfig.ffmpeg.copy(
+                        fps = sliderFps.value.toInt(),
+                        autoFpsFromSource = false
+                    )
+                )
             }
         }
 
         tvResolutionValue.setOnClickListener {
             showNumberInputDialog("输入最大输出宽度", sliderResolution.value, 240f, 1080f, 40f, "%.0f", true) { value ->
-                sliderResolution.value = value
+                sliderResolution.setValueSafe(value)
                 appConfig = appConfig.copy(ffmpeg = appConfig.ffmpeg.copy(resolution = value.toInt()))
             }
         }
 
         tvThreadsValue.setOnClickListener {
             showNumberInputDialog("输入线程数", sliderThreads.value, 1f, 8f, 1f, "%.0f", true) { value ->
-                sliderThreads.value = value
+                sliderThreads.setValueSafe(value)
                 appConfig = appConfig.copy(ffmpeg = appConfig.ffmpeg.copy(threads = value.toInt()))
             }
         }
 
         tvQualityValue.setOnClickListener {
             showNumberInputDialog("输入质量", sliderQuality.value, 50f, 100f, 5f, "%.0f", true) { value ->
-                sliderQuality.value = value
+                sliderQuality.setValueSafe(value)
                 appConfig = appConfig.copy(gifski = appConfig.gifski.copy(quality = value.toInt()))
             }
         }
 
         tvMotionQualityValue.setOnClickListener {
             showNumberInputDialog("输入运动质量", sliderMotionQuality.value, 50f, 100f, 5f, "%.0f", true) { value ->
-                sliderMotionQuality.value = value
+                sliderMotionQuality.setValueSafe(value)
                 appConfig = appConfig.copy(gifski = appConfig.gifski.copy(motionQuality = value.toInt()))
             }
         }
 
         tvRepeatValue.setOnClickListener {
             showNumberInputDialog("输入循环次数", sliderRepeat.value, 0f, 10f, 1f, "%.0f", true) { value ->
-                sliderRepeat.value = value
+                sliderRepeat.setValueSafe(value)
                 appConfig = appConfig.copy(gifski = appConfig.gifski.copy(repeat = value.toInt()))
             }
         }
 
         tvLossyQualityValue.setOnClickListener {
-            showNumberInputDialog("输入有损压缩质量（越低体积越小）", sliderLossyQuality.value, 0f, 100f, 5f, "%.0f", true) { value ->
-                sliderLossyQuality.value = value
+            showNumberInputDialog("输入有损压缩质量（越低体积越小）", sliderLossyQuality.value, 0f, 100f, 10f, "%.0f", true) { value ->
+                sliderLossyQuality.setValueSafe(value)
                 appConfig = appConfig.copy(gifski = appConfig.gifski.copy(lossyQuality = value.toInt()))
             }
         }
@@ -1418,7 +1710,7 @@ class SettingsActivity : AppCompatActivity() {
         tvDenoiseLumaNoiseValue.setOnClickListener {
             if (!switchDenoise.isChecked) return@setOnClickListener
             showNumberInputDialog("亮度噪声减少量", sliderDenoiseLumaNoise.value, 0f, 1f, 0.1f, "%.1f", false) { value ->
-                sliderDenoiseLumaNoise.value = value
+                sliderDenoiseLumaNoise.setValueSafe(value)
                 val currentDenoise = appConfig.ffmpeg.filters.denoise ?: AppConfig.FFmpegConfig.DenoiseConfig()
                 appConfig = appConfig.copy(
                     ffmpeg = appConfig.ffmpeg.copy(
@@ -1433,7 +1725,7 @@ class SettingsActivity : AppCompatActivity() {
         tvDenoiseChromaNoiseValue.setOnClickListener {
             if (!switchDenoise.isChecked) return@setOnClickListener
             showNumberInputDialog("色度噪声减少量", sliderDenoiseChromaNoise.value, 0f, 1f, 0.1f, "%.1f", false) { value ->
-                sliderDenoiseChromaNoise.value = value
+                sliderDenoiseChromaNoise.setValueSafe(value)
                 val currentDenoise = appConfig.ffmpeg.filters.denoise ?: AppConfig.FFmpegConfig.DenoiseConfig()
                 appConfig = appConfig.copy(
                     ffmpeg = appConfig.ffmpeg.copy(
@@ -1448,7 +1740,7 @@ class SettingsActivity : AppCompatActivity() {
         tvDenoiseLumaThresholdValue.setOnClickListener {
             if (!switchDenoise.isChecked) return@setOnClickListener
             showNumberInputDialog("亮度阈值", sliderDenoiseLumaThreshold.value, 0f, 1f, 0.1f, "%.1f", false) { value ->
-                sliderDenoiseLumaThreshold.value = value
+                sliderDenoiseLumaThreshold.setValueSafe(value)
                 val currentDenoise = appConfig.ffmpeg.filters.denoise ?: AppConfig.FFmpegConfig.DenoiseConfig()
                 appConfig = appConfig.copy(
                     ffmpeg = appConfig.ffmpeg.copy(
@@ -1463,7 +1755,7 @@ class SettingsActivity : AppCompatActivity() {
         tvDenoiseChromaThresholdValue.setOnClickListener {
             if (!switchDenoise.isChecked) return@setOnClickListener
             showNumberInputDialog("色度阈值", sliderDenoiseChromaThreshold.value, 0f, 1f, 0.1f, "%.1f", false) { value ->
-                sliderDenoiseChromaThreshold.value = value
+                sliderDenoiseChromaThreshold.setValueSafe(value)
                 val currentDenoise = appConfig.ffmpeg.filters.denoise ?: AppConfig.FFmpegConfig.DenoiseConfig()
                 appConfig = appConfig.copy(
                     ffmpeg = appConfig.ffmpeg.copy(
@@ -1478,8 +1770,8 @@ class SettingsActivity : AppCompatActivity() {
         // 锐化参数
         tvSharpenLumaSizeXValue.setOnClickListener {
             if (!switchSharpen.isChecked) return@setOnClickListener
-            showNumberInputDialog("亮度矩阵大小X", sliderSharpenLumaSizeX.value, 1f, 11f, 2f, "%.0f", true) { value ->
-                sliderSharpenLumaSizeX.value = value
+            showNumberInputDialog("亮度矩阵大小X", sliderSharpenLumaSizeX.value, 3f, 11f, 2f, "%.0f", true) { value ->
+                sliderSharpenLumaSizeX.setValueSafe(value)
                 val currentSharpen = appConfig.ffmpeg.filters.sharpen ?: AppConfig.FFmpegConfig.SharpenConfig()
                 appConfig = appConfig.copy(
                     ffmpeg = appConfig.ffmpeg.copy(
@@ -1493,8 +1785,8 @@ class SettingsActivity : AppCompatActivity() {
 
         tvSharpenLumaSizeYValue.setOnClickListener {
             if (!switchSharpen.isChecked) return@setOnClickListener
-            showNumberInputDialog("亮度矩阵大小Y", sliderSharpenLumaSizeY.value, 1f, 11f, 2f, "%.0f", true) { value ->
-                sliderSharpenLumaSizeY.value = value
+            showNumberInputDialog("亮度矩阵大小Y", sliderSharpenLumaSizeY.value, 3f, 11f, 2f, "%.0f", true) { value ->
+                sliderSharpenLumaSizeY.setValueSafe(value)
                 val currentSharpen = appConfig.ffmpeg.filters.sharpen ?: AppConfig.FFmpegConfig.SharpenConfig()
                 appConfig = appConfig.copy(
                     ffmpeg = appConfig.ffmpeg.copy(
@@ -1509,7 +1801,7 @@ class SettingsActivity : AppCompatActivity() {
         tvSharpenLumaAmountValue.setOnClickListener {
             if (!switchSharpen.isChecked) return@setOnClickListener
             showNumberInputDialog("亮度锐化强度", sliderSharpenLumaAmount.value, 0f, 2f, 0.1f, "%.1f", false) { value ->
-                sliderSharpenLumaAmount.value = value
+                sliderSharpenLumaAmount.setValueSafe(value)
                 val currentSharpen = appConfig.ffmpeg.filters.sharpen ?: AppConfig.FFmpegConfig.SharpenConfig()
                 appConfig = appConfig.copy(
                     ffmpeg = appConfig.ffmpeg.copy(
@@ -1523,8 +1815,8 @@ class SettingsActivity : AppCompatActivity() {
 
         tvSharpenChromaSizeXValue.setOnClickListener {
             if (!switchSharpen.isChecked) return@setOnClickListener
-            showNumberInputDialog("色度矩阵大小X", sliderSharpenChromaSizeX.value, 1f, 11f, 2f, "%.0f", true) { value ->
-                sliderSharpenChromaSizeX.value = value
+            showNumberInputDialog("色度矩阵大小X", sliderSharpenChromaSizeX.value, 3f, 11f, 2f, "%.0f", true) { value ->
+                sliderSharpenChromaSizeX.setValueSafe(value)
                 val currentSharpen = appConfig.ffmpeg.filters.sharpen ?: AppConfig.FFmpegConfig.SharpenConfig()
                 appConfig = appConfig.copy(
                     ffmpeg = appConfig.ffmpeg.copy(
@@ -1538,8 +1830,8 @@ class SettingsActivity : AppCompatActivity() {
 
         tvSharpenChromaSizeYValue.setOnClickListener {
             if (!switchSharpen.isChecked) return@setOnClickListener
-            showNumberInputDialog("色度矩阵大小Y", sliderSharpenChromaSizeY.value, 1f, 11f, 2f, "%.0f", true) { value ->
-                sliderSharpenChromaSizeY.value = value
+            showNumberInputDialog("色度矩阵大小Y", sliderSharpenChromaSizeY.value, 3f, 11f, 2f, "%.0f", true) { value ->
+                sliderSharpenChromaSizeY.setValueSafe(value)
                 val currentSharpen = appConfig.ffmpeg.filters.sharpen ?: AppConfig.FFmpegConfig.SharpenConfig()
                 appConfig = appConfig.copy(
                     ffmpeg = appConfig.ffmpeg.copy(
@@ -1554,7 +1846,7 @@ class SettingsActivity : AppCompatActivity() {
         tvSharpenChromaAmountValue.setOnClickListener {
             if (!switchSharpen.isChecked) return@setOnClickListener
             showNumberInputDialog("色度锐化强度", sliderSharpenChromaAmount.value, 0f, 2f, 0.1f, "%.1f", false) { value ->
-                sliderSharpenChromaAmount.value = value
+                sliderSharpenChromaAmount.setValueSafe(value)
                 val currentSharpen = appConfig.ffmpeg.filters.sharpen ?: AppConfig.FFmpegConfig.SharpenConfig()
                 appConfig = appConfig.copy(
                     ffmpeg = appConfig.ffmpeg.copy(
@@ -1570,7 +1862,7 @@ class SettingsActivity : AppCompatActivity() {
         tvDebandThresholdValue.setOnClickListener {
             if (!switchDeband.isChecked) return@setOnClickListener
             showNumberInputDialog("阈值", sliderDebandThreshold.value, 0f, 1f, 0.1f, "%.1f", false) { value ->
-                sliderDebandThreshold.value = value
+                sliderDebandThreshold.setValueSafe(value)
                 val currentDeband = appConfig.ffmpeg.filters.deband ?: AppConfig.FFmpegConfig.DebandConfig()
                 appConfig = appConfig.copy(
                     ffmpeg = appConfig.ffmpeg.copy(
@@ -1585,7 +1877,7 @@ class SettingsActivity : AppCompatActivity() {
         tvDebandRangeValue.setOnClickListener {
             if (!switchDeband.isChecked) return@setOnClickListener
             showNumberInputDialog("范围", sliderDebandRange.value, 1f, 20f, 1f, "%.0f", true) { value ->
-                sliderDebandRange.value = value
+                sliderDebandRange.setValueSafe(value)
                 val currentDeband = appConfig.ffmpeg.filters.deband ?: AppConfig.FFmpegConfig.DebandConfig()
                 appConfig = appConfig.copy(
                     ffmpeg = appConfig.ffmpeg.copy(
@@ -1600,7 +1892,7 @@ class SettingsActivity : AppCompatActivity() {
         tvDebandGrainValue.setOnClickListener {
             if (!switchDeband.isChecked) return@setOnClickListener
             showNumberInputDialog("颗粒", sliderDebandGrain.value, 0f, 100f, 1f, "%.0f", true) { value ->
-                sliderDebandGrain.value = value
+                sliderDebandGrain.setValueSafe(value)
                 val currentDeband = appConfig.ffmpeg.filters.deband ?: AppConfig.FFmpegConfig.DebandConfig()
                 appConfig = appConfig.copy(
                     ffmpeg = appConfig.ffmpeg.copy(
@@ -1616,7 +1908,7 @@ class SettingsActivity : AppCompatActivity() {
         tvBrightnessValue.setOnClickListener {
             if (!switchColorAdjust.isChecked) return@setOnClickListener
             showNumberInputDialog("亮度", sliderBrightness.value, -1f, 1f, 0.01f, "%.2f", false) { value ->
-                sliderBrightness.value = value
+                sliderBrightness.setValueSafe(value)
                 val currentColorAdjust = appConfig.ffmpeg.filters.colorAdjust ?: AppConfig.FFmpegConfig.ColorAdjustConfig()
                 appConfig = appConfig.copy(
                     ffmpeg = appConfig.ffmpeg.copy(
@@ -1631,7 +1923,7 @@ class SettingsActivity : AppCompatActivity() {
         tvContrastValue.setOnClickListener {
             if (!switchColorAdjust.isChecked) return@setOnClickListener
             showNumberInputDialog("对比度", sliderContrast.value, 0f, 3f, 0.01f, "%.2f", false) { value ->
-                sliderContrast.value = value
+                sliderContrast.setValueSafe(value)
                 val currentColorAdjust = appConfig.ffmpeg.filters.colorAdjust ?: AppConfig.FFmpegConfig.ColorAdjustConfig()
                 appConfig = appConfig.copy(
                     ffmpeg = appConfig.ffmpeg.copy(
@@ -1646,7 +1938,7 @@ class SettingsActivity : AppCompatActivity() {
         tvSaturationValue.setOnClickListener {
             if (!switchColorAdjust.isChecked) return@setOnClickListener
             showNumberInputDialog("饱和度", sliderSaturation.value, 0f, 3f, 0.01f, "%.2f", false) { value ->
-                sliderSaturation.value = value
+                sliderSaturation.setValueSafe(value)
                 val currentColorAdjust = appConfig.ffmpeg.filters.colorAdjust ?: AppConfig.FFmpegConfig.ColorAdjustConfig()
                 appConfig = appConfig.copy(
                     ffmpeg = appConfig.ffmpeg.copy(
@@ -1661,7 +1953,7 @@ class SettingsActivity : AppCompatActivity() {
         tvGammaValue.setOnClickListener {
             if (!switchColorAdjust.isChecked) return@setOnClickListener
             showNumberInputDialog("伽马", sliderGamma.value, 0.1f, 3f, 0.01f, "%.2f", false) { value ->
-                sliderGamma.value = value
+                sliderGamma.setValueSafe(value)
                 val currentColorAdjust = appConfig.ffmpeg.filters.colorAdjust ?: AppConfig.FFmpegConfig.ColorAdjustConfig()
                 appConfig = appConfig.copy(
                     ffmpeg = appConfig.ffmpeg.copy(
@@ -1676,7 +1968,7 @@ class SettingsActivity : AppCompatActivity() {
         tvHueValue.setOnClickListener {
             if (!switchColorAdjust.isChecked) return@setOnClickListener
             showNumberInputDialog("色调", sliderHue.value, -180f, 180f, 1f, "%.0f", true) { value ->
-                sliderHue.value = value
+                sliderHue.setValueSafe(value)
                 val currentColorAdjust = appConfig.ffmpeg.filters.colorAdjust ?: AppConfig.FFmpegConfig.ColorAdjustConfig()
                 appConfig = appConfig.copy(
                     ffmpeg = appConfig.ffmpeg.copy(
@@ -1691,7 +1983,7 @@ class SettingsActivity : AppCompatActivity() {
         tvGainValue.setOnClickListener {
             if (!switchColorAdjust.isChecked) return@setOnClickListener
             showNumberInputDialog("增益", sliderGain.value, 0f, 3f, 0.01f, "%.2f", false) { value ->
-                sliderGain.value = value
+                sliderGain.setValueSafe(value)
                 val currentColorAdjust = appConfig.ffmpeg.filters.colorAdjust ?: AppConfig.FFmpegConfig.ColorAdjustConfig()
                 appConfig = appConfig.copy(
                     ffmpeg = appConfig.ffmpeg.copy(
@@ -1723,6 +2015,14 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     companion object {
+        private const val STATE_CONFIG_PREFIX = "state_config_"
+        private const val STATE_CACHE_DENOISE_PREFIX = "state_cache_denoise_"
+        private const val STATE_CACHE_SHARPEN_PREFIX = "state_cache_sharpen_"
+        private const val STATE_CACHE_DEBAND_PREFIX = "state_cache_deband_"
+        private const val STATE_CACHE_COLOR_PREFIX = "state_cache_color_"
+        private const val STATE_EXPORT_SWITCH = "state_export_switch"
+        private const val STATE_EXPORT_PATH_TEXT = "state_export_path_text"
+
         private const val OPEN_SOURCE_LICENSES_TEXT = """小萌GIF 本体以 MIT License 发布。
 
 FFmpeg 9.1（精简版，以独立可执行文件 libffmpeg.so 形式随应用分发）
@@ -1740,7 +2040,11 @@ Gifski 1.34.0（含 libimagequant，以独立可执行文件 libgifski.so 形式
 对应源码：https://github.com/ImageOptim/gifski/releases/tag/1.34.0
 声明见仓库 third_party/gifski/README.md。
 
-AndroidX / Jetpack、Media3 (ExoPlayer) 1.11.2、Kotlin 标准库与协程
+libimagequant（随 Gifski 1.34.0 一同分发，未单独与应用代码链接）
+许可：随 Gifski 以 AGPL-3.0-or-later 分发，许可全文同上
+对应源码与声明同 Gifski，见仓库 third_party/gifski/README.md。
+
+AndroidX / Jetpack、Media3 (ExoPlayer) 1.11.2、Material Components 1.12.0、Kotlin 标准库与协程
 许可：Apache License 2.0
 源码：https://github.com/androidx/media 、https://github.com/JetBrains/kotlin
 

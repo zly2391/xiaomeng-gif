@@ -25,6 +25,7 @@
         tools:targetApi="35">
         <activity
             android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
             android:exported="true"
             android:theme="@style/Theme.GifConverter">
             <intent-filter>
@@ -39,12 +40,23 @@
             android:theme="@style/Theme.GifConverter" />
         <activity
             android:name=".SettingsActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
             android:exported="false"
             android:theme="@style/Theme.GifConverter" />
         <activity
             android:name=".editor.CropActivity"
             android:exported="false"
             android:theme="@style/Theme.GifConverter" />
+        <!-- 导出 GIF 以 content:// 对外打开/分享，避免 file:// 的 FileUriExposedException -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
     </application>
 
 </manifest>

@@ -142,9 +142,11 @@ alias 经仓库 Secrets 注入（`KEYSTORE_PASSWORD` / `KEY_ALIAS` /
 |------|------|--------|------|
 | FFmpeg | 9.1 | GPL-2.0-or-later | 以独立可执行文件形式随应用分发（`libffmpeg.so`），含 GPL 滤镜 eq/hqdn3d 与 libzimg（zscale），未启用 nonfree 组件；构建脚本、完整 configure 参数与源码获取方式见 [third_party/ffmpeg](third_party/ffmpeg/README.md) |
 | zimg | 3.0.6 | WTFPL | 静态链入 FFmpeg、提供 zscale 滤镜；许可文本见 [third_party/ffmpeg/COPYING.zimg](third_party/ffmpeg/COPYING.zimg) |
-| Gifski | 1.34.0 | AGPL-3.0-or-later | 含 libimagequant；以独立可执行文件形式随应用分发（`libgifski.so`）；许可与对应源码获取方式见 [third_party/gifski](third_party/gifski/README.md) |
+| Gifski | 1.34.0 | AGPL-3.0-or-later | 含 libimagequant（随 Gifski 以 AGPL-3.0-or-later 分发）；以独立可执行文件形式随应用分发（`libgifski.so`）；许可与对应源码获取方式见 [third_party/gifski](third_party/gifski/README.md) |
 | AndroidX / Jetpack | — | Apache License 2.0 | |
 | Media3 (ExoPlayer) | 1.11.2 | Apache License 2.0 | 源码：https://github.com/androidx/media |
+| Material Components | 1.12.0 | Apache License 2.0 | 依赖声明见 app/build.gradle |
+| Kotlin 标准库与协程 | — | Apache License 2.0 | 源码：https://github.com/JetBrains/kotlin |
 
 This software uses code of [FFmpeg](https://ffmpeg.org) licensed under the
 [GPLv2](third_party/ffmpeg/COPYING.GPLv2) and its source can be

@@ -19,24 +19,44 @@ class AppConfigTest {
 
     @Test
     fun fpsOutOfRangeIsInvalid() {
+        // 与滑杆一致 5-30
         assertFalse(config(ffmpeg = AppConfig.FFmpegConfig(fps = 0)).isValid())
+        assertFalse(config(ffmpeg = AppConfig.FFmpegConfig(fps = 1)).isValid())
+        assertFalse(config(ffmpeg = AppConfig.FFmpegConfig(fps = 4)).isValid())
+        assertFalse(config(ffmpeg = AppConfig.FFmpegConfig(fps = 31)).isValid())
         assertFalse(config(ffmpeg = AppConfig.FFmpegConfig(fps = 61)).isValid())
-        assertTrue(config(ffmpeg = AppConfig.FFmpegConfig(fps = 1)).isValid())
+        assertTrue(config(ffmpeg = AppConfig.FFmpegConfig(fps = 5)).isValid())
+        assertTrue(config(ffmpeg = AppConfig.FFmpegConfig(fps = 30)).isValid())
     }
 
     @Test
     fun resolutionOutOfRangeIsInvalid() {
+        // 与滑杆一致 240-1080
         assertFalse(config(ffmpeg = AppConfig.FFmpegConfig(resolution = 99)).isValid())
+        assertFalse(config(ffmpeg = AppConfig.FFmpegConfig(resolution = 239)).isValid())
+        assertFalse(config(ffmpeg = AppConfig.FFmpegConfig(resolution = 1081)).isValid())
         assertFalse(config(ffmpeg = AppConfig.FFmpegConfig(resolution = 4097)).isValid())
+        assertTrue(config(ffmpeg = AppConfig.FFmpegConfig(resolution = 240)).isValid())
+        assertTrue(config(ffmpeg = AppConfig.FFmpegConfig(resolution = 1080)).isValid())
     }
 
     @Test
     fun gifskiQualityOutOfRangeIsInvalid() {
+        // 与滑杆一致：quality/motion 50-100、repeat 0-10、lossy 0-100
         assertFalse(config(gifski = AppConfig.GifskiConfig(quality = 0)).isValid())
+        assertFalse(config(gifski = AppConfig.GifskiConfig(quality = 49)).isValid())
         assertFalse(config(gifski = AppConfig.GifskiConfig(quality = 101)).isValid())
+        assertTrue(config(gifski = AppConfig.GifskiConfig(quality = 50)).isValid())
         assertFalse(config(gifski = AppConfig.GifskiConfig(motionQuality = 0)).isValid())
+        assertFalse(config(gifski = AppConfig.GifskiConfig(motionQuality = 49)).isValid())
+        assertTrue(config(gifski = AppConfig.GifskiConfig(motionQuality = 50)).isValid())
         assertFalse(config(gifski = AppConfig.GifskiConfig(lossyQuality = -1)).isValid())
+        assertFalse(config(gifski = AppConfig.GifskiConfig(lossyQuality = 101)).isValid())
+        assertTrue(config(gifski = AppConfig.GifskiConfig(lossyQuality = 0)).isValid())
+        assertFalse(config(gifski = AppConfig.GifskiConfig(repeat = -1)).isValid())
+        assertFalse(config(gifski = AppConfig.GifskiConfig(repeat = 11)).isValid())
         assertFalse(config(gifski = AppConfig.GifskiConfig(repeat = 65536)).isValid())
+        assertTrue(config(gifski = AppConfig.GifskiConfig(repeat = 10)).isValid())
     }
 
     @Test
@@ -95,8 +115,14 @@ class AppConfigTest {
         assertFalse(withDeband(AppConfig.FFmpegConfig.DebandConfig(threshold = Float.NaN)).isValid())
         assertFalse(withDeband(AppConfig.FFmpegConfig.DebandConfig(threshold = 1.1f)).isValid())
         assertFalse(withDeband(AppConfig.FFmpegConfig.DebandConfig(range = 0)).isValid())
+        assertFalse(withDeband(AppConfig.FFmpegConfig.DebandConfig(range = 21)).isValid())
         assertFalse(withDeband(AppConfig.FFmpegConfig.DebandConfig(range = 65)).isValid())
+        assertTrue(withDeband(AppConfig.FFmpegConfig.DebandConfig(range = 20)).isValid())
+        assertFalse(withDeband(AppConfig.FFmpegConfig.DebandConfig(grain = -1)).isValid())
         assertFalse(withDeband(AppConfig.FFmpegConfig.DebandConfig(grain = 101)).isValid())
+        assertTrue(withDeband(AppConfig.FFmpegConfig.DebandConfig(grain = 100)).isValid())
+        assertTrue(withDeband(AppConfig.FFmpegConfig.DebandConfig(threshold = 0f)).isValid())
+        assertTrue(withDeband(AppConfig.FFmpegConfig.DebandConfig(threshold = 1f)).isValid())
         assertTrue(withDeband(AppConfig.FFmpegConfig.DebandConfig()).isValid())
     }
 
@@ -159,8 +185,12 @@ class AppConfigTest {
 
     @Test
     fun threadsOutOfRangeIsInvalid() {
+        // 与滑杆一致 1-8
         assertFalse(config(ffmpeg = AppConfig.FFmpegConfig(threads = 0)).isValid())
+        assertFalse(config(ffmpeg = AppConfig.FFmpegConfig(threads = 9)).isValid())
         assertFalse(config(ffmpeg = AppConfig.FFmpegConfig(threads = 33)).isValid())
+        assertTrue(config(ffmpeg = AppConfig.FFmpegConfig(threads = 1)).isValid())
+        assertTrue(config(ffmpeg = AppConfig.FFmpegConfig(threads = 8)).isValid())
     }
 
     @Test
@@ -424,5 +454,352 @@ class AppConfigTest {
         assertEquals(null, AppConfig.speedValidationError(15, 3f))
         assertEquals(null, AppConfig.speedValidationError(25, 2f))
         assertTrue(AppConfig.speedValidationError(30, 2f) != null)
+    }
+
+    // ---------- validate 与滑杆范围统一（补查 4/5/8） ----------
+
+    @Test
+    fun sliderBoundaryValuesAreValid() {
+        // 滑杆能选到的极值必合法（含旧 validate 误拒的 contrast<0.5、gamma<0.2）
+        fun withColor(c: AppConfig.FFmpegConfig.ColorAdjustConfig) = config(
+            ffmpeg = AppConfig.FFmpegConfig(
+                filters = AppConfig.FFmpegConfig.FilterConfig(colorAdjust = c)
+            )
+        )
+        assertTrue(withColor(AppConfig.FFmpegConfig.ColorAdjustConfig(contrast = 0f)).isValid())
+        assertTrue(withColor(AppConfig.FFmpegConfig.ColorAdjustConfig(contrast = 0.2f)).isValid())
+        assertTrue(withColor(AppConfig.FFmpegConfig.ColorAdjustConfig(contrast = 3f)).isValid())
+        assertTrue(withColor(AppConfig.FFmpegConfig.ColorAdjustConfig(gamma = 0.1f)).isValid())
+        assertTrue(withColor(AppConfig.FFmpegConfig.ColorAdjustConfig(gamma = 3f)).isValid())
+        assertTrue(withColor(AppConfig.FFmpegConfig.ColorAdjustConfig(brightness = -1f)).isValid())
+        assertTrue(withColor(AppConfig.FFmpegConfig.ColorAdjustConfig(brightness = 1f)).isValid())
+        assertTrue(withColor(AppConfig.FFmpegConfig.ColorAdjustConfig(saturation = 0f)).isValid())
+        assertTrue(withColor(AppConfig.FFmpegConfig.ColorAdjustConfig(saturation = 3f)).isValid())
+        assertTrue(withColor(AppConfig.FFmpegConfig.ColorAdjustConfig(hue = -180f)).isValid())
+        assertTrue(withColor(AppConfig.FFmpegConfig.ColorAdjustConfig(hue = 180f)).isValid())
+        assertTrue(withColor(AppConfig.FFmpegConfig.ColorAdjustConfig(gain = 0f)).isValid())
+        assertTrue(withColor(AppConfig.FFmpegConfig.ColorAdjustConfig(gain = 3f)).isValid())
+        assertFalse(withColor(AppConfig.FFmpegConfig.ColorAdjustConfig(contrast = -0.01f)).isValid())
+        assertFalse(withColor(AppConfig.FFmpegConfig.ColorAdjustConfig(gamma = 0.09f)).isValid())
+        assertFalse(withColor(AppConfig.FFmpegConfig.ColorAdjustConfig(brightness = 1.01f)).isValid())
+        assertFalse(withColor(AppConfig.FFmpegConfig.ColorAdjustConfig(hue = 181f)).isValid())
+        assertFalse(withColor(AppConfig.FFmpegConfig.ColorAdjustConfig(gain = 3.01f)).isValid())
+    }
+
+    @Test
+    fun denoiseSharpenGradfunBoundaries() {
+        fun withFilters(f: AppConfig.FFmpegConfig.FilterConfig) =
+            config(ffmpeg = AppConfig.FFmpegConfig(filters = f))
+        // 降噪 0-1
+        assertTrue(
+            withFilters(
+                AppConfig.FFmpegConfig.FilterConfig(
+                    denoise = AppConfig.FFmpegConfig.DenoiseConfig(
+                        lumaNoise = 0f, chromaNoise = 1f,
+                        lumaThreshold = 1f, chromaThreshold = 0f
+                    )
+                )
+            ).isValid()
+        )
+        assertFalse(
+            withFilters(
+                AppConfig.FFmpegConfig.FilterConfig(
+                    denoise = AppConfig.FFmpegConfig.DenoiseConfig(lumaNoise = 1.1f)
+                )
+            ).isValid()
+        )
+        assertFalse(
+            withFilters(
+                AppConfig.FFmpegConfig.FilterConfig(
+                    denoise = AppConfig.FFmpegConfig.DenoiseConfig(lumaNoise = -0.1f)
+                )
+            ).isValid()
+        )
+        // 锐化尺寸 3-11 奇数（1 不再合法）、强度 0-2
+        assertTrue(
+            withFilters(
+                AppConfig.FFmpegConfig.FilterConfig(
+                    sharpen = AppConfig.FFmpegConfig.SharpenConfig(
+                        lumaSizeX = 3, lumaSizeY = 11, lumaAmount = 0f,
+                        chromaSizeX = 11, chromaSizeY = 3, chromaAmount = 2f
+                    )
+                )
+            ).isValid()
+        )
+        assertFalse(
+            withFilters(
+                AppConfig.FFmpegConfig.FilterConfig(
+                    sharpen = AppConfig.FFmpegConfig.SharpenConfig(lumaSizeX = 1)
+                )
+            ).isValid()
+        )
+        assertFalse(
+            withFilters(
+                AppConfig.FFmpegConfig.FilterConfig(
+                    sharpen = AppConfig.FFmpegConfig.SharpenConfig(lumaSizeX = 13)
+                )
+            ).isValid()
+        )
+        assertFalse(
+            withFilters(
+                AppConfig.FFmpegConfig.FilterConfig(
+                    sharpen = AppConfig.FFmpegConfig.SharpenConfig(lumaAmount = 2.1f)
+                )
+            ).isValid()
+        )
+        // gradfun 强度 0.6-16、半径 8-32（开启时）
+        assertTrue(
+            withFilters(
+                AppConfig.FFmpegConfig.FilterConfig(
+                    gradfun = true, gradfunStrength = 0.6f, gradfunRadius = 8
+                )
+            ).isValid()
+        )
+        assertTrue(
+            withFilters(
+                AppConfig.FFmpegConfig.FilterConfig(
+                    gradfun = true, gradfunStrength = 16f, gradfunRadius = 32
+                )
+            ).isValid()
+        )
+        assertFalse(
+            withFilters(
+                AppConfig.FFmpegConfig.FilterConfig(gradfun = true, gradfunStrength = 0.5f)
+            ).isValid()
+        )
+        assertFalse(
+            withFilters(
+                AppConfig.FFmpegConfig.FilterConfig(gradfun = true, gradfunRadius = 7)
+            ).isValid()
+        )
+        assertFalse(
+            withFilters(
+                AppConfig.FFmpegConfig.FilterConfig(gradfun = true, gradfunRadius = 33)
+            ).isValid()
+        )
+        // speed 边界
+        assertTrue(config(gifski = AppConfig.GifskiConfig(speed = 0.5f)).isValid())
+        assertTrue(
+            config(
+                ffmpeg = AppConfig.FFmpegConfig(fps = 5),
+                gifski = AppConfig.GifskiConfig(speed = 3f)
+            ).isValid()
+        )
+    }
+
+    // ---------- alignToStep ----------
+
+    @Test
+    fun alignToStepAlignsFromMinOriginAndClampsInward() {
+        // 锐化尺寸 3-11 步 2：旧版输入 10→10 不对齐、11→12 越界均崩
+        assertEquals(11f, AppConfig.alignToStep(10f, 3f, 11f, 2f), 0f)
+        assertEquals(11f, AppConfig.alignToStep(11f, 3f, 11f, 2f), 0f)
+        assertEquals(11f, AppConfig.alignToStep(12f, 3f, 11f, 2f), 0f)
+        assertEquals(3f, AppConfig.alignToStep(2f, 3f, 11f, 2f), 0f)
+        assertEquals(3f, AppConfig.alignToStep(1f, 3f, 11f, 2f), 0f)
+        assertEquals(5f, AppConfig.alignToStep(5f, 3f, 11f, 2f), 0f)
+        assertEquals(7f, AppConfig.alignToStep(6f, 3f, 11f, 2f), 0f)
+        // 分辨率 240-1080 步 40（原点 240）
+        assertEquals(240f, AppConfig.alignToStep(250f, 240f, 1080f, 40f), 0f)
+        assertEquals(280f, AppConfig.alignToStep(270f, 240f, 1080f, 40f), 0f)
+        assertEquals(1080f, AppConfig.alignToStep(1080f, 240f, 1080f, 40f), 0f)
+        assertEquals(1080f, AppConfig.alignToStep(4096f, 240f, 1080f, 40f), 0f)
+        assertEquals(240f, AppConfig.alignToStep(0f, 240f, 1080f, 40f), 0f)
+        // lossy 0-100 步 10：55 对齐到 60，不再出现对话框步 5 的 55
+        assertEquals(60f, AppConfig.alignToStep(55f, 0f, 100f, 10f), 0f)
+        assertEquals(50f, AppConfig.alignToStep(54f, 0f, 100f, 10f), 0f)
+        assertEquals(100f, AppConfig.alignToStep(999f, 0f, 100f, 10f), 0f)
+        // quality 50-100 步 5（原点 50）
+        assertEquals(50f, AppConfig.alignToStep(52f, 50f, 100f, 5f), 0f)
+        assertEquals(55f, AppConfig.alignToStep(53f, 50f, 100f, 5f), 0f)
+        // 小数步长
+        assertEquals(0.3f, AppConfig.alignToStep(0.26f, 0f, 1f, 0.1f), 0.0001f)
+        assertEquals(0.6f, AppConfig.alignToStep(0.1f, 0.6f, 16f, 0.1f), 0.0001f)
+        assertEquals(16f, AppConfig.alignToStep(99f, 0.6f, 16f, 0.1f), 0.0001f)
+        assertEquals(0.1f, AppConfig.alignToStep(0.05f, 0.1f, 3f, 0.01f), 0.0001f)
+        assertEquals(-1f, AppConfig.alignToStep(-5f, -1f, 1f, 0.01f), 0f)
+        // max 本身不对齐时向内对齐，不取 max
+        assertEquals(9f, AppConfig.alignToStep(10f, 3f, 10f, 2f), 0f)
+        // 非有限与非法步长
+        assertEquals(3f, AppConfig.alignToStep(Float.NaN, 3f, 11f, 2f), 0f)
+        assertEquals(11f, AppConfig.alignToStep(Float.POSITIVE_INFINITY, 3f, 11f, 2f), 0f)
+        assertEquals(3f, AppConfig.alignToStep(Float.NEGATIVE_INFINITY, 3f, 11f, 2f), 0f)
+        assertEquals(5f, AppConfig.alignToStep(5f, 0f, 10f, 0f), 0f)
+        assertEquals(10f, AppConfig.alignToStep(99f, 0f, 10f, 0f), 0f)
+    }
+
+    // ---------- sanitized ----------
+
+    @Test
+    fun sanitizedClampsLegacyOutOfRangeValues() {
+        // 旧 prefs 典型越界：fps=60、宽=4096、线程=32 曾让设置页永久打不开
+        val c = AppConfig(
+            ffmpeg = AppConfig.FFmpegConfig(fps = 60, resolution = 4096, threads = 32),
+            gifski = AppConfig.GifskiConfig(
+                quality = 0, motionQuality = 0, repeat = 99,
+                lossyQuality = 55, speed = Float.NaN
+            )
+        ).sanitized()
+        assertEquals(30, c.ffmpeg.fps)
+        assertEquals(1080, c.ffmpeg.resolution)
+        assertEquals(8, c.ffmpeg.threads)
+        assertEquals(50, c.gifski.quality)
+        assertEquals(50, c.gifski.motionQuality)
+        assertEquals(10, c.gifski.repeat)
+        assertEquals(60, c.gifski.lossyQuality)
+        assertEquals(1f, c.gifski.speed, 0f)
+        assertTrue(c.isValid())
+    }
+
+    @Test
+    fun sanitizedAlignsFiltersAndFallsBackOnNonFinite() {
+        val c = AppConfig(
+            ffmpeg = AppConfig.FFmpegConfig(
+                filters = AppConfig.FFmpegConfig.FilterConfig(
+                    denoise = AppConfig.FFmpegConfig.DenoiseConfig(
+                        lumaNoise = 2f, chromaNoise = Float.NaN,
+                        lumaThreshold = -1f, chromaThreshold = 0.26f
+                    ),
+                    sharpen = AppConfig.FFmpegConfig.SharpenConfig(
+                        lumaSizeX = 1, lumaSizeY = 10, lumaAmount = Float.NaN,
+                        chromaSizeX = 99, chromaSizeY = 4, chromaAmount = 9f
+                    ),
+                    deband = AppConfig.FFmpegConfig.DebandConfig(
+                        threshold = 2f, range = 64, grain = 999
+                    ),
+                    colorAdjust = AppConfig.FFmpegConfig.ColorAdjustConfig(
+                        brightness = Float.NaN, contrast = 0.2f, saturation = 9f,
+                        gamma = 0.05f, hue = 999f, gain = -1f
+                    ),
+                    gradfunStrength = 0.1f,
+                    gradfunRadius = 99
+                ),
+                cropLeft = 0.8f, cropRight = 0.2f
+            ),
+            gifski = AppConfig.GifskiConfig(speed = 99f)
+        ).sanitized()
+        val f = c.ffmpeg.filters
+        assertEquals(1f, f.denoise!!.lumaNoise, 0f)
+        assertEquals(
+            AppConfig.FFmpegConfig.DenoiseConfig().chromaNoise,
+            f.denoise!!.chromaNoise, 0f
+        )
+        assertEquals(0f, f.denoise!!.lumaThreshold, 0f)
+        assertEquals(0.3f, f.denoise!!.chromaThreshold, 0.0001f)
+        assertEquals(3, f.sharpen!!.lumaSizeX)
+        assertEquals(11, f.sharpen!!.lumaSizeY)
+        assertEquals(
+            AppConfig.FFmpegConfig.SharpenConfig().lumaAmount,
+            f.sharpen!!.lumaAmount, 0f
+        )
+        assertEquals(11, f.sharpen!!.chromaSizeX)
+        assertEquals(5, f.sharpen!!.chromaSizeY)
+        assertEquals(2f, f.sharpen!!.chromaAmount, 0f)
+        assertEquals(1f, f.deband!!.threshold, 0f)
+        assertEquals(20, f.deband!!.range)
+        assertEquals(100, f.deband!!.grain)
+        assertEquals(
+            AppConfig.FFmpegConfig.ColorAdjustConfig().brightness,
+            f.colorAdjust!!.brightness, 0f
+        )
+        assertEquals(0.2f, f.colorAdjust!!.contrast, 0.0001f)
+        assertEquals(3f, f.colorAdjust!!.saturation, 0f)
+        assertEquals(0.1f, f.colorAdjust!!.gamma, 0.0001f)
+        assertEquals(180f, f.colorAdjust!!.hue, 0f)
+        assertEquals(0f, f.colorAdjust!!.gain, 0f)
+        assertEquals(0.6f, f.gradfunStrength, 0.0001f)
+        assertEquals(32, f.gradfunRadius)
+        assertEquals(3f, c.gifski.speed, 0f)
+        // 裁剪顺序颠倒回退全幅
+        assertEquals(0f, c.ffmpeg.cropLeft, 0f)
+        assertEquals(1f, c.ffmpeg.cropRight, 0f)
+        // fps 默认 15 × speed 3 = 45 合法
+        assertTrue(c.isValid())
+    }
+
+    @Test
+    fun sanitizedKeepsDefaultsAndDisabledFiltersAndIsIdempotent() {
+        assertEquals(AppConfig(), AppConfig().sanitized())
+        val disabled = AppConfig().sanitized()
+        assertEquals(null, disabled.ffmpeg.filters.denoise)
+        assertEquals(null, disabled.ffmpeg.filters.sharpen)
+        assertEquals(null, disabled.ffmpeg.filters.deband)
+        assertEquals(null, disabled.ffmpeg.filters.colorAdjust)
+        val messy = AppConfig(
+            ffmpeg = AppConfig.FFmpegConfig(
+                fps = 7, resolution = 333, threads = 3,
+                filters = AppConfig.FFmpegConfig.FilterConfig(
+                    sharpen = AppConfig.FFmpegConfig.SharpenConfig(chromaAmount = 0.25f)
+                )
+            )
+        ).sanitized()
+        assertEquals(320, messy.ffmpeg.resolution)
+        assertEquals(messy, messy.sanitized())
+        assertTrue(messy.isValid())
+    }
+
+    // ---------- encodeState / decodeState（设置页状态保存） ----------
+
+    @Test
+    fun encodeDecodeStateRoundTrips() {
+        val original = AppConfig(
+            ffmpeg = AppConfig.FFmpegConfig(
+                fps = 24, resolution = 720, useOriginalResolution = true,
+                threads = 6,
+                scaleAlgorithm = AppConfig.FFmpegConfig.ScaleAlgorithm.LANCZOS,
+                zscaleDither = AppConfig.FFmpegConfig.ZscaleDither.ORDERED,
+                autoFpsFromSource = true,
+                aspectRatio = AppConfig.FFmpegConfig.AspectRatio.RATIO_9_16,
+                filters = AppConfig.FFmpegConfig.FilterConfig(
+                    denoise = AppConfig.FFmpegConfig.DenoiseConfig(
+                        lumaNoise = 0.3f, chromaNoise = 0.2f,
+                        lumaThreshold = 0.4f, chromaThreshold = 0.1f
+                    ),
+                    sharpen = AppConfig.FFmpegConfig.SharpenConfig(
+                        lumaSizeX = 7, lumaSizeY = 5, lumaAmount = 0.8f,
+                        chromaSizeX = 3, chromaSizeY = 3, chromaAmount = 0.3f
+                    ),
+                    deband = AppConfig.FFmpegConfig.DebandConfig(
+                        threshold = 0.6f, range = 12, grain = 20
+                    ),
+                    colorAdjust = AppConfig.FFmpegConfig.ColorAdjustConfig(
+                        brightness = 0.05f, contrast = 1.2f, saturation = 0.9f,
+                        gamma = 1.1f, hue = 15f, gain = 1.05f
+                    ),
+                    gradfun = false, gradfunStrength = 2.5f, gradfunRadius = 16
+                ),
+                cropLeft = 0.1f, cropTop = 0.2f, cropRight = 0.9f, cropBottom = 0.8f
+            ),
+            gifski = AppConfig.GifskiConfig(
+                quality = 85, motionQuality = 75, repeat = 3,
+                fastMode = true, lossyQuality = 80, speed = 1.5f
+            )
+        )
+        assertEquals(original, AppConfig.decodeState(AppConfig.encodeState(original)))
+        // 关闭的滤镜往返后仍为 null
+        val defaults = AppConfig()
+        assertEquals(defaults, AppConfig.decodeState(AppConfig.encodeState(defaults)))
+    }
+
+    @Test
+    fun decodeStateFallsBackOnMissingOrGarbageValues() {
+        assertEquals(AppConfig(), AppConfig.decodeState(emptyMap()))
+        val decoded = AppConfig.decodeState(
+            mapOf(
+                "fps" to "999", "resolution" to "abc", "speed" to "NaN",
+                "scaleAlgorithm" to "NOPE", "denoiseEnabled" to "yes",
+                "sharpenEnabled" to "true", "sharpenLumaSizeX" to "1"
+            )
+        )
+        assertEquals(30, decoded.ffmpeg.fps)
+        assertEquals(AppConfig().ffmpeg.resolution, decoded.ffmpeg.resolution)
+        assertEquals(1f, decoded.gifski.speed, 0f)
+        assertEquals(
+            AppConfig.FFmpegConfig.ScaleAlgorithm.ZSCALE_SPLINE36,
+            decoded.ffmpeg.scaleAlgorithm
+        )
+        assertEquals(null, decoded.ffmpeg.filters.denoise)
+        assertEquals(3, decoded.ffmpeg.filters.sharpen!!.lumaSizeX)
+        assertTrue(decoded.isValid())
     }
 }

@@ -77,7 +77,7 @@ data class AppConfig(
             val deband: DebandConfig? = null,
             val colorAdjust: ColorAdjustConfig? = null,
             val gradfun: Boolean = true,
-            // gradfun 参数：strength 0.51-16，radius 8-32
+            // gradfun 参数：strength 0.6-16（与设置页滑杆一致），radius 8-32
             val gradfunStrength: Float = 1.2f,
             val gradfunRadius: Int = 10
         )
@@ -95,7 +95,7 @@ data class AppConfig(
             val lumaAmount: Float = 0.5f,
             val chromaSizeX: Int = 3,
             val chromaSizeY: Int = 3,
-            val chromaAmount: Float = 0.25f
+            val chromaAmount: Float = 0.2f
         )
 
         data class DebandConfig(
@@ -114,81 +114,177 @@ data class AppConfig(
         )
     }
 
+    /**
+     * 把全部数值钳制到设置页滑杆范围并按步长对齐（以 valueFrom 为原点），
+     * 非有限值回退 data class 默认值。旧版本 prefs 里的越界值（如 fps=60、
+     * 宽=4096、线程=32）经此清洗后给 Slider 赋值永不抛异常；
+     * fromPrefs 返回前与保存落盘前都会调用。滤镜为 null（关闭）时保持 null，
+     * 不擅自开启。注意 fps×speed 超 GIF 上限的组合问题不在此静默改速，
+     * 仍由 validate() 明确报错。
+     */
+    fun sanitized(): AppConfig {
+        val dF = FFmpegConfig()
+        val dG = GifskiConfig()
+        fun alignF(value: Float, default: Float, min: Float, max: Float, step: Float): Float =
+            alignToStep(if (value.isFinite()) value else default, min, max, step)
+        fun alignI(value: Int, min: Int, max: Int, step: Int): Int =
+            alignToStep(value.toFloat(), min.toFloat(), max.toFloat(), step.toFloat()).toInt()
+
+        val f = ffmpeg.filters
+        val dDenoise = FFmpegConfig.DenoiseConfig()
+        val dSharpen = FFmpegConfig.SharpenConfig()
+        val dDeband = FFmpegConfig.DebandConfig()
+        val dColor = FFmpegConfig.ColorAdjustConfig()
+        val filters = f.copy(
+            denoise = f.denoise?.let { d ->
+                FFmpegConfig.DenoiseConfig(
+                    lumaNoise = alignF(d.lumaNoise, dDenoise.lumaNoise, 0f, 1f, 0.1f),
+                    chromaNoise = alignF(d.chromaNoise, dDenoise.chromaNoise, 0f, 1f, 0.1f),
+                    lumaThreshold = alignF(d.lumaThreshold, dDenoise.lumaThreshold, 0f, 1f, 0.1f),
+                    chromaThreshold = alignF(d.chromaThreshold, dDenoise.chromaThreshold, 0f, 1f, 0.1f)
+                )
+            },
+            sharpen = f.sharpen?.let { sh ->
+                FFmpegConfig.SharpenConfig(
+                    lumaSizeX = alignI(sh.lumaSizeX, 3, 11, 2),
+                    lumaSizeY = alignI(sh.lumaSizeY, 3, 11, 2),
+                    lumaAmount = alignF(sh.lumaAmount, dSharpen.lumaAmount, 0f, 2f, 0.1f),
+                    chromaSizeX = alignI(sh.chromaSizeX, 3, 11, 2),
+                    chromaSizeY = alignI(sh.chromaSizeY, 3, 11, 2),
+                    chromaAmount = alignF(sh.chromaAmount, dSharpen.chromaAmount, 0f, 2f, 0.1f)
+                )
+            },
+            deband = f.deband?.let { d ->
+                FFmpegConfig.DebandConfig(
+                    threshold = alignF(d.threshold, dDeband.threshold, 0f, 1f, 0.1f),
+                    range = alignI(d.range, 1, 20, 1),
+                    grain = alignI(d.grain, 0, 100, 1)
+                )
+            },
+            colorAdjust = f.colorAdjust?.let { c ->
+                FFmpegConfig.ColorAdjustConfig(
+                    brightness = alignF(c.brightness, dColor.brightness, -1f, 1f, 0.01f),
+                    contrast = alignF(c.contrast, dColor.contrast, 0f, 3f, 0.01f),
+                    saturation = alignF(c.saturation, dColor.saturation, 0f, 3f, 0.01f),
+                    gamma = alignF(c.gamma, dColor.gamma, 0.1f, 3f, 0.01f),
+                    hue = alignF(c.hue, dColor.hue, -180f, 180f, 1f),
+                    gain = alignF(c.gain, dColor.gain, 0f, 3f, 0.01f)
+                )
+            },
+            gradfunStrength = alignF(
+                f.gradfunStrength, dF.filters.gradfunStrength, 0.6f, 16f, 0.1f
+            ),
+            gradfunRadius = alignI(f.gradfunRadius, 8, 32, 1)
+        )
+
+        // 裁剪坐标钳制到 0-1；顺序颠倒时整组回退全幅，避免拼出负宽高 crop
+        val cropLeft = ffmpeg.cropLeft.finiteOr(dF.cropLeft).coerceIn(0f, 1f)
+        val cropTop = ffmpeg.cropTop.finiteOr(dF.cropTop).coerceIn(0f, 1f)
+        val cropRight = ffmpeg.cropRight.finiteOr(dF.cropRight).coerceIn(0f, 1f)
+        val cropBottom = ffmpeg.cropBottom.finiteOr(dF.cropBottom).coerceIn(0f, 1f)
+        val cropValid = cropRight > cropLeft && cropBottom > cropTop
+
+        return AppConfig(
+            ffmpeg = ffmpeg.copy(
+                fps = alignI(ffmpeg.fps, 5, 30, 1),
+                resolution = alignI(ffmpeg.resolution, 240, 1080, 40),
+                threads = alignI(ffmpeg.threads, 1, 8, 1),
+                filters = filters,
+                cropLeft = if (cropValid) cropLeft else dF.cropLeft,
+                cropTop = if (cropValid) cropTop else dF.cropTop,
+                cropRight = if (cropValid) cropRight else dF.cropRight,
+                cropBottom = if (cropValid) cropBottom else dF.cropBottom
+            ),
+            gifski = gifski.copy(
+                quality = alignI(gifski.quality, 50, 100, 5),
+                motionQuality = alignI(gifski.motionQuality, 50, 100, 5),
+                repeat = alignI(gifski.repeat, 0, 10, 1),
+                lossyQuality = alignI(gifski.lossyQuality, 0, 100, 10),
+                speed = alignF(gifski.speed, dG.speed, 0.5f, 3f, 0.1f)
+            )
+        )
+    }
+
+    /**
+     * 校验范围与设置页滑杆完全统一：滑杆能选到的值必合法，
+     * 滑杆选不到的值（旧 prefs 残留等）明确报错而非静默接受。
+     * 读入与落盘路径先经 sanitized() 钳制对齐，正常使用不会触发。
+     */
     fun validate(): List<String> {
         val errors = mutableListOf<String>()
-        
-        if (ffmpeg.fps < 1 || ffmpeg.fps > 60) {
-            errors.add("帧率必须在 1-60 之间")
+
+        if (ffmpeg.fps < 5 || ffmpeg.fps > 30) {
+            errors.add("帧率必须在 5-30 之间")
         }
-        if (ffmpeg.resolution < 100 || ffmpeg.resolution > 4096) {
-            errors.add("最大输出宽度必须在 100-4096 之间")
+        if (ffmpeg.resolution < 240 || ffmpeg.resolution > 1080) {
+            errors.add("最大输出宽度必须在 240-1080 之间")
         }
-        if (ffmpeg.threads < 1 || ffmpeg.threads > 32) {
-            errors.add("线程数必须在 1-32 之间")
+        if (ffmpeg.threads < 1 || ffmpeg.threads > 8) {
+            errors.add("线程数必须在 1-8 之间")
         }
-        if (gifski.quality < 1 || gifski.quality > 100) {
-            errors.add("Gifski 质量必须在 1-100 之间")
+        if (gifski.quality < 50 || gifski.quality > 100) {
+            errors.add("Gifski 质量必须在 50-100 之间")
         }
-        if (gifski.motionQuality < 1 || gifski.motionQuality > 100) {
-            errors.add("Gifski 运动质量必须在 1-100 之间")
+        if (gifski.motionQuality < 50 || gifski.motionQuality > 100) {
+            errors.add("Gifski 运动质量必须在 50-100 之间")
         }
-        if (gifski.repeat < 0 || gifski.repeat > 65535) {
-            errors.add("循环次数必须在 0-65535 之间")
+        if (gifski.repeat < 0 || gifski.repeat > 10) {
+            errors.add("循环次数必须在 0-10 之间")
         }
         if (gifski.lossyQuality < 0 || gifski.lossyQuality > 100) {
             errors.add("有损压缩质量必须在 0-100 之间")
         }
         // NaN 与任何数比较均为 false，只写范围比较会让 NaN/Infinity 穿透
         // 拼出 --fps NaN 之类的非法命令，故浮点项一律先查 isFinite
+        // （范围 contains 对 NaN 返回 false，下面的 !in 同样能拒绝 NaN）
         if (!gifski.speed.isFinite() || gifski.speed < 0.5f || gifski.speed > 3f) {
             errors.add("播放速度必须在 0.5x-3x 之间")
         }
         if (ffmpeg.filters.gradfun) {
             if (!ffmpeg.filters.gradfunStrength.isFinite() ||
-                ffmpeg.filters.gradfunStrength < 0.51f || ffmpeg.filters.gradfunStrength > 16f
+                ffmpeg.filters.gradfunStrength < 0.6f || ffmpeg.filters.gradfunStrength > 16f
             ) {
-                errors.add("渐变修复强度必须在 0.51-16 之间")
+                errors.add("渐变修复强度必须在 0.6-16 之间")
             }
             if (ffmpeg.filters.gradfunRadius < 8 || ffmpeg.filters.gradfunRadius > 32) {
                 errors.add("渐变修复半径必须在 8-32 之间")
             }
         }
-        // 降噪：hqdn3d 各项超过 30 会明显抹平细节
+        // 降噪：与滑杆一致 0-1
         ffmpeg.filters.denoise?.let { d ->
-            if (d.lumaNoise !in 0f..30f || d.chromaNoise !in 0f..30f ||
-                d.lumaThreshold !in 0f..30f || d.chromaThreshold !in 0f..30f
+            if (d.lumaNoise !in 0f..1f || d.chromaNoise !in 0f..1f ||
+                d.lumaThreshold !in 0f..1f || d.chromaThreshold !in 0f..1f
             ) {
-                errors.add("降噪强度必须在 0-30 之间")
+                errors.add("降噪强度必须在 0-1 之间")
             }
         }
-        // 锐化：尺寸必须为 3-13 的奇数，强度超过 2 会出现明显边缘振铃
-        ffmpeg.filters.sharpen?.let { s ->
-            val sizesValid = listOf(s.lumaSizeX, s.lumaSizeY, s.chromaSizeX, s.chromaSizeY)
-                .all { it in 3..13 && it % 2 == 1 }
+        // 锐化：unsharp 尺寸最小 3，与滑杆一致 3-11 奇数；强度 0-2
+        ffmpeg.filters.sharpen?.let { sh ->
+            val sizesValid = listOf(sh.lumaSizeX, sh.lumaSizeY, sh.chromaSizeX, sh.chromaSizeY)
+                .all { it in 3..11 && it % 2 == 1 }
             if (!sizesValid) {
-                errors.add("锐化尺寸必须是 3-13 之间的奇数")
+                errors.add("锐化尺寸必须是 3-11 之间的奇数")
             }
-            if (s.lumaAmount !in 0f..2f || s.chromaAmount !in 0f..2f) {
+            if (sh.lumaAmount !in 0f..2f || sh.chromaAmount !in 0f..2f) {
                 errors.add("锐化强度必须在 0-2 之间")
             }
         }
-        // 色彩调整：超出范围会造成黑场压缩或溢色
+        // 色彩调整：与滑杆一致
         ffmpeg.filters.colorAdjust?.let { c ->
             if (c.brightness !in -1f..1f) errors.add("亮度必须在 -1~1 之间")
-            if (c.contrast !in 0.5f..3f) errors.add("对比度必须在 0.5~3 之间")
+            if (c.contrast !in 0f..3f) errors.add("对比度必须在 0~3 之间")
             if (c.saturation !in 0f..3f) errors.add("饱和度必须在 0~3 之间")
-            if (c.gamma !in 0.2f..3f) errors.add("伽马必须在 0.2~3 之间")
+            if (c.gamma !in 0.1f..3f) errors.add("伽马必须在 0.1~3 之间")
             if (c.hue !in -180f..180f) errors.add("色相必须在 -180~180 之间")
             if (c.gain !in 0f..3f) errors.add("增益必须在 0~3 之间")
         }
-        // 去色带：threshold 与设置页滑杆一致为 0-1（拼滤镜时再钳制到 ffmpeg 上限），
-        // range 为 ffmpeg deband 的 1-64，grain 与滑杆一致为 0-100
+        // 去色带：与滑杆一致
         ffmpeg.filters.deband?.let { d ->
             if (!d.threshold.isFinite() || d.threshold !in 0f..1f) {
                 errors.add("去色带阈值必须在 0-1 之间")
             }
-            if (d.range !in 1..64) {
-                errors.add("去色带范围必须在 1-64 之间")
+            if (d.range !in 1..20) {
+                errors.add("去色带范围必须在 1-20 之间")
             }
             if (d.grain !in 0..100) {
                 errors.add("去色带颗粒必须在 0-100 之间")
@@ -209,10 +305,10 @@ data class AppConfig(
         if (!ffmpeg.autoFpsFromSource) {
             speedValidationError(ffmpeg.fps, gifski.speed)?.let { errors.add(it) }
         }
-        
+
         return errors
     }
-    
+
     fun isValid(): Boolean {
         return validate().isEmpty()
     }
@@ -302,6 +398,44 @@ data class AppConfig(
         /** 保存前同样清洗，避免把 NaN/Infinity 写回偏好。 */
         private fun Float.finiteOr(default: Float): Float =
             if (isFinite()) this else default
+
+        /**
+         * 把数值对齐到滑杆步长网格（纯函数）：以 [min]（即滑杆 valueFrom）
+         * 为原点先对齐再钳制，钳制后若越界则向内对齐到最后一个合法档位，
+         * 返回值必在 [min, max] 内且与步长对齐，可安全赋给 Slider.value
+         * 永不抛 IllegalArgumentException。
+         * 例：锐化尺寸 min=3/max=11/step=2，输入 10→11、12→11、2→3；
+         * 分辨率 min=240/step=40，输入 250→240、270→280；
+         * lossy min=0/step=10，输入 55→60。
+         * NaN 回退 [min]，±Infinity 钳到对应端点；step 非正/非有限时只钳制。
+         */
+        fun alignToStep(value: Float, min: Float, max: Float, step: Float): Float {
+            if (value.isNaN()) return min
+            if (!step.isFinite() || step <= 0f) return value.coerceIn(min, max)
+            val minD = min.toDouble()
+            val maxD = max.toDouble()
+            val stepD = step.toDouble()
+            var aligned = when {
+                value == Float.POSITIVE_INFINITY -> maxD
+                value == Float.NEGATIVE_INFINITY -> minD
+                else -> minD + Math.round((value.toDouble() - minD) / stepD) * stepD
+            }
+            if (aligned < minD) {
+                aligned = minD
+            } else if (aligned > maxD) {
+                // 向内对齐：取不超过 max 的最后一个档位（max 本身不对齐时不取 max）
+                val steps = Math.floor((maxD - minD) / stepD + 1e-9)
+                aligned = minD + steps * stepD
+                if (aligned > maxD) aligned -= stepD
+                if (aligned < minD) aligned = minD
+            }
+            // 消掉浮点尾差（如 1.2000000327），使结果与滑杆档位精确相等
+            aligned = Math.round(aligned * 1_000_000.0) / 1_000_000.0
+            var result = aligned.toFloat()
+            if (result > max) result = (aligned - stepD).toFloat().coerceAtLeast(min)
+            if (result < min) result = min
+            return result
+        }
 
         /** GIF 播放帧率上限（帧间隔最小 1/100 秒，超过会被播放器按 50 解释） */
         const val MAX_GIF_FPS = 50f
@@ -452,109 +586,280 @@ data class AppConfig(
             )
         }
 
+
+        /**
+         * 把全部字段编码为字符串键值表（纯函数），供设置页
+         * onSaveInstanceState 保存未落盘的修改、旋转/进程重建后恢复。
+         * 滤镜关闭时 enabled=false 且参数写默认值，解码仍还原为 null。
+         */
+        fun encodeState(config: AppConfig): Map<String, String> {
+            val f = config.ffmpeg
+            val g = config.gifski
+            val denoise = f.filters.denoise ?: FFmpegConfig.DenoiseConfig()
+            val sharpen = f.filters.sharpen ?: FFmpegConfig.SharpenConfig()
+            val deband = f.filters.deband ?: FFmpegConfig.DebandConfig()
+            val color = f.filters.colorAdjust ?: FFmpegConfig.ColorAdjustConfig()
+            return mapOf(
+                "fps" to f.fps.toString(),
+                "resolution" to f.resolution.toString(),
+                "useOriginalResolution" to f.useOriginalResolution.toString(),
+                "threads" to f.threads.toString(),
+                "scaleAlgorithm" to f.scaleAlgorithm.name,
+                "zscaleDither" to f.zscaleDither.name,
+                "autoFpsFromSource" to f.autoFpsFromSource.toString(),
+                "aspectRatio" to f.aspectRatio.name,
+                "cropLeft" to f.cropLeft.toString(),
+                "cropTop" to f.cropTop.toString(),
+                "cropRight" to f.cropRight.toString(),
+                "cropBottom" to f.cropBottom.toString(),
+                "denoiseEnabled" to (f.filters.denoise != null).toString(),
+                "denoiseLumaNoise" to denoise.lumaNoise.toString(),
+                "denoiseChromaNoise" to denoise.chromaNoise.toString(),
+                "denoiseLumaThreshold" to denoise.lumaThreshold.toString(),
+                "denoiseChromaThreshold" to denoise.chromaThreshold.toString(),
+                "sharpenEnabled" to (f.filters.sharpen != null).toString(),
+                "sharpenLumaSizeX" to sharpen.lumaSizeX.toString(),
+                "sharpenLumaSizeY" to sharpen.lumaSizeY.toString(),
+                "sharpenLumaAmount" to sharpen.lumaAmount.toString(),
+                "sharpenChromaSizeX" to sharpen.chromaSizeX.toString(),
+                "sharpenChromaSizeY" to sharpen.chromaSizeY.toString(),
+                "sharpenChromaAmount" to sharpen.chromaAmount.toString(),
+                "debandEnabled" to (f.filters.deband != null).toString(),
+                "debandThreshold" to deband.threshold.toString(),
+                "debandRange" to deband.range.toString(),
+                "debandGrain" to deband.grain.toString(),
+                "colorAdjustEnabled" to (f.filters.colorAdjust != null).toString(),
+                "colorBrightness" to color.brightness.toString(),
+                "colorContrast" to color.contrast.toString(),
+                "colorSaturation" to color.saturation.toString(),
+                "colorGamma" to color.gamma.toString(),
+                "colorHue" to color.hue.toString(),
+                "colorGain" to color.gain.toString(),
+                "gradfun" to f.filters.gradfun.toString(),
+                "gradfunStrength" to f.filters.gradfunStrength.toString(),
+                "gradfunRadius" to f.filters.gradfunRadius.toString(),
+                "quality" to g.quality.toString(),
+                "motionQuality" to g.motionQuality.toString(),
+                "repeat" to g.repeat.toString(),
+                "fastMode" to g.fastMode.toString(),
+                "lossyQuality" to g.lossyQuality.toString(),
+                "speed" to g.speed.toString()
+            )
+        }
+
+        /**
+         * [encodeState] 的逆操作（纯函数）：缺键/坏值/未知枚举一律回退
+         * data class 默认值，结果再经 sanitized() 钳制对齐，永不抛异常。
+         */
+        fun decodeState(state: Map<String, String>): AppConfig {
+            val dF = FFmpegConfig()
+            val dG = GifskiConfig()
+            val dDenoise = FFmpegConfig.DenoiseConfig()
+            val dSharpen = FFmpegConfig.SharpenConfig()
+            val dDeband = FFmpegConfig.DebandConfig()
+            val dColor = FFmpegConfig.ColorAdjustConfig()
+            fun int(key: String, default: Int) = state[key]?.toIntOrNull() ?: default
+            fun float(key: String, default: Float) =
+                state[key]?.toFloatOrNull()?.takeIf { it.isFinite() } ?: default
+            fun bool(key: String, default: Boolean) = state[key]?.toBooleanStrictOrNull() ?: default
+            return AppConfig(
+                ffmpeg = FFmpegConfig(
+                    fps = int("fps", dF.fps),
+                    resolution = int("resolution", dF.resolution),
+                    useOriginalResolution = bool("useOriginalResolution", dF.useOriginalResolution),
+                    threads = int("threads", dF.threads),
+                    scaleAlgorithm = runCatching {
+                        FFmpegConfig.ScaleAlgorithm.valueOf(state["scaleAlgorithm"] ?: "")
+                    }.getOrDefault(dF.scaleAlgorithm),
+                    zscaleDither = runCatching {
+                        FFmpegConfig.ZscaleDither.valueOf(state["zscaleDither"] ?: "")
+                    }.getOrDefault(dF.zscaleDither),
+                    autoFpsFromSource = bool("autoFpsFromSource", dF.autoFpsFromSource),
+                    aspectRatio = runCatching {
+                        FFmpegConfig.AspectRatio.valueOf(state["aspectRatio"] ?: "")
+                    }.getOrDefault(dF.aspectRatio),
+                    filters = FFmpegConfig.FilterConfig(
+                        denoise = if (bool("denoiseEnabled", false)) {
+                            FFmpegConfig.DenoiseConfig(
+                                lumaNoise = float("denoiseLumaNoise", dDenoise.lumaNoise),
+                                chromaNoise = float("denoiseChromaNoise", dDenoise.chromaNoise),
+                                lumaThreshold = float("denoiseLumaThreshold", dDenoise.lumaThreshold),
+                                chromaThreshold = float("denoiseChromaThreshold", dDenoise.chromaThreshold)
+                            )
+                        } else null,
+                        sharpen = if (bool("sharpenEnabled", false)) {
+                            FFmpegConfig.SharpenConfig(
+                                lumaSizeX = int("sharpenLumaSizeX", dSharpen.lumaSizeX),
+                                lumaSizeY = int("sharpenLumaSizeY", dSharpen.lumaSizeY),
+                                lumaAmount = float("sharpenLumaAmount", dSharpen.lumaAmount),
+                                chromaSizeX = int("sharpenChromaSizeX", dSharpen.chromaSizeX),
+                                chromaSizeY = int("sharpenChromaSizeY", dSharpen.chromaSizeY),
+                                chromaAmount = float("sharpenChromaAmount", dSharpen.chromaAmount)
+                            )
+                        } else null,
+                        deband = if (bool("debandEnabled", false)) {
+                            FFmpegConfig.DebandConfig(
+                                threshold = float("debandThreshold", dDeband.threshold),
+                                range = int("debandRange", dDeband.range),
+                                grain = int("debandGrain", dDeband.grain)
+                            )
+                        } else null,
+                        colorAdjust = if (bool("colorAdjustEnabled", false)) {
+                            FFmpegConfig.ColorAdjustConfig(
+                                brightness = float("colorBrightness", dColor.brightness),
+                                contrast = float("colorContrast", dColor.contrast),
+                                saturation = float("colorSaturation", dColor.saturation),
+                                gamma = float("colorGamma", dColor.gamma),
+                                hue = float("colorHue", dColor.hue),
+                                gain = float("colorGain", dColor.gain)
+                            )
+                        } else null,
+                        gradfun = bool("gradfun", dF.filters.gradfun),
+                        gradfunStrength = float("gradfunStrength", dF.filters.gradfunStrength),
+                        gradfunRadius = int("gradfunRadius", dF.filters.gradfunRadius)
+                    ),
+                    cropLeft = float("cropLeft", dF.cropLeft),
+                    cropTop = float("cropTop", dF.cropTop),
+                    cropRight = float("cropRight", dF.cropRight),
+                    cropBottom = float("cropBottom", dF.cropBottom)
+                ),
+                gifski = GifskiConfig(
+                    quality = int("quality", dG.quality),
+                    motionQuality = int("motionQuality", dG.motionQuality),
+                    repeat = int("repeat", dG.repeat),
+                    fastMode = bool("fastMode", dG.fastMode),
+                    lossyQuality = int("lossyQuality", dG.lossyQuality),
+                    speed = float("speed", dG.speed)
+                )
+            ).sanitized()
+        }
+
         /**
          * 从 SharedPreferences 加载配置
          */
         fun fromPrefs(prefs: SharedPreferences): AppConfig {
+            // 兜底一律取 data class 默认对象字段，与设置页显示兜底同一口径，
+            // 不再各写一套字面量（旧版锐化 0.8/0.4、调色 0/1/1/1 与默认不一致）
+            val dF = FFmpegConfig()
+            val dG = GifskiConfig()
+            val dDenoise = FFmpegConfig.DenoiseConfig()
+            val dSharpen = FFmpegConfig.SharpenConfig()
+            val dDeband = FFmpegConfig.DebandConfig()
+            val dColor = FFmpegConfig.ColorAdjustConfig()
             val ffmpegConfig = FFmpegConfig(
-                fps = prefs.getInt(KEY_FFMPEG_FPS, 15),
-                resolution = prefs.getInt(KEY_FFMPEG_RESOLUTION, 480),
-                useOriginalResolution = prefs.getBoolean(KEY_FFMPEG_USE_ORIGINAL_RESOLUTION, false),
-                threads = prefs.getInt(KEY_FFMPEG_THREADS, 4),
-                autoFpsFromSource = prefs.getBoolean(KEY_FFMPEG_AUTO_FPS, false),
+                fps = prefs.getInt(KEY_FFMPEG_FPS, dF.fps),
+                resolution = prefs.getInt(KEY_FFMPEG_RESOLUTION, dF.resolution),
+                useOriginalResolution = prefs.getBoolean(
+                    KEY_FFMPEG_USE_ORIGINAL_RESOLUTION, dF.useOriginalResolution
+                ),
+                threads = prefs.getInt(KEY_FFMPEG_THREADS, dF.threads),
+                autoFpsFromSource = prefs.getBoolean(KEY_FFMPEG_AUTO_FPS, dF.autoFpsFromSource),
                 scaleAlgorithm = try {
                     FFmpegConfig.ScaleAlgorithm.valueOf(
-                        prefs.getString(KEY_FFMPEG_SCALE_ALGORITHM, "ZSCALE_SPLINE36")
-                            ?: "ZSCALE_SPLINE36"
+                        prefs.getString(KEY_FFMPEG_SCALE_ALGORITHM, dF.scaleAlgorithm.name)
+                            ?: dF.scaleAlgorithm.name
                     )
                 } catch (e: IllegalArgumentException) {
-                    FFmpegConfig.ScaleAlgorithm.ZSCALE_SPLINE36
+                    dF.scaleAlgorithm
                 },
                 zscaleDither = try {
                     FFmpegConfig.ZscaleDither.valueOf(
-                        prefs.getString(KEY_FFMPEG_ZSCALE_DITHER, "NONE") ?: "NONE"
+                        prefs.getString(KEY_FFMPEG_ZSCALE_DITHER, dF.zscaleDither.name)
+                            ?: dF.zscaleDither.name
                     )
                 } catch (e: IllegalArgumentException) {
-                    FFmpegConfig.ZscaleDither.NONE
+                    dF.zscaleDither
                 },
                 aspectRatio = try {
                     FFmpegConfig.AspectRatio.valueOf(
-                        prefs.getString(KEY_FFMPEG_ASPECT_RATIO, "AUTO") ?: "AUTO"
+                        prefs.getString(KEY_FFMPEG_ASPECT_RATIO, dF.aspectRatio.name)
+                            ?: dF.aspectRatio.name
                     )
                 } catch (e: IllegalArgumentException) {
-                    FFmpegConfig.AspectRatio.AUTO
+                    dF.aspectRatio
                 },
                 filters = FFmpegConfig.FilterConfig(
                     denoise = if (prefs.getBoolean(KEY_FFMPEG_DENOISE_ENABLED, false)) {
                         FFmpegConfig.DenoiseConfig(
-                            lumaNoise = prefs.getFiniteFloat(KEY_FFMPEG_DENOISE_LUMA_NOISE, 0.1f),
-                            chromaNoise = prefs.getFiniteFloat(KEY_FFMPEG_DENOISE_CHROMA_NOISE, 0.1f),
-                            lumaThreshold = prefs.getFiniteFloat(KEY_FFMPEG_DENOISE_LUMA_THRESHOLD, 0.1f),
-                            chromaThreshold = prefs.getFiniteFloat(KEY_FFMPEG_DENOISE_CHROMA_THRESHOLD, 0.1f)
+                            lumaNoise = prefs.getFiniteFloat(
+                                KEY_FFMPEG_DENOISE_LUMA_NOISE, dDenoise.lumaNoise
+                            ),
+                            chromaNoise = prefs.getFiniteFloat(
+                                KEY_FFMPEG_DENOISE_CHROMA_NOISE, dDenoise.chromaNoise
+                            ),
+                            lumaThreshold = prefs.getFiniteFloat(
+                                KEY_FFMPEG_DENOISE_LUMA_THRESHOLD, dDenoise.lumaThreshold
+                            ),
+                            chromaThreshold = prefs.getFiniteFloat(
+                                KEY_FFMPEG_DENOISE_CHROMA_THRESHOLD, dDenoise.chromaThreshold
+                            )
                         )
                     } else null,
                     sharpen = if (prefs.getBoolean(KEY_FFMPEG_SHARPEN_ENABLED, false)) {
                         FFmpegConfig.SharpenConfig(
-                            lumaSizeX = prefs.getInt(KEY_FFMPEG_SHARPEN_LUMA_SIZE_X, 5),
-                            lumaSizeY = prefs.getInt(KEY_FFMPEG_SHARPEN_LUMA_SIZE_Y, 5),
-                            lumaAmount = prefs.getFiniteFloat(KEY_FFMPEG_SHARPEN_LUMA_AMOUNT, 0.8f),
-                            chromaSizeX = prefs.getInt(KEY_FFMPEG_SHARPEN_CHROMA_SIZE_X, 3),
-                            chromaSizeY = prefs.getInt(KEY_FFMPEG_SHARPEN_CHROMA_SIZE_Y, 3),
-                            chromaAmount = prefs.getFiniteFloat(KEY_FFMPEG_SHARPEN_CHROMA_AMOUNT, 0.4f)
+                            lumaSizeX = prefs.getInt(KEY_FFMPEG_SHARPEN_LUMA_SIZE_X, dSharpen.lumaSizeX),
+                            lumaSizeY = prefs.getInt(KEY_FFMPEG_SHARPEN_LUMA_SIZE_Y, dSharpen.lumaSizeY),
+                            lumaAmount = prefs.getFiniteFloat(
+                                KEY_FFMPEG_SHARPEN_LUMA_AMOUNT, dSharpen.lumaAmount
+                            ),
+                            chromaSizeX = prefs.getInt(
+                                KEY_FFMPEG_SHARPEN_CHROMA_SIZE_X, dSharpen.chromaSizeX
+                            ),
+                            chromaSizeY = prefs.getInt(
+                                KEY_FFMPEG_SHARPEN_CHROMA_SIZE_Y, dSharpen.chromaSizeY
+                            ),
+                            chromaAmount = prefs.getFiniteFloat(
+                                KEY_FFMPEG_SHARPEN_CHROMA_AMOUNT, dSharpen.chromaAmount
+                            )
                         )
                     } else null,
                     deband = if (prefs.getBoolean(KEY_FFMPEG_DEBAND_ENABLED, false)) {
                         FFmpegConfig.DebandConfig(
-                            threshold = prefs.getFiniteFloat(KEY_FFMPEG_DEBAND_THRESHOLD, 0.5f),
-                            range = prefs.getInt(KEY_FFMPEG_DEBAND_RANGE, 10),
-                            grain = prefs.getInt(KEY_FFMPEG_DEBAND_GRAIN, 0)
+                            threshold = prefs.getFiniteFloat(KEY_FFMPEG_DEBAND_THRESHOLD, dDeband.threshold),
+                            range = prefs.getInt(KEY_FFMPEG_DEBAND_RANGE, dDeband.range),
+                            grain = prefs.getInt(KEY_FFMPEG_DEBAND_GRAIN, dDeband.grain)
                         )
                     } else null,
                     colorAdjust = if (prefs.getBoolean(KEY_FFMPEG_COLOR_ADJUST_ENABLED, false)) {
                         FFmpegConfig.ColorAdjustConfig(
-                            brightness = prefs.getFiniteFloat(KEY_FFMPEG_COLOR_ADJUST_BRIGHTNESS, 0f),
-                            contrast = prefs.getFiniteFloat(KEY_FFMPEG_COLOR_ADJUST_CONTRAST, 1f),
-                            saturation = prefs.getFiniteFloat(KEY_FFMPEG_COLOR_ADJUST_SATURATION, 1f),
-                            gamma = prefs.getFiniteFloat(KEY_FFMPEG_COLOR_ADJUST_GAMMA, 1f),
-                            hue = prefs.getFiniteFloat(KEY_FFMPEG_COLOR_ADJUST_HUE, 0f),
-                            gain = prefs.getFiniteFloat(KEY_FFMPEG_COLOR_ADJUST_GAIN, 1f)
+                            brightness = prefs.getFiniteFloat(
+                                KEY_FFMPEG_COLOR_ADJUST_BRIGHTNESS, dColor.brightness
+                            ),
+                            contrast = prefs.getFiniteFloat(
+                                KEY_FFMPEG_COLOR_ADJUST_CONTRAST, dColor.contrast
+                            ),
+                            saturation = prefs.getFiniteFloat(
+                                KEY_FFMPEG_COLOR_ADJUST_SATURATION, dColor.saturation
+                            ),
+                            gamma = prefs.getFiniteFloat(KEY_FFMPEG_COLOR_ADJUST_GAMMA, dColor.gamma),
+                            hue = prefs.getFiniteFloat(KEY_FFMPEG_COLOR_ADJUST_HUE, dColor.hue),
+                            gain = prefs.getFiniteFloat(KEY_FFMPEG_COLOR_ADJUST_GAIN, dColor.gain)
                         )
                     } else null,
-                    gradfun = prefs.getBoolean(KEY_FFMPEG_GRADFUN_ENABLED, true),
-                    gradfunStrength = prefs.getFiniteFloat(KEY_FFMPEG_GRADFUN_STRENGTH, 1.2f),
-                    gradfunRadius = prefs.getInt(KEY_FFMPEG_GRADFUN_RADIUS, 10)
+                    gradfun = prefs.getBoolean(KEY_FFMPEG_GRADFUN_ENABLED, dF.filters.gradfun),
+                    gradfunStrength = prefs.getFiniteFloat(
+                        KEY_FFMPEG_GRADFUN_STRENGTH, dF.filters.gradfunStrength
+                    ),
+                    gradfunRadius = prefs.getInt(KEY_FFMPEG_GRADFUN_RADIUS, dF.filters.gradfunRadius)
                 ),
-                cropLeft = prefs.getFiniteFloat(KEY_FFMPEG_CROP_LEFT, 0f),
-                cropTop = prefs.getFiniteFloat(KEY_FFMPEG_CROP_TOP, 0f),
-                cropRight = prefs.getFiniteFloat(KEY_FFMPEG_CROP_RIGHT, 1f),
-                cropBottom = prefs.getFiniteFloat(KEY_FFMPEG_CROP_BOTTOM, 1f)
+                cropLeft = prefs.getFiniteFloat(KEY_FFMPEG_CROP_LEFT, dF.cropLeft),
+                cropTop = prefs.getFiniteFloat(KEY_FFMPEG_CROP_TOP, dF.cropTop),
+                cropRight = prefs.getFiniteFloat(KEY_FFMPEG_CROP_RIGHT, dF.cropRight),
+                cropBottom = prefs.getFiniteFloat(KEY_FFMPEG_CROP_BOTTOM, dF.cropBottom)
             )
 
             val gifskiConfig = GifskiConfig(
-                quality = prefs.getInt(KEY_GIFSKI_QUALITY, 90),
-                motionQuality = prefs.getInt(KEY_GIFSKI_MOTION_QUALITY, 100),
-                repeat = prefs.getInt(KEY_GIFSKI_REPEAT, 0),
-                fastMode = prefs.getBoolean(KEY_GIFSKI_FAST_MODE, false),
-                lossyQuality = prefs.getInt(KEY_GIFSKI_LOSSY_QUALITY, 100),
-                speed = prefs.getFiniteFloat(KEY_GIFSKI_SPEED, 1.0f)
+                quality = prefs.getInt(KEY_GIFSKI_QUALITY, dG.quality),
+                motionQuality = prefs.getInt(KEY_GIFSKI_MOTION_QUALITY, dG.motionQuality),
+                repeat = prefs.getInt(KEY_GIFSKI_REPEAT, dG.repeat),
+                fastMode = prefs.getBoolean(KEY_GIFSKI_FAST_MODE, dG.fastMode),
+                lossyQuality = prefs.getInt(KEY_GIFSKI_LOSSY_QUALITY, dG.lossyQuality),
+                speed = prefs.getFiniteFloat(KEY_GIFSKI_SPEED, dG.speed)
             )
 
-            // 裁剪坐标钳制到 0-1；顺序颠倒（右<=左或下<=上）时整组回退全幅，
-            // 避免旧数据拼出负宽高的 crop 滤镜
-            val cropLeft = ffmpegConfig.cropLeft.coerceIn(0f, 1f)
-            val cropTop = ffmpegConfig.cropTop.coerceIn(0f, 1f)
-            val cropRight = ffmpegConfig.cropRight.coerceIn(0f, 1f)
-            val cropBottom = ffmpegConfig.cropBottom.coerceIn(0f, 1f)
-            val sanitizedFfmpeg = if (cropRight > cropLeft && cropBottom > cropTop) {
-                ffmpegConfig.copy(
-                    cropLeft = cropLeft, cropTop = cropTop,
-                    cropRight = cropRight, cropBottom = cropBottom
-                )
-            } else {
-                ffmpegConfig.copy(cropLeft = 0f, cropTop = 0f, cropRight = 1f, cropBottom = 1f)
-            }
-
-            return AppConfig(sanitizedFfmpeg, gifskiConfig)
+            // 旧 prefs 可能存有滑杆范围外的值（fps=60/宽=4096/线程=32 等），
+            // 返回前统一钳制对齐，设置页给 Slider 赋值不再抛异常打不开
+            return AppConfig(ffmpegConfig, gifskiConfig).sanitized()
         }
     }
 
@@ -562,6 +867,10 @@ data class AppConfig(
      * 保存配置到 SharedPreferences
      */
     fun toPrefs(editor: SharedPreferences.Editor) {
+        // 落盘前先钳制对齐，保证存下的值与设置页滑杆显示一致、读回不越界
+        val config = sanitized()
+        val ffmpeg = config.ffmpeg
+        val gifski = config.gifski
         // 保存 FFmpeg 配置
         editor.putInt(KEY_FFMPEG_FPS, ffmpeg.fps)
         editor.putInt(KEY_FFMPEG_RESOLUTION, ffmpeg.resolution)
@@ -576,10 +885,10 @@ data class AppConfig(
         val denoise = ffmpeg.filters.denoise
         editor.putBoolean(KEY_FFMPEG_DENOISE_ENABLED, denoise != null)
         denoise?.let {
-            editor.putFloat(KEY_FFMPEG_DENOISE_LUMA_NOISE, it.lumaNoise.finiteOr(0f))
-            editor.putFloat(KEY_FFMPEG_DENOISE_CHROMA_NOISE, it.chromaNoise.finiteOr(0f))
-            editor.putFloat(KEY_FFMPEG_DENOISE_LUMA_THRESHOLD, it.lumaThreshold.finiteOr(0f))
-            editor.putFloat(KEY_FFMPEG_DENOISE_CHROMA_THRESHOLD, it.chromaThreshold.finiteOr(0f))
+            editor.putFloat(KEY_FFMPEG_DENOISE_LUMA_NOISE, it.lumaNoise.finiteOr(FFmpegConfig.DenoiseConfig().lumaNoise))
+            editor.putFloat(KEY_FFMPEG_DENOISE_CHROMA_NOISE, it.chromaNoise.finiteOr(FFmpegConfig.DenoiseConfig().chromaNoise))
+            editor.putFloat(KEY_FFMPEG_DENOISE_LUMA_THRESHOLD, it.lumaThreshold.finiteOr(FFmpegConfig.DenoiseConfig().lumaThreshold))
+            editor.putFloat(KEY_FFMPEG_DENOISE_CHROMA_THRESHOLD, it.chromaThreshold.finiteOr(FFmpegConfig.DenoiseConfig().chromaThreshold))
         }
         
         // 保存锐化滤镜配置
@@ -588,17 +897,17 @@ data class AppConfig(
         sharpen?.let {
             editor.putInt(KEY_FFMPEG_SHARPEN_LUMA_SIZE_X, it.lumaSizeX)
             editor.putInt(KEY_FFMPEG_SHARPEN_LUMA_SIZE_Y, it.lumaSizeY)
-            editor.putFloat(KEY_FFMPEG_SHARPEN_LUMA_AMOUNT, it.lumaAmount.finiteOr(0f))
+            editor.putFloat(KEY_FFMPEG_SHARPEN_LUMA_AMOUNT, it.lumaAmount.finiteOr(FFmpegConfig.SharpenConfig().lumaAmount))
             editor.putInt(KEY_FFMPEG_SHARPEN_CHROMA_SIZE_X, it.chromaSizeX)
             editor.putInt(KEY_FFMPEG_SHARPEN_CHROMA_SIZE_Y, it.chromaSizeY)
-            editor.putFloat(KEY_FFMPEG_SHARPEN_CHROMA_AMOUNT, it.chromaAmount.finiteOr(0f))
+            editor.putFloat(KEY_FFMPEG_SHARPEN_CHROMA_AMOUNT, it.chromaAmount.finiteOr(FFmpegConfig.SharpenConfig().chromaAmount))
         }
         
         // 保存去色带滤镜配置
         val deband = ffmpeg.filters.deband
         editor.putBoolean(KEY_FFMPEG_DEBAND_ENABLED, deband != null)
         deband?.let {
-            editor.putFloat(KEY_FFMPEG_DEBAND_THRESHOLD, it.threshold.finiteOr(0.5f))
+            editor.putFloat(KEY_FFMPEG_DEBAND_THRESHOLD, it.threshold.finiteOr(FFmpegConfig.DebandConfig().threshold))
             editor.putInt(KEY_FFMPEG_DEBAND_RANGE, it.range)
             editor.putInt(KEY_FFMPEG_DEBAND_GRAIN, it.grain)
         }
@@ -607,16 +916,16 @@ data class AppConfig(
         val colorAdjust = ffmpeg.filters.colorAdjust
         editor.putBoolean(KEY_FFMPEG_COLOR_ADJUST_ENABLED, colorAdjust != null)
         colorAdjust?.let {
-            editor.putFloat(KEY_FFMPEG_COLOR_ADJUST_BRIGHTNESS, it.brightness.finiteOr(0f))
-            editor.putFloat(KEY_FFMPEG_COLOR_ADJUST_CONTRAST, it.contrast.finiteOr(1f))
-            editor.putFloat(KEY_FFMPEG_COLOR_ADJUST_SATURATION, it.saturation.finiteOr(1f))
-            editor.putFloat(KEY_FFMPEG_COLOR_ADJUST_GAMMA, it.gamma.finiteOr(1f))
-            editor.putFloat(KEY_FFMPEG_COLOR_ADJUST_HUE, it.hue.finiteOr(0f))
-            editor.putFloat(KEY_FFMPEG_COLOR_ADJUST_GAIN, it.gain.finiteOr(1f))
+            editor.putFloat(KEY_FFMPEG_COLOR_ADJUST_BRIGHTNESS, it.brightness.finiteOr(FFmpegConfig.ColorAdjustConfig().brightness))
+            editor.putFloat(KEY_FFMPEG_COLOR_ADJUST_CONTRAST, it.contrast.finiteOr(FFmpegConfig.ColorAdjustConfig().contrast))
+            editor.putFloat(KEY_FFMPEG_COLOR_ADJUST_SATURATION, it.saturation.finiteOr(FFmpegConfig.ColorAdjustConfig().saturation))
+            editor.putFloat(KEY_FFMPEG_COLOR_ADJUST_GAMMA, it.gamma.finiteOr(FFmpegConfig.ColorAdjustConfig().gamma))
+            editor.putFloat(KEY_FFMPEG_COLOR_ADJUST_HUE, it.hue.finiteOr(FFmpegConfig.ColorAdjustConfig().hue))
+            editor.putFloat(KEY_FFMPEG_COLOR_ADJUST_GAIN, it.gain.finiteOr(FFmpegConfig.ColorAdjustConfig().gain))
         }
         
         editor.putBoolean(KEY_FFMPEG_GRADFUN_ENABLED, ffmpeg.filters.gradfun)
-        editor.putFloat(KEY_FFMPEG_GRADFUN_STRENGTH, ffmpeg.filters.gradfunStrength.finiteOr(1.2f))
+        editor.putFloat(KEY_FFMPEG_GRADFUN_STRENGTH, ffmpeg.filters.gradfunStrength.finiteOr(FFmpegConfig().filters.gradfunStrength))
         editor.putInt(KEY_FFMPEG_GRADFUN_RADIUS, ffmpeg.filters.gradfunRadius)
         editor.putFloat(KEY_FFMPEG_CROP_LEFT, ffmpeg.cropLeft.finiteOr(0f))
         editor.putFloat(KEY_FFMPEG_CROP_TOP, ffmpeg.cropTop.finiteOr(0f))
@@ -629,6 +938,6 @@ data class AppConfig(
         editor.putInt(KEY_GIFSKI_REPEAT, gifski.repeat)
         editor.putBoolean(KEY_GIFSKI_FAST_MODE, gifski.fastMode)
         editor.putInt(KEY_GIFSKI_LOSSY_QUALITY, gifski.lossyQuality)
-        editor.putFloat(KEY_GIFSKI_SPEED, gifski.speed.finiteOr(1f))
+        editor.putFloat(KEY_GIFSKI_SPEED, gifski.speed.finiteOr(GifskiConfig().speed))
     }
 }
