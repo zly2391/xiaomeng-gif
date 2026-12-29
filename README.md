@@ -5,11 +5,18 @@
 [![Platform](https://img.shields.io/badge/Platform-Android-green.svg)](https://developer.android.com/)
 [![Min SDK](https://img.shields.io/badge/minSdk-23-blue.svg)](https://developer.android.com/about/dashboards)
 [![License](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/zly2391/xiaomeng-gif)](https://github.com/zly2391/xiaomeng-gif/releases/latest)
+
+## 下载
+
+最新正式版：[v1.0.0](https://github.com/zly2391/xiaomeng-gif/releases/tag/v1.0.0)
+（正式签名 APK，Android 6.0 及以上，仅 arm64-v8a 设备）。
+历史版本见 [Releases](https://github.com/zly2391/xiaomeng-gif/releases)。
 
 ## 功能特性
 
 - **视频选择**：支持相册选择和文件浏览器选择两种方式
-- **视频剪辑**：时间线分割、片段删除、撤销/重做
+- **视频剪辑**：时间线分割、片段删除、撤销/重做；拖动 scrubbing 预览（Media3），高清缩略图胶片条
 - **可视化裁剪**：支持 1:1、4:3、16:9、9:16、3:4 等多种比例
 - **剪辑文字**：剪辑时添加多行文字，颜色可调（色板/HSV/十六进制），单指拖动位置、双指捏合缩放字号，导出烧进 GIF
 - **体积预估**：选片后粗估 + 抽样实测预估预计文件大小
@@ -34,7 +41,7 @@
 | 目标版本 | targetSdk 35 |
 | 播放器 | AndroidX Media3 1.11.2 (ExoPlayer，时间线拖动 scrubbing mode) |
 | 视频处理 | FFmpeg 9.1 精简版 + libzimg 3.0.6 (arm64-v8a) |
-| GIF 编码 | Gifski (arm64-v8a) |
+| GIF 编码 | Gifski 1.34.0 (arm64-v8a) |
 | 架构 | 模块化 (Activity / 自定义 View / 工具类分离) |
 | CI / 测试 | GitHub Actions（assembleDebug + assembleRelease 验证 + 125 个 JVM 单元测试；lint 非阻塞） |
 
@@ -82,7 +89,7 @@ app/src/main/java/com/example/gifconverter/  # 源码包名（内部），应用
 # 单元测试（125 个 JVM 单元测试）
 ./gradlew.bat testDebugUnitTest
 
-# 代码规范检查（lint 非阻塞，既有问题待修，报告不代表全过）
+# 代码规范检查（lint 非阻塞，当前 0 error）
 ./gradlew.bat lintDebug
 ```
 
@@ -100,11 +107,13 @@ Linux/macOS 下把 `./gradlew.bat` 换成 `./gradlew`。
 3. 执行 `./gradlew assembleRelease`，构建脚本会自动使用正式签名；
    没有 `keystore.properties` 时回退 debug 签名，仅供本地验证，不要用于发布。
 
-正式发布包亦可由 GitHub Actions 手动触发 `Android CI` 的 signed 模式构建：
-密钥经仓库 Secrets 注入（`KEYSTORE_BASE64` / `KEYSTORE_PASSWORD` /
-`KEY_ALIAS` / `KEY_PASSWORD`），缺任一 secret 时构建直接失败，不回退 debug 签名。
-正式签名证书 SHA-256 指纹：
-`9E:8E:9E:33:B6:DF:CD:D7:B6:F9:05:55:9F:D2:A2:E7:E1:6A:DE:64:1D:B7:DE:B4:26:C7:D4:3E:D4:DC:53:6A`
+正式发布包由 GitHub Actions 手动触发 `Android CI` 的 signed 模式构建
+（Actions → Android CI → Run workflow → release_mode 选 signed）：
+keystore 的 AES-256 加密副本存于
+[third_party/signing](third_party/signing/README.md)，解密口令与
+alias 经仓库 Secrets 注入（`KEYSTORE_PASSWORD` / `KEY_ALIAS` /
+`KEY_PASSWORD`），缺任一 secret 时构建直接失败，不回退 debug 签名；
+日常 push/PR 只跑无密钥的 verify 模式验证 release 变体。
 
 ### 预编译二进制说明
 
