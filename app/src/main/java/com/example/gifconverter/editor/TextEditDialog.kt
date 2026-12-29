@@ -50,7 +50,9 @@ object TextEditDialog {
 
         val root = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(12), dp(20), dp(4))
+            // 底部留足 padding：滚动到底时九宫格最后一行完整露出，
+            // 不被对话框按钮区贴边遮住
+            setPadding(dp(20), dp(12), dp(20), dp(28))
         }
 
         fun label(text: String): TextView = TextView(context).apply {
@@ -110,7 +112,8 @@ object TextEditDialog {
             }
             rowColors.forEach { color ->
                 val swatch = View(context).apply {
-                    layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply {
+                    // 初始小尺寸防首帧溢出，布局后按容器实际宽精确适配（见下）
+                    layoutParams = LinearLayout.LayoutParams(dp(28), dp(28)).apply {
                         setMargins(dp(4), dp(4), dp(4), dp(4))
                     }
                     setOnClickListener {
@@ -129,6 +132,19 @@ object TextEditDialog {
             paletteContainer.addView(row)
         }
         root.addView(paletteContainer)
+        // 色板适配对话框宽度：8 个圆圈+间距恰好填满容器，
+        // 任何屏幕宽/字体缩放下首尾色与选中白圈都完整可见不裁切
+        paletteContainer.post {
+            val available = paletteContainer.width
+            if (available > 0) {
+                val size = (available / 8 - dp(8)).coerceIn(dp(24), dp(40))
+                paletteViews.forEach { (_, view) ->
+                    view.layoutParams = LinearLayout.LayoutParams(size, size).apply {
+                        setMargins(dp(4), dp(4), dp(4), dp(4))
+                    }
+                }
+            }
+        }
 
         // ---- HSV 自定义颜色 ----
         val hsvLabels = listOf("色相", "饱和度", "明度")
@@ -345,7 +361,7 @@ object TextEditDialog {
         }
 
         // ---- 九宫格位置 ----
-        root.addView(label("位置（也可直接在预览上拖动文字）"))
+        root.addView(label("位置（也可拖动文字、双指缩放大小）"))
         val gridNames = listOf(
             "左上", "上中", "右上",
             "左中", "居中", "右中",
@@ -373,7 +389,11 @@ object TextEditDialog {
 
         refreshColorUi()
 
-        val scroll = ScrollView(context).apply { addView(root) }
+        val scroll = ScrollView(context).apply {
+            addView(root)
+            // 滚动条常显，提示内容可滚动到底（九宫格在最下方）
+            isScrollbarFadingEnabled = false
+        }
         AlertDialog.Builder(context)
             .setTitle("文字")
             .setView(scroll)
