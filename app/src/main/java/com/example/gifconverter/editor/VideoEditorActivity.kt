@@ -34,6 +34,10 @@ import kotlinx.coroutines.withContext
 import java.util.Locale
 
 
+// 使用 Media3 scrubbing mode 等 @UnstableApi 接口；类级标注满足 lint
+// UnsafeOptInUsageError（Kotlin @OptIn 不被该 lint 识别），各函数上的
+// @OptIn 保留给 Kotlin 编译器。
+@UnstableApi
 class VideoEditorActivity : AppCompatActivity() {
 
     companion object {
