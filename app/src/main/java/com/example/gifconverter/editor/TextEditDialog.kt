@@ -45,6 +45,9 @@ object TextEditDialog {
             if (!updatingUi) onLiveChange(cfg)
         }
 
+        // 颜色 UI 刷新：色板点击在定义处之前引用，先声明持有者、后赋值
+        var refreshColorUi: () -> Unit = {}
+
         val root = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(12), dp(20), dp(4))
@@ -185,7 +188,7 @@ object TextEditDialog {
         fun currentTargetColor(): Int =
             if (editingTextColor) cfg.colorArgb else cfg.strokeColorArgb
 
-        fun refreshColorUi() {
+        refreshColorUi = {
             updatingUi = true
             btnTextColor.alpha = if (editingTextColor) 1f else 0.55f
             btnStrokeColor.alpha = if (editingTextColor) 0.55f else 1f
