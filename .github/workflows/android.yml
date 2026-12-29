@@ -69,18 +69,17 @@ jobs:
       - name: Build release APK (signed)
         if: github.event_name == 'workflow_dispatch' && inputs.release_mode == 'signed'
         env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          for v in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+          for v in KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
             if [ -z "${!v}" ]; then
               echo "::error::缺少 secret $v，正式签名构建中止"
               exit 1
             fi
           done
-          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release-keystore.p12"
+          base64 -d third_party/signing/release-keystore.p12.enc.b64 | openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass env:KEYSTORE_PASSWORD -out "$RUNNER_TEMP/release-keystore.p12"
           {
             echo "storeFile=$RUNNER_TEMP/release-keystore.p12"
             echo "storePassword=$KEYSTORE_PASSWORD"
