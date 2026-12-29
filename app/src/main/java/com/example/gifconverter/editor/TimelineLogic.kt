@@ -425,11 +425,11 @@ fun scaledPixelsPerMs(
     } else {
         min
     }
-    val current = if (currentPixelsPerMs.isFinite() && currentPixelsPerMs > 0f) {
-        currentPixelsPerMs.coerceIn(min, max)
-    } else {
-        DEFAULT_PIXELS_PER_MS.coerceIn(min, max)
+    if (!currentPixelsPerMs.isFinite() || currentPixelsPerMs <= 0f) {
+        // 当前缩放已被污染：回退默认档，不在未知基准上继续缩放
+        return DEFAULT_PIXELS_PER_MS.coerceIn(min, max)
     }
+    val current = currentPixelsPerMs.coerceIn(min, max)
     if (!lastDistancePx.isFinite() || !currentDistancePx.isFinite() ||
         lastDistancePx <= 0f || currentDistancePx <= 0f
     ) {
