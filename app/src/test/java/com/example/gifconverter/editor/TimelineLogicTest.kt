@@ -315,6 +315,86 @@ class TimelineLogicTest {
         assertEquals(64 to 64, scaledThumbnailSize(0, 1280, 64))
     }
 
+    // ---------- 高清缩略图：目标盒 / 字节预算 ----------
+
+    @Test
+    fun thumbnailTargetBoxCoversTrackHeight() {
+        // Xiaomi 15 实测轨道段高约 315px：取 320 档，1:1 不放大
+        assertEquals(320, thumbnailTargetBoxPx(315f, 2.75f))
+        assertEquals(320, thumbnailTargetBoxPx(300f, 2.75f))
+        assertEquals(256, thumbnailTargetBoxPx(256f, 2.75f))
+        assertEquals(320, thumbnailTargetBoxPx(257f, 2.75f))
+        assertEquals(192, thumbnailTargetBoxPx(100f, 2.75f))
+        // 超高轨道钳制在最大档
+        assertEquals(512, thumbnailTargetBoxPx(600f, 3.5f))
+        // 布局前高度未知：按 112dp 估算兜底
+        assertEquals(320, thumbnailTargetBoxPx(0f, 2.75f))
+        assertEquals(192, thumbnailTargetBoxPx(0f, 1f))
+        assertEquals(320, thumbnailTargetBoxPx(Float.NaN, 2.75f))
+    }
+
+    @Test
+    fun thumbnailMaxCountFromByteBudget() {
+        // 320 盒估算单张约 240KB，32MiB 预算约 136 张
+        assertEquals(136L, thumbnailMaxCount(320))
+        // 盒越大张数越少，盒越小张数越多（钳制 400）
+        assertEquals(213L, thumbnailMaxCount(256))
+        assertEquals(53L, thumbnailMaxCount(512))
+        assertEquals(379L, thumbnailMaxCount(192))
+        // 非法输入回退旧上限；极小预算钳制下限 24
+        assertEquals(MAX_THUMBNAIL_COUNT, thumbnailMaxCount(0))
+        assertEquals(24L, thumbnailMaxCount(512, byteBudget = 1024L))
+    }
+
+    @Test
+    fun thumbnailIntervalCapsByMaxCount() {
+        // 10 分钟视频、136 张上限：间隔放大到约 4.4s，张数不超上限
+        val interval = thumbnailIntervalMs(0.1f, 600_000, maxCount = 136)
+        assertEquals(4412L, interval)
+        assertTrue(thumbnailSampleTimes(600_000, interval).size <= 136)
+        // 短视频不受上限影响
+        assertEquals(2000L, thumbnailIntervalMs(0.1f, 10_000, maxCount = 136))
+    }
+
+    @Test
+    fun tierCacheByteBudgetEvictsNonCurrentTier() {
+        val evicted = mutableListOf<String>()
+        val cache = ThumbnailTierCache<String>(
+            maxTotalEntries = 800,
+            maxTotalBytes = 250L,
+            sizeOf = { 100L }
+        ) { evicted.add(it) }
+        cache.touchTier(5000)
+        cache.put(5000, 0, "old1")
+        cache.put(5000, 5000, "old2")
+        cache.touchTier(2000)
+        // 300 > 250 预算：整档淘汰非当前档，当前档保留
+        cache.put(2000, 0, "new1")
+        assertEquals(listOf("old1", "old2"), evicted)
+        assertEquals(100L, cache.totalBytes)
+        assertEquals("new1", cache.get(2000, 0))
+    }
+
+    @Test
+    fun tierCacheByteBudgetEvictsCurrentTierTail() {
+        val evicted = mutableListOf<String>()
+        val cache = ThumbnailTierCache<String>(
+            maxTotalEntries = 800,
+            maxTotalBytes = 250L,
+            sizeOf = { 100L }
+        ) { evicted.add(it) }
+        cache.touchTier(2000)
+        cache.put(2000, 0, "visible1")
+        cache.put(2000, 2000, "visible2")
+        // 只剩当前档仍超预算：淘汰档尾（最晚入缓存、离可见区最远），
+        // 先解的可见区缩略图保留
+        cache.put(2000, 4000, "far")
+        assertEquals(listOf("far"), evicted)
+        assertEquals(200L, cache.totalBytes)
+        assertEquals("visible1", cache.get(2000, 0))
+        assertEquals("visible2", cache.get(2000, 2000))
+    }
+
     @Test
     fun timelineLabelFormat() {
         assertEquals("00.0", formatTimelineLabel(0))

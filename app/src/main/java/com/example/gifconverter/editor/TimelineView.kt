@@ -156,12 +156,23 @@ class TimelineView @JvmOverloads constructor(
 
     /**
      * 缩略图分档缓存：Bitmap 的唯一所有者。淘汰/清空时经 onEvict 回收；
-     * 显示列表只引用当前档条目。单档 ≤400 张（采样封顶），总缓存 ≤800 张有界。
+     * 显示列表只引用当前档条目。高清图每张约 230KB，总量按
+     * [THUMBNAIL_CACHE_BUDGET_BYTES] 字节预算有界（条目上限为第二道闸）。
      */
-    private val thumbnailCache = ThumbnailTierCache<Bitmap>(maxTotalEntries = 800) { bitmap ->
+    private val thumbnailCache = ThumbnailTierCache<Bitmap>(
+        maxTotalEntries = 800,
+        maxTotalBytes = THUMBNAIL_CACHE_BUDGET_BYTES,
+        sizeOf = { bitmap ->
+            runCatching { bitmap.allocationByteCount.toLong() }
+                .getOrDefault(bitmap.width.toLong() * bitmap.height * 4L)
+        }
+    ) { bitmap ->
         runCatching { if (!bitmap.isRecycled) bitmap.recycle() }
     }
     private var currentTierIntervalMs = 0L
+    // 当前解码目标盒（像素）：布局尺寸变化导致换盒时清缓存重解，
+    // 避免旧小图与新大图混排、清晰度不一致
+    private var currentTargetBoxPx = 0
     // 加载轮次：新一轮/换视频/detach 时递增，过期批次发布时直接回收不入缓存
     private var thumbnailGeneration = 0
     // 串行化解码：同一时刻至多一个 Retriever 在解码（避免双 Retriever 并发），
@@ -220,7 +231,6 @@ class TimelineView @JvmOverloads constructor(
     private val snapThresholdPx = 24f * resources.displayMetrics.density
 
     private companion object {
-        const val THUMBNAIL_TARGET_PX = 64
         const val THUMBNAIL_BATCH_SIZE = 8
         const val THUMBNAIL_BATCH_INTERVAL_MS = 100L
     }
@@ -662,12 +672,37 @@ class TimelineView @JvmOverloads constructor(
     fun setPixelsPerMs(value: Float) {
         if (!value.isFinite() || value <= 0f) return
         pixelsPerMs = value.coerceIn(minPixelsPerMs, maxPixelsPerMs)
-        if (videoUri != null &&
-            thumbnailIntervalMs(pixelsPerMs, videoDurationMs) != currentTierIntervalMs
-        ) {
+        if (videoUri != null && currentIntervalMs() != currentTierIntervalMs) {
             loadThumbnails()
         }
         invalidate()
+    }
+
+    /** 片段轨道像素高（与 onDraw 的 segmentTop/Bottom 同口径）。 */
+    private fun segmentHeightPx(): Float = height - 55f
+
+    /** 当前布局下缩略图解码目标盒（按轨道高取档，见 thumbnailTargetBoxPx）。 */
+    private fun targetBoxPx(): Int = thumbnailTargetBoxPx(
+        segmentHeightPx(), resources.displayMetrics.density
+    )
+
+    /** 当前缩放档采样间隔（张数上限随目标盒/字节预算变化）。 */
+    private fun currentIntervalMs(): Long = thumbnailIntervalMs(
+        pixelsPerMs, videoDurationMs, thumbnailMaxCount(targetBoxPx())
+    )
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        // 布局后轨道高变化（首帧布局/旋转）使目标盒换档时，
+        // 旧尺寸缩略图全部作废重解，保证整条时间线清晰度一致
+        if (videoUri != null && currentTargetBoxPx != 0 &&
+            targetBoxPx() != currentTargetBoxPx
+        ) {
+            thumbnailCache.clear()
+            thumbnails.clear()
+            currentTierIntervalMs = 0L
+            loadThumbnails()
+        }
     }
 
     /**
@@ -685,7 +720,10 @@ class TimelineView @JvmOverloads constructor(
             thumbnailScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
         }
         val generation = ++thumbnailGeneration
-        val interval = thumbnailIntervalMs(pixelsPerMs, videoDurationMs)
+        val targetBoxPx = targetBoxPx()
+        currentTargetBoxPx = targetBoxPx
+        val maxCount = thumbnailMaxCount(targetBoxPx)
+        val interval = thumbnailIntervalMs(pixelsPerMs, videoDurationMs, maxCount)
         currentTierIntervalMs = interval
         thumbnailCache.touchTier(interval)
 
@@ -697,7 +735,10 @@ class TimelineView @JvmOverloads constructor(
         val hitCount = allTimes.size - missing.size
         Log.i(
             "TimelineView",
-            "缩略图加载: 档位=${interval}ms 总=${allTimes.size} 缓存命中=$hitCount 待解=${missing.size}"
+            "缩略图加载: 档位=${interval}ms 总=${allTimes.size} 缓存命中=$hitCount 待解=${missing.size} " +
+                "目标盒=${targetBoxPx}px 张数上限=$maxCount " +
+                "缓存=${thumbnailCache.totalEntries}张/${thumbnailCache.totalBytes / 1024}KB" +
+                "（预算=${THUMBNAIL_CACHE_BUDGET_BYTES / 1024 / 1024}MB）"
         )
         if (missing.isEmpty()) return
 
@@ -719,7 +760,7 @@ class TimelineView @JvmOverloads constructor(
                 thumbnailDecodeMutex.withLock {
                     if (generation != thumbnailGeneration) return@withLock
                     withContext(Dispatchers.IO) {
-                        decodeThumbnails(uri, interval, ordered, generation, loadStartElapsed)
+                        decodeThumbnails(uri, interval, ordered, generation, loadStartElapsed, targetBoxPx)
                     }
                 }
             } catch (e: CancellationException) {
@@ -736,7 +777,8 @@ class TimelineView @JvmOverloads constructor(
         interval: Long,
         orderedTimes: List<Long>,
         generation: Int,
-        loadStartElapsed: Long
+        loadStartElapsed: Long,
+        targetBoxPx: Int
     ) {
         val retriever = MediaMetadataRetriever()
         val batch = mutableListOf<Pair<Long, Bitmap>>()
@@ -750,7 +792,7 @@ class TimelineView @JvmOverloads constructor(
             )
             for (timeMs in orderedTimes) {
                 if (generation != thumbnailGeneration) break
-                val bitmap = decodeThumbnailFrame(retriever, timeMs)
+                val bitmap = decodeThumbnailFrame(retriever, timeMs, targetBoxPx)
                 if (bitmap != null) {
                     if (decoded == 0) {
                         Log.i(
@@ -813,6 +855,11 @@ class TimelineView @JvmOverloads constructor(
             for ((timeMs, bitmap) in batch) {
                 thumbnailCache.put(interval, timeMs, bitmap)
             }
+            Log.i(
+                "TimelineView",
+                "缩略图批次入缓存: +${batch.size}张 缓存=${thumbnailCache.totalEntries}张/" +
+                    "${thumbnailCache.totalBytes / 1024}KB"
+            )
             if (interval == currentTierIntervalMs) {
                 publishDisplayList(interval)
             }
@@ -829,30 +876,32 @@ class TimelineView @JvmOverloads constructor(
     }
 
     /**
-     * 单帧解码：API 27+ getScaledFrameAtTime 直接解小图（fit 64x64 保宽高比，
-     * 框架按旋转元数据返回显示方向，与旧 getFrameAtTime 一致）；
-     * 低版本回退全分辨率解码再缩放。
+     * 单帧解码：API 27+ getScaledFrameAtTime 直接解目标盒大小
+     * （fit 保宽高比，框架按旋转元数据返回显示方向，与旧
+     * getFrameAtTime 一致）；低版本回退全分辨率解码再缩放。
+     * 目标盒按轨道高取档（约 320px），与槽位显示尺寸 1:1，
+     * 不再像旧 64 盒那样放大数倍发糊。
      */
     private fun decodeThumbnailFrame(
         retriever: MediaMetadataRetriever,
-        timeMs: Long
+        timeMs: Long,
+        targetBoxPx: Int
     ): Bitmap? {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             retriever.getScaledFrameAtTime(
                 timeMs * 1000,
                 MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
-                THUMBNAIL_TARGET_PX,
-                THUMBNAIL_TARGET_PX
+                targetBoxPx,
+                targetBoxPx
             )
         } else {
             val bitmap = retriever.getFrameAtTime(
                 timeMs * 1000,
                 MediaMetadataRetriever.OPTION_CLOSEST_SYNC
             ) ?: return null
-            // 64x64 盒内保宽高比 fit（与 getScaledFrameAtTime 一致）；
-            // 旧写法固定宽 64、高钳制 28..60，竖屏 Bitmap 本身即变形
+            // 目标盒内保宽高比 fit（与 getScaledFrameAtTime 一致）
             val (targetWidth, targetHeight) = scaledThumbnailSize(
-                bitmap.width, bitmap.height, THUMBNAIL_TARGET_PX
+                bitmap.width, bitmap.height, targetBoxPx
             )
             val scaled = Bitmap.createScaledBitmap(
                 bitmap, targetWidth, targetHeight, true

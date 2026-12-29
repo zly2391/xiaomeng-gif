@@ -53,18 +53,68 @@ const val THUMBNAIL_MIN_PIXELS_PER_MS = 0.1f
 const val MAX_THUMBNAIL_COUNT = 400L
 
 /**
+ * 缩略图缓存字节预算：高清缩略图每张约 180x320x4≈230KB，
+ * 旧的 800 张条目上限会涨到 180MB 级。32MiB 在旗舰机上约占
+ * 编辑页可用内存的零头，低端机也不至于触发回收；按 320 盒
+ * 竖屏图估算可容纳约 140 张，覆盖数分钟视频的默认档采样。
+ */
+const val THUMBNAIL_CACHE_BUDGET_BYTES = 32L * 1024 * 1024
+
+/**
+ * 缩略图解码目标盒边长（像素）：按片段轨道实际像素高向上取档，
+ * 保证解码长边覆盖槽位显示高、每格 1:1 显示不放大
+ * （旧固定 64 盒在胶片条槽位约 180x320 下放大 5 倍，明显糊）。
+ * 轨道高未知（首帧布局前为 0）时按 112dp 估算段高兜底；
+ * 档位取整避免旋转/微调布局时频繁换盒重解码。
+ */
+fun thumbnailTargetBoxPx(segmentHeightPx: Float, density: Float): Int {
+    val safeDensity = if (density > 0f && density.isFinite()) density else 1f
+    val needed = if (segmentHeightPx > 0f && segmentHeightPx.isFinite()) {
+        segmentHeightPx
+    } else {
+        112f * safeDensity
+    }
+    val tiers = intArrayOf(192, 256, 320, 384, 448, 512)
+    return tiers.firstOrNull { it >= needed } ?: tiers.last()
+}
+
+/**
+ * 某目标盒下单档采样张数上限：按字节预算反推。
+ * 单张字节按盒面积 60% 估算（9:16/16:9 图 fit 进方盒后
+ * 实际面积约为盒的 56%，方形源为 100%，由缓存字节淘汰兜底）；
+ * 结果钳制在 [24, MAX_THUMBNAIL_COUNT]，长视频据此放大采样间隔。
+ */
+fun thumbnailMaxCount(
+    targetBoxPx: Int,
+    byteBudget: Long = THUMBNAIL_CACHE_BUDGET_BYTES
+): Long {
+    if (targetBoxPx <= 0 || byteBudget <= 0L) return MAX_THUMBNAIL_COUNT
+    val estimatedBytesPerThumb =
+        (targetBoxPx.toLong() * targetBoxPx * 4L * 3L / 5L).coerceAtLeast(1L)
+    return (byteBudget / estimatedBytesPerThumb)
+        .coerceIn(24L, MAX_THUMBNAIL_COUNT)
+}
+
+/**
  * 缩略图采样间隔（毫秒），同时作为缓存档位键：
- * 高缩放 1s、默认档 2s、低缩放 5s；超长视频按 400 张封顶放大间隔。
+ * 高缩放 1s、默认档 2s、低缩放 5s；超长视频按张数上限放大间隔
+ * （上限由目标盒与字节预算决定，见 [thumbnailMaxCount]）。
  * 档位边界与绘制可见阈值对齐（默认 0.1 落入 2s 档）。
  */
-fun thumbnailIntervalMs(pixelsPerMs: Float, videoDurationMs: Long): Long {
+fun thumbnailIntervalMs(
+    pixelsPerMs: Float,
+    videoDurationMs: Long,
+    maxCount: Long = MAX_THUMBNAIL_COUNT
+): Long {
     var interval = when {
         pixelsPerMs > 0.2f -> 1000L
         pixelsPerMs >= THUMBNAIL_MIN_PIXELS_PER_MS -> 2000L
         else -> 5000L
     }
-    if (videoDurationMs > 0 && videoDurationMs / interval > MAX_THUMBNAIL_COUNT) {
-        interval = (videoDurationMs / MAX_THUMBNAIL_COUNT).coerceAtLeast(1000L)
+    val cap = maxCount.coerceAtLeast(1L)
+    if (videoDurationMs > 0 && videoDurationMs / interval > cap) {
+        // 向上取整：采样张数（含 0 时刻）不超过上限，字节预算不被突破
+        interval = ((videoDurationMs + cap - 1) / cap).coerceAtLeast(1000L)
     }
     return interval
 }
@@ -104,7 +154,10 @@ fun visibleFirstOrder(
  * 缩略图分档缓存（泛型，Bitmap 所有权由调用方经 [onEvict] 回收）。
  *
  * - 键为档位间隔，档内按采样时刻存值；同档命中不重解码；
- * - 总条目有界（[maxTotalEntries]），超限时整档淘汰最久未用的非当前档；
+ * - 总条目（[maxTotalEntries]）与总字节（[maxTotalBytes]，经 [sizeOf]
+ *   计量）双有界，超限时整档淘汰最久未用的非当前档；只剩当前档
+ *   仍超字节预算时从档尾（最晚入缓存、离可见区最远）逐张淘汰，
+ *   至少保留 1 张；
  * - [put] 同键覆盖时旧值经 [onEvict] 交还调用方回收；
  * - [clear] 全部交还回收（换视频/detach）。
  *
@@ -112,6 +165,8 @@ fun visibleFirstOrder(
  */
 class ThumbnailTierCache<T>(
     private val maxTotalEntries: Int,
+    private val maxTotalBytes: Long = Long.MAX_VALUE,
+    private val sizeOf: (T) -> Long = { 1L },
     private val onEvict: (T) -> Unit
 ) {
     // accessOrder=true：get/put 刷新档位 LRU 顺序
@@ -120,6 +175,8 @@ class ThumbnailTierCache<T>(
 
     val totalEntries: Int get() = tiers.values.sumOf { it.size }
     val tierCount: Int get() = tiers.size
+    val totalBytes: Long
+        get() = tiers.values.sumOf { tier -> tier.values.sumOf { sizeOf(it) } }
 
     /** 标记当前使用档（淘汰时保护该档），并刷新其 LRU 顺序。 */
     fun touchTier(tierIntervalMs: Long) {
@@ -155,12 +212,22 @@ class ThumbnailTierCache<T>(
     }
 
     private fun trimToBound() {
-        while (totalEntries > maxTotalEntries) {
-            // 淘汰最久未用且非当前档；只剩当前档时不再淘汰
-            // （单档本身受 400 张封顶，不会无限增长）
-            val victimKey = tiers.keys.firstOrNull { it != currentTier } ?: return
-            val victim = tiers.remove(victimKey) ?: return
-            for (value in victim.values) onEvict(value)
+        while (totalEntries > maxTotalEntries || totalBytes > maxTotalBytes) {
+            // 先整档淘汰最久未用的非当前档
+            val victimKey = tiers.keys.firstOrNull { it != currentTier }
+            if (victimKey != null) {
+                val victim = tiers.remove(victimKey) ?: return
+                for (value in victim.values) onEvict(value)
+                continue
+            }
+            // 只剩当前档仍超限：从档尾逐张淘汰。入缓存顺序为
+            // 可见区优先，档尾离当前可见区最远；至少保留 1 张，
+            // 避免单张超预算时把刚解的图也回收掉。
+            val tier = tiers[currentTier] ?: return
+            if (tier.size <= 1) return
+            val tailKey = tier.keys.last()
+            val evicted = tier.remove(tailKey) ?: return
+            onEvict(evicted)
         }
     }
 }
