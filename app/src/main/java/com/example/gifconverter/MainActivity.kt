@@ -547,7 +547,7 @@ class MainActivity : AppCompatActivity() {
             is ConversionHolder.Outcome.Cancelled ->
                 showToast("已取消转换")
             is ConversionHolder.Outcome.ExceptionFailure -> {
-                logger.e("MainActivity", "转换过程异常", outcome.error)
+                logger.e("MainActivity", "转换过程异常", outcome.error as? Exception)
                 AppException.handle(this, outcome.error)
             }
         }
@@ -1233,7 +1233,8 @@ internal fun exportGifToDestination(
             }
             else -> try {
                 writeGifToDirectory(
-                    sourceFile, File(settingsManager.getExportPath()), displayName
+                    context, logger, sourceFile,
+                    File(settingsManager.getExportPath()), displayName
                 )
             } catch (e: IllegalStateException) {
                 logger.e("MainActivity", "自定义导出目录不可用: ${e.message}", e)

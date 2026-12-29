@@ -424,9 +424,12 @@ data class AppConfig(
                 aligned = minD
             } else if (aligned > maxD) {
                 // 向内对齐：取不超过 max 的最后一个档位（max 本身不对齐时不取 max）
-                val steps = Math.floor((maxD - minD) / stepD + 1e-9)
+                // epsilon 须大于 Float 转 Double 的误差（0.1f 约 1.5e-7 量级），
+                // 否则小数步长钳到 max 时少算一档（16→15.9、1.0→0.9）；
+                // 1e-4 小于最小步长 0.01 的一半，不影响 max 不对齐时向内对齐
+                val steps = Math.floor((maxD - minD) / stepD + 1e-4)
                 aligned = minD + steps * stepD
-                if (aligned > maxD) aligned -= stepD
+                if (aligned > maxD + 1e-4) aligned -= stepD
                 if (aligned < minD) aligned = minD
             }
             // 消掉浮点尾差（如 1.2000000327），使结果与滑杆档位精确相等
