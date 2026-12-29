@@ -34,10 +34,6 @@ import kotlinx.coroutines.withContext
 import java.util.Locale
 
 
-// 使用 Media3 scrubbing mode 等 @UnstableApi 接口；类级标注满足 lint
-// UnsafeOptInUsageError（Kotlin @OptIn 不被该 lint 识别），各函数上的
-// @OptIn 保留给 Kotlin 编译器。
-@UnstableApi
 class VideoEditorActivity : AppCompatActivity() {
 
     companion object {
@@ -668,6 +664,7 @@ class VideoEditorActivity : AppCompatActivity() {
     }
 
     @OptIn(UnstableApi::class)
+    @androidx.annotation.OptIn(markerClass = UnstableApi::class)
     private fun prepareVideo() {
         val uri = videoUri ?: run {
             logger.e("VideoEditor", "视频地址无效")
@@ -925,6 +922,7 @@ class VideoEditorActivity : AppCompatActivity() {
      * 拖动前状态恢复；音频/元数据轨拖动中被禁用属预期行为。
      */
     @OptIn(UnstableApi::class)
+    @androidx.annotation.OptIn(markerClass = UnstableApi::class)
     private fun beginScrubbing() {
         val player = exoPlayer ?: return
         if (!scrubSession.start(isPlaying)) return
@@ -939,6 +937,7 @@ class VideoEditorActivity : AppCompatActivity() {
 
     /** 拖动正常结束：关 scrubbing，返回是否恢复播放。 */
     @OptIn(UnstableApi::class)
+    @androidx.annotation.OptIn(markerClass = UnstableApi::class)
     private fun endScrubbing(): Boolean {
         if (!scrubSession.isActive) return false
         val resumePlaying = scrubSession.finish()
@@ -953,6 +952,7 @@ class VideoEditorActivity : AppCompatActivity() {
 
     /** 异常路径关 scrubbing（旋转/退出/释放/重建），不恢复播放。 */
     @OptIn(UnstableApi::class)
+    @androidx.annotation.OptIn(markerClass = UnstableApi::class)
     private fun cancelScrubbing(reason: String) {
         if (!scrubSession.isActive) return
         scrubSession.cancel()
@@ -967,6 +967,7 @@ class VideoEditorActivity : AppCompatActivity() {
      * 另按时间线缩放设 2dp 触摸容差（见 ScrubbingState.kt）。
      */
     @OptIn(UnstableApi::class)
+    @androidx.annotation.OptIn(markerClass = UnstableApi::class)
     private fun configureScrubbingParameters(player: ExoPlayer) {
         val tolerance = if (::timelineView.isInitialized) {
             scrubbingFractionalTolerance(
