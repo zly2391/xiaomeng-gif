@@ -7,7 +7,10 @@ import java.io.FileWriter
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.concurrent.Executors
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 日志管理器
@@ -19,6 +22,7 @@ class Logger private constructor(private val context: Context) {
         const val LOG_DIR = "logs"
         const val MAX_LOG_FILES = 7 // 保留最近7天的日志
         private const val MAX_LOG_SIZE_BYTES = 2L * 1024 * 1024 // 单日日志上限 2MB，超出后轮转一次
+        private const val MAX_QUEUED_WRITES = 512 // 写队列上限，满时丢弃新日志并计数
         
         @Volatile
         private var instance: Logger? = null
@@ -58,10 +62,22 @@ class Logger private constructor(private val context: Context) {
         }
     }
 
-    // 单线程串行写日志，避免多线程同时写同一文件导致内容错乱或丢失
-    private val writeExecutor = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "app-logger").apply { isDaemon = true }
+    // 单线程串行写日志，避免多线程同时写同一文件导致内容错乱或丢失。
+    // 队列有界（阶段6）：磁盘卡死/日志洪泛时不无限积压占内存，
+    // 满时丢弃新条目并计数，下一次成功写入时在日志里注明丢弃数。
+    private val droppedWrites = AtomicLong(0)
+    private val writeExecutor = ThreadPoolExecutor(
+        1, 1, 0L, TimeUnit.MILLISECONDS,
+        ArrayBlockingQueue(MAX_QUEUED_WRITES)
+    ) { runnable -> Thread(runnable, "app-logger").apply { isDaemon = true } }.apply {
+        rejectedExecutionHandler = java.util.concurrent.RejectedExecutionHandler { _, _ ->
+            droppedWrites.incrementAndGet()
+        }
     }
+
+    // 轮转失败后本进程内停轮转（避免每条日志都重试 rename 刷错误）
+    @Volatile
+    private var rotationDisabled = false
 
     /**
      * 记录信息日志
@@ -80,14 +96,14 @@ class Logger private constructor(private val context: Context) {
     /**
      * 记录警告日志
      */
-    fun w(tag: String, message: String, e: Exception? = null) {
+    fun w(tag: String, message: String, e: Throwable? = null) {
         log("WARN", tag, message, e)
     }
 
     /**
      * 记录错误日志
      */
-    fun e(tag: String, message: String, e: Exception? = null) {
+    fun e(tag: String, message: String, e: Throwable? = null) {
         log("ERROR", tag, message, e)
     }
 
@@ -107,97 +123,39 @@ class Logger private constructor(private val context: Context) {
     }
 
     /**
-     * 记录 Gifski 输出
-     */
-    fun gifskiOutput(output: String) {
-        log("GIFSKI", "Output", output, null)
-    }
-
-    /**
-     * 获取当前日志文件路径
-     */
-    fun getCurrentLogFile(): String {
-        return try {
-            File(logDir, "app_log_${fileDateFormat.get()?.format(Date())}.txt").absolutePath
-        } catch (e: Exception) {
-            "日志文件路径获取失败: ${e.message}"
-        }
-    }
-
-    /**
-     * 获取所有日志文件列表
-     */
-    fun getLogFiles(): List<File> {
-        return try {
-            logDir.listFiles()?.filter { it.name.endsWith(".txt") }?.sortedBy { it.name } ?: emptyList()
-        } catch (e: Exception) {
-            emptyList()
-        }
-    }
-
-    /**
-     * 清理旧日志文件
-     * 注意：只在应用启动时调用，避免频繁清理
+     * 清理旧日志文件（启动时调用）：按日期保留最近 [MAX_LOG_FILES] 天，
+     * 当日文件与对应 .bak 一并计入同一天；更旧日期的 .txt 与 .bak
+     * 一起删除（旧版只数 .txt，旧日 .bak 永久残留）。删除失败记
+     * System.err，不静默。
      */
     fun cleanupOldLogs() {
         try {
-            val files = getLogFiles()
-            if (files.size > MAX_LOG_FILES) {
-                // 只删除最旧的文件，保留最近7天的
-                val currentDate = fileDateFormat.get()?.format(Date()) ?: ""
-                files.take(files.size - MAX_LOG_FILES).forEach { 
-                    if (!it.name.contains(currentDate)) {
-                        it.delete()
-                    }
+            val files = logDir.listFiles()?.filter {
+                it.name.startsWith("app_log_") &&
+                    (it.name.endsWith(".txt") || it.name.endsWith(".txt.bak"))
+            } ?: return
+            fun dateOf(file: File): String =
+                file.name.removePrefix("app_log_").removeSuffix(".bak")
+                    .removeSuffix(".txt")
+            val dates = files.map { dateOf(it) }.distinct().sorted()
+            if (dates.size <= MAX_LOG_FILES) return
+            val currentDate = fileDateFormat.get()?.format(Date()) ?: ""
+            val expiredDates = dates.take(dates.size - MAX_LOG_FILES)
+                .filter { it != currentDate }.toSet()
+            files.filter { dateOf(it) in expiredDates }.forEach { file ->
+                if (!file.delete()) {
+                    System.err.println("清理旧日志失败: ${file.name}")
                 }
             }
         } catch (e: Exception) {
-            // 清理日志失败，记录错误
             System.err.println("清理日志失败: ${e.message}")
-        }
-    }
-
-    /**
-     * 读取日志内容
-     */
-    fun readLogContent(): String {
-        return try {
-            val logFile = File(getCurrentLogFile())
-            if (logFile.exists() && logFile.canRead()) {
-                logFile.readText()
-            } else {
-                "日志文件不存在或无法读取"
-            }
-        } catch (e: Exception) {
-            "无法读取日志: ${e.message}"
-        }
-    }
-
-    /**
-     * 清除所有日志
-     */
-    fun clearAllLogs() {
-        // 放到写线程执行，保证已排队的日志先写完
-        writeExecutor.execute {
-            try {
-                logDir.listFiles()?.forEach {
-                    try {
-                        it.delete()
-                    } catch (e: Exception) {
-                        // 单个文件删除失败，继续删除其他文件
-                    }
-                }
-            } catch (e: Exception) {
-                // 清除日志失败，记录错误
-                System.err.println("清除日志失败: ${e.message}")
-            }
         }
     }
 
     /**
      * 核心日志记录方法
      */
-    private fun log(level: String, tag: String, message: String, e: Exception?) {
+    private fun log(level: String, tag: String, message: String, e: Throwable?) {
         // release 构建只落盘 WARN/ERROR：INFO/DEBUG/PROGRESS 及 FFmpeg/Gifski
         // 原始输出常含完整命令、全路径与容器元数据，分享日志即泄露隐私。
         if (!isDebugBuild && level != "WARN" && level != "ERROR") {
@@ -225,13 +183,24 @@ class Logger private constructor(private val context: Context) {
                     logDir.mkdirs()
                 }
                 val logFile = File(logDir, "app_log_${fileDateFormat.get()?.format(Date())}.txt")
-                // 单日日志超过上限时轮转一次，避免无限增长占满存储
-                if (logFile.length() > MAX_LOG_SIZE_BYTES) {
+                // 单日日志超过上限时轮转一次，避免无限增长占满存储；
+                // delete/rename 返回值必须查（阶段6）：失败记 System.err
+                // 并停轮转，避免每条日志重复失败刷屏
+                if (!rotationDisabled && logFile.length() > MAX_LOG_SIZE_BYTES) {
                     val backup = File(logDir, logFile.name + ".bak")
-                    backup.delete()
-                    logFile.renameTo(backup)
+                    val deleted = !backup.exists() || backup.delete()
+                    if (!deleted || !logFile.renameTo(backup)) {
+                        rotationDisabled = true
+                        System.err.println(
+                            "日志轮转失败（delete=$deleted），本进程停轮转: ${logFile.name}"
+                        )
+                    }
                 }
                 FileWriter(logFile, true).use { writer ->
+                    val dropped = droppedWrites.getAndSet(0)
+                    if (dropped > 0) {
+                        writer.write("[Logger] 队列满丢弃 $dropped 条日志\n")
+                    }
                     writer.write(logMessage)
                 }
             } catch (e: Exception) {

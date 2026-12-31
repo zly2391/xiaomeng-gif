@@ -5,7 +5,6 @@ import android.content.Intent
 import android.graphics.RectF
 import android.net.Uri
 import android.os.Bundle
-import android.util.Log
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.ImageButton
@@ -15,6 +14,7 @@ import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import com.example.gifconverter.Logger
 import com.example.gifconverter.R
 
 /**
@@ -89,6 +89,8 @@ class CropActivity : AppCompatActivity() {
     private var unappliedRotationDegrees = 0
     // 播放器出错页内重建决策（上限防死循环，与编辑页同一策略）
     private val rebuildPolicy = PlayerRebuildPolicy()
+    // 日志统一走 Logger（阶段6，不再直用 android.util.Log）
+    private val logger: Logger by lazy { Logger.getInstance(applicationContext) }
 
     // 宽高比按钮
     private lateinit var btnAspectFree: com.google.android.material.button.MaterialButton
@@ -397,7 +399,7 @@ class CropActivity : AppCompatActivity() {
                                 videoWidth = if (rotated) videoSize.height else videoSize.width
                                 videoHeight = if (rotated) videoSize.width else videoSize.height
                                 if (rotated) {
-                                    Log.i(
+                                    logger.i(
                                         "CropActivity",
                                         "视频带旋转 $unappliedRotationDegrees 度，" +
                                             "显示尺寸按 ${videoWidth}x$videoHeight 计算"
@@ -458,7 +460,7 @@ class CropActivity : AppCompatActivity() {
 
             exoPlayer = player
         } catch (e: Exception) {
-            Log.e("CropActivity", "视频操作失败", e)
+            logger.e("CropActivity", "视频操作失败", e)
             showToast("无法加载视频: ${e.message}")
         }
     }
@@ -487,7 +489,7 @@ class CropActivity : AppCompatActivity() {
                 isPlaying = true
                 updatePlayPauseButton()
             } catch (e: Exception) {
-                Log.e("CropActivity", "视频操作失败", e)
+                logger.e("CropActivity", "视频操作失败", e)
                 showToast("播放失败")
             }
         }
@@ -501,7 +503,7 @@ class CropActivity : AppCompatActivity() {
                 isPlaying = false
                 updatePlayPauseButton()
             } catch (e: Exception) {
-                Log.e("CropActivity", "视频操作失败", e)
+                logger.e("CropActivity", "视频操作失败", e)
             }
         }
     }
@@ -518,7 +520,7 @@ class CropActivity : AppCompatActivity() {
                 player.stop()
                 player.release()
             } catch (e: Exception) {
-                Log.e("CropActivity", "视频操作失败", e)
+                logger.e("CropActivity", "视频操作失败", e)
             } finally {
                 exoPlayer = null
                 isPlaying = false

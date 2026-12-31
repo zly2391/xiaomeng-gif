@@ -1,72 +1,102 @@
 package com.example.gifconverter
 
 import android.content.Context
-import android.util.Log
-import android.app.Application
 import java.io.File
 import java.io.FileWriter
+import java.io.PrintWriter
+import java.io.StringWriter
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * 崩溃处理器
- * 捕获应用崩溃并保存崩溃日志
+ * 崩溃处理器：捕获未捕获异常，同步落盘崩溃日志后交回默认处理器。
+ *
+ * 阶段6 加固：
+ * - [init] 幂等：重复 init 不再把自己设为默认处理器造成自递归；
+ * - [uncaughtException] 防重入：处理中再抛异常直接交默认处理器；
+ * - 崩溃日志改落 filesDir/crash_logs（与 Logger 同为内部存储，
+ *   旧版外部目录日志不迁移、随卸载消失），不再明文暴露在外部目录；
+ * - 日志统一走 [Logger]（异步队列在进程死亡前可能来不及刷盘，
+ *   故崩溃文件仍同步直写为唯一可靠记录）。
  */
 class CrashHandler private constructor() : Thread.UncaughtExceptionHandler {
-    // 默认异常处理器
-    private var defaultHandler: Thread.UncaughtExceptionHandler? = null
-    // 上下文
-    private lateinit var context: Context
 
-    /**
-     * 初始化崩溃处理器
-     */
+    private var defaultHandler: Thread.UncaughtExceptionHandler? = null
+    private lateinit var context: Context
+    private val installed = AtomicBoolean(false)
+    private val handling = AtomicBoolean(false)
+
+    /** 初始化（幂等，重复调用无副作用）。 */
+    @Synchronized
     fun init(context: Context) {
+        if (!installed.compareAndSet(false, true)) return
         this.context = context.applicationContext
-        defaultHandler = Thread.getDefaultUncaughtExceptionHandler()
+        val current = Thread.getDefaultUncaughtExceptionHandler()
+        // 当前默认处理器已是自己时绝不保存，避免自递归
+        defaultHandler = if (current === this) null else current
         Thread.setDefaultUncaughtExceptionHandler(this)
     }
 
-    /**
-     * 处理未捕获的异常
-     */
     override fun uncaughtException(thread: Thread, throwable: Throwable) {
-        // 保存崩溃日志
-        saveCrashLog(throwable)
-
-        // 打印到控制台
-        Log.e("CrashHandler", "App crashed", throwable)
-        throwable.printStackTrace()
-
-        // 调用默认处理器
-        defaultHandler?.uncaughtException(thread, throwable)
+        if (!handling.compareAndSet(false, true)) {
+            // 防重入：处理崩溃时再崩，直接交默认处理器，不再落盘
+            delegate(thread, throwable)
+            return
+        }
+        try {
+            saveCrashLog(throwable)
+            if (::context.isInitialized) {
+                Logger.getInstance(context).e("CrashHandler", "App crashed", throwable)
+            }
+            System.err.println("App crashed: ${throwable.message}")
+        } catch (e: Exception) {
+            System.err.println("CrashHandler 处理崩溃失败: ${e.message}")
+        } finally {
+            delegate(thread, throwable)
+        }
     }
 
-    /**
-     * 保存崩溃日志
-     */
+    private fun delegate(thread: Thread, throwable: Throwable) {
+        val handler = defaultHandler
+        if (handler != null && handler !== this) {
+            handler.uncaughtException(thread, throwable)
+        }
+    }
+
     private fun saveCrashLog(throwable: Throwable) {
         try {
-            // 创建崩溃日志目录
-            val logDir = File(context.getExternalFilesDir(null), "crash_logs")
-            logDir.mkdirs()
-
-            // 创建日志文件
-            val fileName = "crash_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())}.txt"
-            val logFile = File(logDir, fileName)
-
-            // 写入崩溃信息
-            FileWriter(logFile).use { writer ->
-                writer.write("Crash Time: ${SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())}\n")
-                writer.write("Device: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}\n")
+            if (!::context.isInitialized) return
+            val logDir = File(context.filesDir, "crash_logs")
+            if (!logDir.exists() && !logDir.mkdirs()) {
+                System.err.println("无法创建崩溃日志目录")
+                return
+            }
+            val now = Date()
+            val fileName =
+                "crash_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(now)}.txt"
+            val stackTrace = StringWriter().also { sw ->
+                throwable.printStackTrace(PrintWriter(sw))
+            }.toString()
+            FileWriter(File(logDir, fileName)).use { writer ->
+                writer.write(
+                    "Crash Time: " +
+                        "${SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(now)}\n"
+                )
+                writer.write(
+                    "Device: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}\n"
+                )
                 writer.write("Android Version: ${android.os.Build.VERSION.RELEASE}\n")
-                writer.write("App Version: ${context.packageManager.getPackageInfo(context.packageName, 0).versionName}\n")
+                writer.write(
+                    "App Version: " +
+                        "${context.packageManager.getPackageInfo(context.packageName, 0).versionName}\n"
+                )
                 writer.write("\nStack Trace:\n")
-                writer.write(Log.getStackTraceString(throwable))
+                writer.write(stackTrace)
             }
         } catch (e: Exception) {
-            Log.e("CrashHandler", "Failed to save crash log", e)
+            System.err.println("Failed to save crash log: ${e.message}")
         }
     }
 
@@ -74,27 +104,10 @@ class CrashHandler private constructor() : Thread.UncaughtExceptionHandler {
         @Volatile
         private var instance: CrashHandler? = null
 
-        /**
-         * 获取单例实例
-         */
         fun getInstance(): CrashHandler {
             return instance ?: synchronized(this) {
                 instance ?: CrashHandler().also { instance = it }
             }
         }
-    }
-}
-
-/**
- * 应用类
- * 初始化崩溃处理器
- */
-class MyApplication : Application() {
-    override fun onCreate() {
-        super.onCreate()
-        // 初始化崩溃处理器
-        CrashHandler.getInstance().init(this)
-        // 启动时清理过期日志
-        Logger.getInstance(this).cleanupOldLogs()
     }
 }

@@ -7,7 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.SystemClock
-import android.util.Log
+import com.example.gifconverter.Logger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -43,6 +43,9 @@ class ThumbnailLoader(
     private val handler: Handler,
     private val onDisplayChanged: () -> Unit
 ) {
+    // 日志统一走 Logger（阶段6，不再直用 android.util.Log）
+    private val logger = Logger.getInstance(context)
+
     // 显示列表：当前档缓存条目（timeMs 升序），只引用不拥有
     private val displayList = mutableListOf<ThumbnailInfo>()
     val thumbnails: List<ThumbnailInfo> get() = displayList
@@ -172,7 +175,7 @@ class ThumbnailLoader(
         val allTimes = thumbnailSampleTimes(videoDurationMs, interval)
         val missing = allTimes.filter { !thumbnailCache.contains(interval, it) }
         val hitCount = allTimes.size - missing.size
-        Log.i(
+        logger.i(
             "TimelineView",
             "缩略图加载: 档位=${interval}ms 总=${allTimes.size} 缓存命中=$hitCount 待解=${missing.size} " +
                 "目标盒=${targetBoxPx}px 张数上限=$maxCount " +
@@ -201,7 +204,7 @@ class ThumbnailLoader(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e("TimelineView", "缩略图加载失败", e)
+                logger.e("TimelineView", "缩略图加载失败", e)
             }
         }
     }
@@ -231,7 +234,7 @@ class ThumbnailLoader(
             return
         }
         lastRefillCenterMs = centerSourceMs
-        Log.i("TimelineView", "缩略图补解: 中心=${centerSourceMs}ms 档位=${interval}ms")
+        logger.i("TimelineView", "缩略图补解: 中心=${centerSourceMs}ms 档位=${interval}ms")
         load(
             params.uri, params.videoDurationMs, params.pixelsPerMs,
             params.segmentHeightPx, params.density,
@@ -263,7 +266,7 @@ class ThumbnailLoader(
                 val bitmap = decodeThumbnailFrame(retriever, timeMs, targetBoxPx)
                 if (bitmap != null) {
                     if (decoded == 0) {
-                        Log.i(
+                        logger.i(
                             "TimelineView",
                             "缩略图首帧: ${bitmap.width}x${bitmap.height} 旋转元数据=$rotation " +
                                 "scaled=${Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1}"
@@ -281,7 +284,7 @@ class ThumbnailLoader(
                     batchStartElapsed = now
                     if (!firstBatchLogged) {
                         firstBatchLogged = true
-                        Log.i(
+                        logger.i(
                             "TimelineView",
                             "缩略图首批发布: 距加载开始 ${now - loadStartElapsed}ms"
                         )
@@ -292,7 +295,7 @@ class ThumbnailLoader(
                 postThumbnailBatch(interval, batch.toList(), generation)
                 batch.clear()
             }
-            Log.i(
+            logger.i(
                 "TimelineView",
                 "缩略图加载完成: 解码=$decoded 张 耗时=${SystemClock.elapsedRealtime() - loadStartElapsed}ms " +
                     "轮次有效=${generation == thumbnailGeneration}"
@@ -322,7 +325,7 @@ class ThumbnailLoader(
             for ((timeMs, bitmap) in batch) {
                 thumbnailCache.put(interval, timeMs, bitmap)
             }
-            Log.i(
+            logger.i(
                 "TimelineView",
                 "缩略图批次入缓存: +${batch.size}张 缓存=${thumbnailCache.totalEntries}张/" +
                     "${thumbnailCache.totalBytes / 1024}KB"
@@ -377,7 +380,7 @@ class ThumbnailLoader(
                 scaled
             }
         } catch (e: OutOfMemoryError) {
-            Log.w("TimelineView", "缩略图解码 OOM，跳过 ${timeMs}ms 帧", e)
+            logger.w("TimelineView", "缩略图解码 OOM，跳过 ${timeMs}ms 帧", e)
             null
         }
     }
