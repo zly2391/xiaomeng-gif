@@ -9,9 +9,6 @@ import android.graphics.RectF
 import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.View
-import kotlin.math.abs
-import kotlin.math.max
-import kotlin.math.min
 
 class CropView @JvmOverloads constructor(
     context: Context,
@@ -83,23 +80,19 @@ class CropView @JvmOverloads constructor(
         style = Paint.Style.STROKE
     }
 
-    private var touchMode = TouchMode.NONE
-    private var lastTouchX = 0f
-    private var lastTouchY = 0f
-    private var initialCropRect = RectF()
-
     private val density = resources.displayMetrics.density
     private val cornerSize = 10f * density
-    private val cornerTouchArea = 24f * density
     private val cornerStrokeLength = 24f * density
     private val edgeHandleLength = 24f * density
-    private val minCropSize = 40f * density
 
-    private enum class TouchMode {
-        NONE, DRAG,
-        RESIZE_TOP_LEFT, RESIZE_TOP_RIGHT, RESIZE_BOTTOM_LEFT, RESIZE_BOTTOM_RIGHT,
-        RESIZE_TOP, RESIZE_BOTTOM, RESIZE_LEFT, RESIZE_RIGHT
-    }
+    // 触摸状态机：命中/几何/pointerId 跟踪全在纯逻辑层，
+    // 本 View 只做 MotionEvent 翻译与绘制（阶段5）
+    private val touchMachine = CropTouchStateMachine(
+        cornerTouchAreaPx = 24f * density,
+        minCropSizePx = 40f * density
+    )
+    private val cropBounds = CropBounds()
+    private val displayBounds = CropBounds()
 
     fun setVideoSize(width: Int, height: Int) {
         if (width <= 0 || height <= 0) return
@@ -354,233 +347,81 @@ class CropView @JvmOverloads constructor(
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        val x = event.x
-        val y = event.y
-
-        when (event.action) {
+        when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                touchMode = getTouchMode(x, y)
-                if (touchMode != TouchMode.NONE) {
-                    lastTouchX = x
-                    lastTouchY = y
-                    initialCropRect.set(cropRect)
-                    parent.requestDisallowInterceptTouchEvent(true)
+                cropBounds.set(cropRect.left, cropRect.top, cropRect.right, cropRect.bottom)
+                if (touchMachine.onDown(
+                        event.getPointerId(0), event.x, event.y, cropBounds
+                    )
+                ) {
+                    parent?.requestDisallowInterceptTouchEvent(true)
                     return true
                 }
             }
 
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                // 第二指不抢占活跃指，仅防 pointer 0 切换跳变
+                if (touchMachine.onPointerDown()) return true
+            }
+
             MotionEvent.ACTION_MOVE -> {
-                if (touchMode != TouchMode.NONE) {
-                    cropUserModified = true
-                    handleTouchMove(x - lastTouchX, y - lastTouchY)
-                    invalidate()
+                if (touchMachine.isActive) {
+                    val index = event.findPointerIndex(touchMachine.activePointerId)
+                    if (index >= 0) {
+                        displayBounds.set(
+                            videoDisplayRect.left, videoDisplayRect.top,
+                            videoDisplayRect.right, videoDisplayRect.bottom
+                        )
+                        val ratio = currentAspectRatio.ratio
+                        val result = touchMachine.onMove(
+                            x = event.getX(index),
+                            y = event.getY(index),
+                            display = displayBounds,
+                            ratio = ratio,
+                            fixedRatio = currentAspectRatio != AspectRatio.FREE && ratio > 0f
+                        )
+                        if (result != null) {
+                            cropUserModified = true
+                            cropRect.set(result.left, result.top, result.right, result.bottom)
+                            invalidate()
+                        }
+                    }
+                    return true
+                }
+            }
+
+            MotionEvent.ACTION_POINTER_UP -> {
+                if (touchMachine.isActive) {
+                    val remaining = (0 until event.pointerCount)
+                        .filter { it != event.actionIndex }
+                        .map {
+                            Triple(
+                                event.getPointerId(it),
+                                event.getX(it),
+                                event.getY(it)
+                            )
+                        }
+                    cropBounds.set(cropRect.left, cropRect.top, cropRect.right, cropRect.bottom)
+                    val continues = touchMachine.onPointerUp(
+                        upPointerId = event.getPointerId(event.actionIndex),
+                        remaining = remaining,
+                        currentCrop = cropBounds
+                    )
+                    if (!continues) {
+                        parent?.requestDisallowInterceptTouchEvent(false)
+                    }
                     return true
                 }
             }
 
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                touchMode = TouchMode.NONE
-                parent.requestDisallowInterceptTouchEvent(false)
+                if (touchMachine.onUpOrCancel()) {
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    return true
+                }
             }
         }
 
         return super.onTouchEvent(event)
-    }
-
-    private fun getTouchMode(x: Float, y: Float): TouchMode {
-        val area = cornerTouchArea
-        val left = cropRect.left
-        val top = cropRect.top
-        val right = cropRect.right
-        val bottom = cropRect.bottom
-        val inside = x >= left && x <= right && y >= top && y <= bottom
-        val isSmall = (right - left) <= area * 2f || (bottom - top) <= area * 2f
-
-        // 小框：内部优先 DRAG，避免整框被边带吞掉拖不动；
-        // 只有贴近角点（半个触摸区内）才按角拖动缩放
-        if (inside && isSmall) {
-            val cornerArea = area / 2f
-            if (abs(x - left) < cornerArea && abs(y - top) < cornerArea) return TouchMode.RESIZE_TOP_LEFT
-            if (abs(x - right) < cornerArea && abs(y - top) < cornerArea) return TouchMode.RESIZE_TOP_RIGHT
-            if (abs(x - left) < cornerArea && abs(y - bottom) < cornerArea) return TouchMode.RESIZE_BOTTOM_LEFT
-            if (abs(x - right) < cornerArea && abs(y - bottom) < cornerArea) return TouchMode.RESIZE_BOTTOM_RIGHT
-            return TouchMode.DRAG
-        }
-
-        if (abs(x - left) < area && abs(y - top) < area) return TouchMode.RESIZE_TOP_LEFT
-        if (abs(x - right) < area && abs(y - top) < area) return TouchMode.RESIZE_TOP_RIGHT
-        if (abs(x - left) < area && abs(y - bottom) < area) return TouchMode.RESIZE_BOTTOM_LEFT
-        if (abs(x - right) < area && abs(y - bottom) < area) return TouchMode.RESIZE_BOTTOM_RIGHT
-
-        // 边命中要求投影落在线段范围内，框外远处按下不再误触发 resize
-        if (abs(y - top) < area && x in left..right) return TouchMode.RESIZE_TOP
-        if (abs(y - bottom) < area && x in left..right) return TouchMode.RESIZE_BOTTOM
-        if (abs(x - left) < area && y in top..bottom) return TouchMode.RESIZE_LEFT
-        if (abs(x - right) < area && y in top..bottom) return TouchMode.RESIZE_RIGHT
-
-        if (inside) return TouchMode.DRAG
-
-        return TouchMode.NONE
-    }
-
-    private fun handleTouchMove(dx: Float, dy: Float) {
-        val minX = videoDisplayRect.left
-        val minY = videoDisplayRect.top
-        val maxX = videoDisplayRect.right
-        val maxY = videoDisplayRect.bottom
-        val ratio = currentAspectRatio.ratio
-        val fixedRatio = currentAspectRatio != AspectRatio.FREE && ratio > 0f
-        val init = initialCropRect
-
-        // 定比时先算锚点到视频边界允许的最大合法尺寸，再按锚点定位，
-        // 贴边时整体缩小而不是逐坐标 coerce 破坏比例
-        fun cornerResize(anchorX: Float, anchorY: Float, desiredWidth: Float, growLeft: Boolean, growUp: Boolean) {
-            val maxWidthByX = if (growLeft) anchorX - minX else maxX - anchorX
-            val maxHeightByY = if (growUp) anchorY - minY else maxY - anchorY
-            val maxWidth = max(0f, min(maxWidthByX, maxHeightByY * ratio))
-            val minWidth = max(minCropSize, minCropSize * ratio)
-            val width = desiredWidth.coerceIn(min(minWidth, maxWidth), maxWidth)
-            val height = width / ratio
-            cropRect.left = if (growLeft) anchorX - width else anchorX
-            cropRect.right = if (growLeft) anchorX else anchorX + width
-            cropRect.top = if (growUp) anchorY - height else anchorY
-            cropRect.bottom = if (growUp) anchorY else anchorY + height
-        }
-
-        when (touchMode) {
-            TouchMode.DRAG -> {
-                var newLeft = init.left + dx
-                var newTop = init.top + dy
-                newLeft = max(minX, min(newLeft, maxX - init.width()))
-                newTop = max(minY, min(newTop, maxY - init.height()))
-                cropRect.set(newLeft, newTop, newLeft + init.width(), newTop + init.height())
-            }
-
-            TouchMode.RESIZE_TOP_LEFT -> {
-                if (fixedRatio) {
-                    cornerResize(init.right, init.bottom, init.right - (init.left + dx), growLeft = true, growUp = true)
-                } else {
-                    cropRect.left = max(minX, min(init.left + dx, init.right - minCropSize))
-                    cropRect.top = max(minY, min(init.top + dy, init.bottom - minCropSize))
-                    cropRect.right = init.right
-                    cropRect.bottom = init.bottom
-                }
-            }
-
-            TouchMode.RESIZE_TOP_RIGHT -> {
-                if (fixedRatio) {
-                    cornerResize(init.left, init.bottom, (init.right + dx) - init.left, growLeft = false, growUp = true)
-                } else {
-                    cropRect.right = min(maxX, max(init.right + dx, init.left + minCropSize))
-                    cropRect.top = max(minY, min(init.top + dy, init.bottom - minCropSize))
-                    cropRect.left = init.left
-                    cropRect.bottom = init.bottom
-                }
-            }
-
-            TouchMode.RESIZE_BOTTOM_LEFT -> {
-                if (fixedRatio) {
-                    cornerResize(init.right, init.top, init.right - (init.left + dx), growLeft = true, growUp = false)
-                } else {
-                    cropRect.left = max(minX, min(init.left + dx, init.right - minCropSize))
-                    cropRect.bottom = min(maxY, max(init.bottom + dy, init.top + minCropSize))
-                    cropRect.right = init.right
-                    cropRect.top = init.top
-                }
-            }
-
-            TouchMode.RESIZE_BOTTOM_RIGHT -> {
-                if (fixedRatio) {
-                    cornerResize(init.left, init.top, (init.right + dx) - init.left, growLeft = false, growUp = false)
-                } else {
-                    cropRect.right = min(maxX, max(init.right + dx, init.left + minCropSize))
-                    cropRect.bottom = min(maxY, max(init.bottom + dy, init.top + minCropSize))
-                    cropRect.left = init.left
-                    cropRect.top = init.top
-                }
-            }
-
-            TouchMode.RESIZE_TOP -> {
-                if (fixedRatio) {
-                    val maxHeight = max(0f, min(init.bottom - minY, (maxX - minX) / ratio))
-                    val minHeight = max(minCropSize, minCropSize / ratio)
-                    val height = (init.bottom - (init.top + dy))
-                        .coerceIn(min(minHeight, maxHeight), maxHeight)
-                    val width = height * ratio
-                    val centerX = (init.left + init.right) / 2f
-                    cropRect.left = (centerX - width / 2f).coerceIn(minX, max(minX, maxX - width))
-                    cropRect.right = cropRect.left + width
-                    cropRect.bottom = init.bottom
-                    cropRect.top = init.bottom - height
-                } else {
-                    cropRect.top = max(minY, min(init.top + dy, init.bottom - minCropSize))
-                    cropRect.left = init.left
-                    cropRect.right = init.right
-                    cropRect.bottom = init.bottom
-                }
-            }
-
-            TouchMode.RESIZE_BOTTOM -> {
-                if (fixedRatio) {
-                    val maxHeight = max(0f, min(maxY - init.top, (maxX - minX) / ratio))
-                    val minHeight = max(minCropSize, minCropSize / ratio)
-                    val height = ((init.bottom + dy) - init.top)
-                        .coerceIn(min(minHeight, maxHeight), maxHeight)
-                    val width = height * ratio
-                    val centerX = (init.left + init.right) / 2f
-                    cropRect.left = (centerX - width / 2f).coerceIn(minX, max(minX, maxX - width))
-                    cropRect.right = cropRect.left + width
-                    cropRect.top = init.top
-                    cropRect.bottom = init.top + height
-                } else {
-                    cropRect.bottom = min(maxY, max(init.bottom + dy, init.top + minCropSize))
-                    cropRect.left = init.left
-                    cropRect.right = init.right
-                    cropRect.top = init.top
-                }
-            }
-
-            TouchMode.RESIZE_LEFT -> {
-                if (fixedRatio) {
-                    val maxWidth = max(0f, min(init.right - minX, (maxY - minY) * ratio))
-                    val minWidth = max(minCropSize, minCropSize * ratio)
-                    val width = (init.right - (init.left + dx))
-                        .coerceIn(min(minWidth, maxWidth), maxWidth)
-                    val height = width / ratio
-                    val centerY = (init.top + init.bottom) / 2f
-                    cropRect.top = (centerY - height / 2f).coerceIn(minY, max(minY, maxY - height))
-                    cropRect.bottom = cropRect.top + height
-                    cropRect.right = init.right
-                    cropRect.left = init.right - width
-                } else {
-                    cropRect.left = max(minX, min(init.left + dx, init.right - minCropSize))
-                    cropRect.top = init.top
-                    cropRect.bottom = init.bottom
-                    cropRect.right = init.right
-                }
-            }
-
-            TouchMode.RESIZE_RIGHT -> {
-                if (fixedRatio) {
-                    val maxWidth = max(0f, min(maxX - init.left, (maxY - minY) * ratio))
-                    val minWidth = max(minCropSize, minCropSize * ratio)
-                    val width = ((init.right + dx) - init.left)
-                        .coerceIn(min(minWidth, maxWidth), maxWidth)
-                    val height = width / ratio
-                    val centerY = (init.top + init.bottom) / 2f
-                    cropRect.top = (centerY - height / 2f).coerceIn(minY, max(minY, maxY - height))
-                    cropRect.bottom = cropRect.top + height
-                    cropRect.left = init.left
-                    cropRect.right = init.left + width
-                } else {
-                    cropRect.right = min(maxX, max(init.right + dx, init.left + minCropSize))
-                    cropRect.top = init.top
-                    cropRect.bottom = init.bottom
-                    cropRect.left = init.left
-                }
-            }
-
-            TouchMode.NONE -> {}
-        }
     }
 }
