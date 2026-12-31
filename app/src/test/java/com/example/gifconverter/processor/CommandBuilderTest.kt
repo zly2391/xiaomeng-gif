@@ -29,7 +29,7 @@ class CommandBuilderTest {
 
     @Test
     fun singleSegmentDefaultConfigExactCommand() {
-        val command = MediaProcessor.buildFrameExtractCommandArray(
+        val command = FfmpegCommandBuilder.buildFrameExtractCommandArray(
             ffmpeg, input, listOf(TimeRange(1_000, 6_000)),
             AppConfig.FFmpegConfig(), outputWidth = 480
         )
@@ -50,7 +50,7 @@ class CommandBuilderTest {
     @Test
     fun singleSegmentFromZeroWithCustomThreadsAndFps() {
         val config = AppConfig.FFmpegConfig(fps = 24, threads = 8)
-        val command = MediaProcessor.buildFrameExtractCommandArray(
+        val command = FfmpegCommandBuilder.buildFrameExtractCommandArray(
             ffmpeg, input, listOf(TimeRange(0, 2_500)), config, outputWidth = 640
         )
         assertEquals("0.000", command[command.indexOf("-ss") + 1])
@@ -64,18 +64,18 @@ class CommandBuilderTest {
 
     @Test
     fun formatSecondsUsesMillisPrecisionAndUsLocale() {
-        assertEquals("0.000", MediaProcessor.formatSeconds(0))
-        assertEquals("0.001", MediaProcessor.formatSeconds(1))
-        assertEquals("1.500", MediaProcessor.formatSeconds(1_500))
-        assertEquals("61.234", MediaProcessor.formatSeconds(61_234))
-        assertEquals("3600.000", MediaProcessor.formatSeconds(3_600_000))
+        assertEquals("0.000", FfmpegCommandBuilder.formatSeconds(0))
+        assertEquals("0.001", FfmpegCommandBuilder.formatSeconds(1))
+        assertEquals("1.500", FfmpegCommandBuilder.formatSeconds(1_500))
+        assertEquals("61.234", FfmpegCommandBuilder.formatSeconds(61_234))
+        assertEquals("3600.000", FfmpegCommandBuilder.formatSeconds(3_600_000))
     }
 
     @Test
     fun emptySegmentsThrowsAsPrecondition() {
         // 特征测试：入口 convertWithPipe 已拦截空片段，构造层以 first() 抛错为前提
         assertThrows(NoSuchElementException::class.java) {
-            MediaProcessor.buildFrameExtractCommandArray(
+            FfmpegCommandBuilder.buildFrameExtractCommandArray(
                 ffmpeg, input, emptyList(), AppConfig.FFmpegConfig(), outputWidth = 480
             )
         }
@@ -85,7 +85,7 @@ class CommandBuilderTest {
 
     @Test
     fun multiSegmentTrimConcatExactCommand() {
-        val command = MediaProcessor.buildFrameExtractCommandArray(
+        val command = FfmpegCommandBuilder.buildFrameExtractCommandArray(
             ffmpeg, input,
             listOf(TimeRange(10_000, 15_000), TimeRange(20_000, 23_000)),
             AppConfig.FFmpegConfig(), outputWidth = 480
@@ -113,7 +113,7 @@ class CommandBuilderTest {
 
     @Test
     fun multiSegmentThreeSegmentsConcatCountAndRelativeTimes() {
-        val command = MediaProcessor.buildFrameExtractCommandArray(
+        val command = FfmpegCommandBuilder.buildFrameExtractCommandArray(
             ffmpeg, input,
             listOf(
                 TimeRange(5_000, 7_000),
@@ -141,7 +141,7 @@ class CommandBuilderTest {
     @Test
     fun textOverlaySingleSegmentExactCommand() {
         val text = TextOverlayConfig(text = "你好", posX = 0.5f, posY = 0.92f)
-        val command = MediaProcessor.buildFrameExtractCommandArray(
+        val command = FfmpegCommandBuilder.buildFrameExtractCommandArray(
             ffmpeg, input, listOf(TimeRange(0, 4_000)),
             AppConfig.FFmpegConfig(), outputWidth = 480,
             textOverlay = text, textPngPath = "/data/cache/text.png"
@@ -167,7 +167,7 @@ class CommandBuilderTest {
     @Test
     fun textOverlayMultiSegmentAfterConcat() {
         val text = TextOverlayConfig(text = "标题", posX = 0f, posY = 0f)
-        val command = MediaProcessor.buildFrameExtractCommandArray(
+        val command = FfmpegCommandBuilder.buildFrameExtractCommandArray(
             ffmpeg, input,
             listOf(TimeRange(0, 3_000), TimeRange(8_000, 11_000)),
             AppConfig.FFmpegConfig(), outputWidth = 480,
@@ -191,7 +191,7 @@ class CommandBuilderTest {
     @Test
     fun textOverlayDownsampledPngUpscaledBeforeOverlay() {
         val text = TextOverlayConfig(text = "大字长文")
-        val command = MediaProcessor.buildFrameExtractCommandArray(
+        val command = FfmpegCommandBuilder.buildFrameExtractCommandArray(
             ffmpeg, input, listOf(TimeRange(0, 4_000)),
             AppConfig.FFmpegConfig(), outputWidth = 4096,
             textOverlay = text, textPngPath = "/data/cache/text.png",
@@ -208,7 +208,7 @@ class CommandBuilderTest {
     @Test
     fun textOverlayUpscaleAtOrBelowThresholdSkipsScale() {
         val text = TextOverlayConfig(text = "字")
-        val command = MediaProcessor.buildFrameExtractCommandArray(
+        val command = FfmpegCommandBuilder.buildFrameExtractCommandArray(
             ffmpeg, input, listOf(TimeRange(0, 4_000)),
             AppConfig.FFmpegConfig(), outputWidth = 480,
             textOverlay = text, textPngPath = "/data/cache/text.png",
@@ -222,7 +222,7 @@ class CommandBuilderTest {
     @Test
     fun textOverlayWithoutPngPathFallsBackToPlainVf() {
         val text = TextOverlayConfig(text = "字")
-        val command = MediaProcessor.buildFrameExtractCommandArray(
+        val command = FfmpegCommandBuilder.buildFrameExtractCommandArray(
             ffmpeg, input, listOf(TimeRange(0, 4_000)),
             AppConfig.FFmpegConfig(), outputWidth = 480,
             textOverlay = text, textPngPath = null
@@ -243,7 +243,7 @@ class CommandBuilderTest {
                 "setsar=1:1",
                 "gradfun=1.20:10"
             ),
-            MediaProcessor.buildBaseFilters(AppConfig.FFmpegConfig(), 480)
+            FfmpegCommandBuilder.buildBaseFilters(AppConfig.FFmpegConfig(), 480)
         )
     }
 
@@ -276,7 +276,7 @@ class CommandBuilderTest {
                 "deband=1thr=0.5000:2thr=0.5000:3thr=0.5000:4thr=0.5000:range=64:grain=100",
                 "gradfun=2.50:16"
             ),
-            MediaProcessor.buildBaseFilters(config, 480)
+            FfmpegCommandBuilder.buildBaseFilters(config, 480)
         )
     }
 
@@ -288,7 +288,7 @@ class CommandBuilderTest {
                 gradfun = false
             )
         )
-        val filters = MediaProcessor.buildBaseFilters(config, 480)
+        val filters = FfmpegCommandBuilder.buildBaseFilters(config, 480)
         assertEquals(
             listOf(
                 "fps=15:round=near",
@@ -305,7 +305,7 @@ class CommandBuilderTest {
         val config = AppConfig.FFmpegConfig(
             filters = AppConfig.FFmpegConfig.FilterConfig(gradfun = false)
         )
-        assertEquals(3, MediaProcessor.buildBaseFilters(config, 480).size)
+        assertEquals(3, FfmpegCommandBuilder.buildBaseFilters(config, 480).size)
     }
 
     @Test
@@ -324,12 +324,12 @@ class CommandBuilderTest {
             AppConfig.FFmpegConfig.AspectRatio.AUTO to ""
         )
         for ((ratio, filter) in expected) {
-            assertEquals(ratio.name, filter, MediaProcessor.buildCropFilter(ratio))
+            assertEquals(ratio.name, filter, FfmpegCommandBuilder.buildCropFilter(ratio))
         }
         // AUTO 时基础链不含 crop；非 AUTO 时 crop 在 fps 之前
-        val auto = MediaProcessor.buildBaseFilters(AppConfig.FFmpegConfig(), 480)
+        val auto = FfmpegCommandBuilder.buildBaseFilters(AppConfig.FFmpegConfig(), 480)
         assertFalse(auto.any { it.startsWith("crop=") })
-        val cropped = MediaProcessor.buildBaseFilters(
+        val cropped = FfmpegCommandBuilder.buildBaseFilters(
             AppConfig.FFmpegConfig(
                 aspectRatio = AppConfig.FFmpegConfig.AspectRatio.RATIO_1_1
             ), 480
@@ -346,9 +346,9 @@ class CommandBuilderTest {
         )
         val expected = "crop=w=floor(iw*0.800000/2)*2:h=floor(ih*0.600000/2)*2:" +
             "x=floor(iw*0.100000):y=floor(ih*0.200000)"
-        assertEquals(expected, MediaProcessor.buildUserCropFilter(config))
+        assertEquals(expected, FfmpegCommandBuilder.buildUserCropFilter(config))
         // 用户裁剪框优先，宽高比裁剪不再叠加
-        val filters = MediaProcessor.buildBaseFilters(config, 480)
+        val filters = FfmpegCommandBuilder.buildBaseFilters(config, 480)
         assertEquals(expected, filters[0])
         assertEquals(1, filters.count { it.startsWith("crop=") })
     }
@@ -358,19 +358,19 @@ class CommandBuilderTest {
         // 全幅裁剪框等价于不裁
         assertEquals(
             "",
-            MediaProcessor.buildUserCropFilter(AppConfig.FFmpegConfig())
+            FfmpegCommandBuilder.buildUserCropFilter(AppConfig.FFmpegConfig())
         )
         // 顺序颠倒（入口校验本应拦截）构造层防御性返回空，不拼非法滤镜
         assertEquals(
             "",
-            MediaProcessor.buildUserCropFilter(
+            FfmpegCommandBuilder.buildUserCropFilter(
                 AppConfig.FFmpegConfig(cropLeft = 0.8f, cropRight = 0.2f)
             )
         )
         // 超出 0..1 先钳制再判定：钳后仍是全幅
         assertEquals(
             "",
-            MediaProcessor.buildUserCropFilter(
+            FfmpegCommandBuilder.buildUserCropFilter(
                 AppConfig.FFmpegConfig(
                     cropLeft = -0.5f, cropTop = -1f, cropRight = 1.5f, cropBottom = 2f
                 )
@@ -416,7 +416,7 @@ class CommandBuilderTest {
         for ((algorithm, filter) in expected) {
             assertEquals(
                 algorithm.name, filter,
-                MediaProcessor.buildScaleFilter(
+                FfmpegCommandBuilder.buildScaleFilter(
                     AppConfig.FFmpegConfig(scaleAlgorithm = algorithm), 480
                 )
             )
@@ -432,13 +432,13 @@ class CommandBuilderTest {
             AppConfig.FFmpegConfig.ZscaleDither.ERROR_DIFFUSION to "dither=error_diffusion"
         )
         for ((dither, part) in expected) {
-            val filter = MediaProcessor.buildScaleFilter(
+            val filter = FfmpegCommandBuilder.buildScaleFilter(
                 AppConfig.FFmpegConfig(zscaleDither = dither), 480
             )
             assertTrue(dither.name, filter.contains(":$part:"))
         }
         // swscale 档抖动设置不生效，串里不出现 dither
-        val swscale = MediaProcessor.buildScaleFilter(
+        val swscale = FfmpegCommandBuilder.buildScaleFilter(
             AppConfig.FFmpegConfig(
                 scaleAlgorithm = AppConfig.FFmpegConfig.ScaleAlgorithm.LANCZOS,
                 zscaleDither = AppConfig.FFmpegConfig.ZscaleDither.ERROR_DIFFUSION
@@ -454,10 +454,10 @@ class CommandBuilderTest {
         gifskiConfig: AppConfig.GifskiConfig,
         outputWidth: Int
     ): Pair<List<String>, List<String>> {
-        val ffmpegCommand = MediaProcessor.buildFrameExtractCommandArray(
+        val ffmpegCommand = FfmpegCommandBuilder.buildFrameExtractCommandArray(
             ffmpeg, input, listOf(TimeRange(0, 5_000)), ffmpegConfig, outputWidth
         )
-        val gifskiCommand = MediaProcessor.buildGifskiCommandArray(
+        val gifskiCommand = FfmpegCommandBuilder.buildGifskiCommandArray(
             gifski, "/data/cache/out.gif", gifskiConfig, ffmpegConfig, outputWidth
         )
         return ffmpegCommand to gifskiCommand
@@ -576,7 +576,7 @@ class CommandBuilderTest {
                 "--repeat", "0", "--fps", "15", "--width", "480",
                 "--output", "/data/cache/out.gif", "-"
             ),
-            MediaProcessor.buildGifskiCommandArray(
+            FfmpegCommandBuilder.buildGifskiCommandArray(
                 gifski, "/data/cache/out.gif",
                 AppConfig.GifskiConfig(), AppConfig.FFmpegConfig(), 480
             )
@@ -585,7 +585,7 @@ class CommandBuilderTest {
 
     @Test
     fun gifskiFastLossyAndRepeatOrder() {
-        val command = MediaProcessor.buildGifskiCommandArray(
+        val command = FfmpegCommandBuilder.buildGifskiCommandArray(
             gifski, "/data/cache/out.gif",
             AppConfig.GifskiConfig(
                 quality = 80, motionQuality = 60, repeat = 3,
@@ -606,14 +606,14 @@ class CommandBuilderTest {
 
     @Test
     fun gifskiSpeedScalesOutputFpsWithTwoDecimals() {
-        val command = MediaProcessor.buildGifskiCommandArray(
+        val command = FfmpegCommandBuilder.buildGifskiCommandArray(
             gifski, "/data/cache/out.gif",
             AppConfig.GifskiConfig(speed = 1.5f),
             AppConfig.FFmpegConfig(fps = 15), 480
         )
         assertEquals("22.50", command[command.indexOf("--fps") + 1])
         // 整数结果不带小数
-        val integral = MediaProcessor.buildGifskiCommandArray(
+        val integral = FfmpegCommandBuilder.buildGifskiCommandArray(
             gifski, "/data/cache/out.gif",
             AppConfig.GifskiConfig(speed = 2f),
             AppConfig.FFmpegConfig(fps = 15), 480
@@ -624,13 +624,13 @@ class CommandBuilderTest {
     @Test
     fun gifskiFpsClampedToGifLimits() {
         // 入口校验本应拦截 fps×speed>50，构造层仍钳到 50 兜底（特征测试）
-        val tooFast = MediaProcessor.buildGifskiCommandArray(
+        val tooFast = FfmpegCommandBuilder.buildGifskiCommandArray(
             gifski, "/data/cache/out.gif",
             AppConfig.GifskiConfig(speed = 3f),
             AppConfig.FFmpegConfig(fps = 24), 480
         )
         assertEquals("50", tooFast[tooFast.indexOf("--fps") + 1])
-        val tooSlow = MediaProcessor.buildGifskiCommandArray(
+        val tooSlow = FfmpegCommandBuilder.buildGifskiCommandArray(
             gifski, "/data/cache/out.gif",
             AppConfig.GifskiConfig(speed = 0.1f),
             AppConfig.FFmpegConfig(fps = 1), 480
@@ -641,7 +641,7 @@ class CommandBuilderTest {
     @Test
     fun gifskiWidthMatchesFfmpegEffectiveWidth() {
         // 两边共用生效宽度，绕开 gifski 默认 800 上限且不静默截断
-        val command = MediaProcessor.buildGifskiCommandArray(
+        val command = FfmpegCommandBuilder.buildGifskiCommandArray(
             gifski, "/data/cache/out.gif",
             AppConfig.GifskiConfig(), AppConfig.FFmpegConfig(), 4096
         )
