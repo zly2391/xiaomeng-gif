@@ -476,7 +476,8 @@ data class AppConfig(
             if (userCropActive) {
                 val w = (sourceWidth * (cropRight - cropLeft)).toInt() and 1.inv()
                 val h = (sourceHeight * (cropBottom - cropTop)).toInt() and 1.inv()
-                return w.coerceAtLeast(0) to h.coerceAtLeast(0)
+                // 极小裁剪框可见尺寸至少 2（与 crop 滤镜 max(2,...) 同口径，G2b）
+                return w.coerceAtLeast(2) to h.coerceAtLeast(2)
             }
             val ratio = when (config.aspectRatio) {
                 FFmpegConfig.AspectRatio.RATIO_16_9 -> 16f / 9f
@@ -488,7 +489,7 @@ data class AppConfig(
             }
             val w = minOf(sourceWidth.toFloat(), sourceHeight * ratio).toInt()
             val h = minOf(sourceHeight.toFloat(), sourceWidth / ratio).toInt()
-            return w.coerceAtLeast(0) to h.coerceAtLeast(0)
+            return w.coerceAtLeast(2) to h.coerceAtLeast(2)
         }
 
         /**

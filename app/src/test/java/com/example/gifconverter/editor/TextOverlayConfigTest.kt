@@ -46,8 +46,9 @@ class TextOverlayConfigTest {
         val cfg = TextOverlayConfig(text = "a", sizePercent = 6f)
         assertEquals(28.8f, cfg.fontSizePx(480), 0.01f)
         assertEquals(57.6f, cfg.fontSizePx(960), 0.01f)
-        // 极小输出宽保底 8px
-        assertEquals(8f, cfg.fontSizePx(100), 0f)
+        // 严格按比例（阶段6 G23 去 8px 下限，预览/导出比例一致）
+        assertEquals(6f, cfg.fontSizePx(100), 0.01f)
+        assertEquals(1f, cfg.fontSizePx(10), 0f)
     }
 
     @Test
@@ -271,4 +272,17 @@ class TextOverlayConfigTest {
         assertEquals(640, TextOverlayConfig.budgetedRenderWidth(640, 0, 100))
         assertEquals(0, TextOverlayConfig.budgetedRenderWidth(0, 100, 100))
     }
+
+    @Test
+    fun fontScaleForBlockHeightCapsAt92Percent() {
+        // 未超限不缩；超限按 cap/height 缩；非法入参不缩（G23）
+        assertEquals(1f, TextOverlayConfig.fontScaleForBlockHeight(500, 1000), 0f)
+        assertEquals(1f, TextOverlayConfig.fontScaleForBlockHeight(920, 1000), 0f)
+        assertEquals(
+            0.46f, TextOverlayConfig.fontScaleForBlockHeight(2000, 1000), 0.001f
+        )
+        assertEquals(1f, TextOverlayConfig.fontScaleForBlockHeight(2000, 0), 0f)
+        assertEquals(1f, TextOverlayConfig.fontScaleForBlockHeight(0, 1000), 0f)
+    }
+
 }

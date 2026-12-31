@@ -27,6 +27,26 @@ class Logger private constructor(private val context: Context) {
         @Volatile
         private var instance: Logger? = null
         
+        /**
+         * 子进程 stderr 尾部诊断脱敏（纯函数，阶段6 G12）：失败时
+         * 以 WARN 落盘供 release 诊断（旧版只记 DEBUG、release 被丢，
+         * 失败无从排查），但先去掉绝对路径与 content:// URI 防隐私
+         * 泄露，并截断到尾部 [maxChars] 字符。
+         */
+        fun sanitizeDiagnostic(text: String, maxChars: Int = 2000): String {
+            val withoutUris = text.replace(
+                Regex("content://\\S+"), "content://<uri>"
+            )
+            val withoutPaths = withoutUris.replace(
+                Regex("(/[^\\s:'\"()\\[\\]]+)+"), "<path>"
+            )
+            return if (withoutPaths.length <= maxChars) {
+                withoutPaths
+            } else {
+                "…" + withoutPaths.takeLast(maxChars)
+            }
+        }
+
         fun getInstance(context: Context): Logger {
             return instance ?: synchronized(this) {
                 instance ?: Logger(context.applicationContext).also { instance = it }

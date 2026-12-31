@@ -153,7 +153,10 @@ class VideoClipManager {
         redoData: LongArray?
     ): Boolean {
         if (durationMs <= 0 || segmentTimes == null ||
-            segmentTimes.size < 2 || segmentTimes.size % 2 != 0
+            segmentTimes.size < 2 || segmentTimes.size % 2 != 0 ||
+            // 恢复路径同样钳片段上限（阶段6 G20b）：split 有 64 上限，
+            // 恢复数据超限（异常/旧数据）直接拒绝，调用方回退初始片段
+            segmentTimes.size / 2 > MAX_SEGMENTS
         ) {
             return false
         }

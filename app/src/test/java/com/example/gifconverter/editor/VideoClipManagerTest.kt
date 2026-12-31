@@ -376,4 +376,24 @@ class VideoClipManagerTest {
             VideoClipManager.MAX_UNDO_STEPS * 10, m.encodeUndoStack().size
         )
     }
+
+    @Test
+    fun restoreStateRejectsOverSegmentLimit() {
+        // 恢复片段数超 64 上限直接拒绝（G20b），调用方回退初始片段
+        val m = VideoClipManager()
+        val times = LongArray((VideoClipManager.MAX_SEGMENTS + 1) * 2) { i ->
+            (i / 2) * 2000L + (i % 2) * 1000L
+        }
+        assertFalse(
+            m.restoreState(1_000_000L, times, 0, 0L, 1_000_000L, null, null)
+        )
+        val atLimit = LongArray(VideoClipManager.MAX_SEGMENTS * 2) { i ->
+            (i / 2) * 2000L + (i % 2) * 1000L
+        }
+        assertTrue(
+            m.restoreState(1_000_000L, atLimit, 0, 0L, 1_000_000L, null, null)
+        )
+        assertEquals(VideoClipManager.MAX_SEGMENTS, m.getSegments().size)
+    }
+
 }

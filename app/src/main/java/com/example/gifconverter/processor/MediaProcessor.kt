@@ -310,7 +310,8 @@ class MediaProcessor(
                 // 极端大字长文时渲染侧按像素预算降采样，返回放大倍率，
                 // FFmpeg scale 放大回原尺寸，overlay 定位比例不变
                 val upscale = TextOverlayRenderer.renderPng(
-                    activeText, widthResolution.effectiveWidth, png
+                    activeText, widthResolution.effectiveWidth, png,
+                    frameHeight = outputHeight
                 ) ?: throw VideoConverter.ConversionException(
                     "文字渲染失败",
                     ConversionStage.PREPARATION
@@ -574,8 +575,9 @@ class MediaProcessor(
                 val outputStream = gifski.outputStream
                 while (inputStream.read(buffer).also { bytesRead = it } != -1) {
                     lastActivityNanos.set(System.nanoTime())
+                    // 不逐块 flush（阶段6 S6）：管道流无缓冲层，
+                    // flush 只多一次系统调用；关闭时 safeClose 保证送完
                     outputStream.write(buffer, 0, bytesRead)
-                    outputStream.flush()
                 }
             } catch (e: IOException) {
                 // gifski 先退出/被取消时写管道会 broken pipe，属预期路径
@@ -651,12 +653,28 @@ class MediaProcessor(
         // 等待期间被取消时进程退出码非零，这里先还原为取消语义
         throwIfCancelled(callerJob)
 
-        // 子进程原始输出可能含容器元数据，只记 DEBUG
+        // 子进程原始输出可能含容器元数据，成功时只记 DEBUG；
+        // 失败时尾部脱敏后记 WARN（阶段6 G12），release 日志也能
+        // 排查失败原因（旧版 release 全丢、只剩退出码）
         if (ffmpegErrorTail.isNotEmpty()) {
             logger.ffmpegOutput(ffmpegErrorTail.snapshot())
+            if (ffmpegExitCode != 0) {
+                logger.w(
+                    "MediaProcessor",
+                    "FFmpeg stderr 尾部（脱敏）: " +
+                        Logger.sanitizeDiagnostic(ffmpegErrorTail.snapshot())
+                )
+            }
         }
         if (gifskiErrorTail.isNotEmpty()) {
             logger.d("MediaProcessor", "Gifski stderr: ${gifskiErrorTail.snapshot()}")
+            if (gifskiExitCode != 0) {
+                logger.w(
+                    "MediaProcessor",
+                    "Gifski stderr 尾部（脱敏）: " +
+                        Logger.sanitizeDiagnostic(gifskiErrorTail.snapshot())
+                )
+            }
         }
         if (gifskiOutputTail.isNotEmpty()) {
             logger.d("MediaProcessor", "Gifski stdout: ${gifskiOutputTail.snapshot()}")

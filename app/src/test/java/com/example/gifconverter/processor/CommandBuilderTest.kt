@@ -369,7 +369,7 @@ class CommandBuilderTest {
             cropLeft = 0.1f, cropTop = 0.2f, cropRight = 0.9f, cropBottom = 0.8f
         )
         val expected = "crop=w=max(2\\,floor(iw*0.800000/2)*2):h=max(2\\,floor(ih*0.600000/2)*2):" +
-            "x=floor(iw*0.100000):y=floor(ih*0.200000)"
+            "x=min(floor(iw*0.100000)\\,max(0\\,iw-2)):y=min(floor(ih*0.200000)\\,max(0\\,ih-2))"
         assertEquals(expected, FfmpegCommandBuilder.buildUserCropFilter(config))
         // 用户裁剪框优先，宽高比裁剪不再叠加
         val filters = FfmpegCommandBuilder.buildBaseFilters(config, 480)
@@ -739,4 +739,18 @@ class CommandBuilderTest {
         assertTrue(graph.contains("[15:V]setpts=PTS-STARTPTS"))
         assertFalse(graph.contains("trim="))
     }
+
+    @Test
+    fun userCropXYClampedToFrameMinus2() {
+        // 极小裁剪框贴右下边：x/y 表达式必须钳到 iw-2/ih-2（G2b）
+        val filter = FfmpegCommandBuilder.buildUserCropFilter(
+            AppConfig.FFmpegConfig(
+                cropLeft = 0.999f, cropTop = 0.999f,
+                cropRight = 1f, cropBottom = 1f
+            )
+        )
+        assertTrue(filter.contains("x=min(floor(iw*0.999000)\\,max(0\\,iw-2))"))
+        assertTrue(filter.contains("y=min(floor(ih*0.999000)\\,max(0\\,ih-2))"))
+    }
+
 }

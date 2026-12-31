@@ -805,4 +805,18 @@ class AppConfigTest {
         assertEquals(3, decoded.ffmpeg.filters.sharpen!!.lumaSizeX)
         assertTrue(decoded.isValid())
     }
+
+    @Test
+    fun visibleSourceSizeAtLeast2ForTinyCrop() {
+        // 极小裁剪框可见尺寸至少 2，不再返回 0（G2b）
+        val visible = AppConfig.visibleSourceSize(
+            AppConfig.FFmpegConfig(
+                cropLeft = 0.999f, cropTop = 0.999f,
+                cropRight = 1f, cropBottom = 1f
+            ),
+            1280, 720
+        )
+        assertEquals(2 to 2, visible)
+    }
+
 }

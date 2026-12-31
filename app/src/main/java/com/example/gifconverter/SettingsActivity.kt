@@ -122,17 +122,10 @@ class SettingsActivity : AppCompatActivity() {
         if (uri.scheme == "content") {
             val docId = android.provider.DocumentsContract.getTreeDocumentId(uri)
             if (docId != null) {
-                if (docId.startsWith("raw:")) {
-                    return docId.substring(4)
-                }
-                if (docId.startsWith("primary:")) {
-                    val path = docId.substring(8)
-                    return "${android.os.Environment.getExternalStorageDirectory().absolutePath}/$path"
-                }
-                val split = docId.split(":")
-                if (split.size >= 2 && split[0] == "primary") {
-                    return "${android.os.Environment.getExternalStorageDirectory().absolutePath}/${split[1]}"
-                }
+                return docIdToDisplayPath(
+                    docId,
+                    android.os.Environment.getExternalStorageDirectory().absolutePath
+                )
             }
         }
         if (uri.scheme == "file") {
@@ -938,5 +931,28 @@ AndroidX / Jetpack、Media3 (ExoPlayer) 1.11.2、Material Components 1.14.0、Ko
 源码：https://github.com/androidx/media 、https://github.com/JetBrains/kotlin
 
 各组件的完整许可文本与源码获取方式亦见仓库 README 的「开源许可」一节。"""
+    }
+}
+
+/**
+ * SAF 文档 id 转展示路径（纯函数，阶段6 G43c）：只按第一个冒号
+ * 切分（split limit=2），路径段内含冒号不再被截断（旧 split(":")
+ * 取 [1] 会丢掉后续段）；primary 卷拼外部存储根，其他卷按
+ * /storage/<卷>/<路径> 展示，raw: 直接取真实路径。
+ */
+internal fun docIdToDisplayPath(docId: String, externalStorageRoot: String): String {
+    if (docId.startsWith("raw:")) {
+        return docId.substring(4)
+    }
+    val parts = docId.split(":", limit = 2)
+    if (parts.size < 2) return ""
+    val volume = parts[0]
+    val path = parts[1]
+    return when {
+        volume == "primary" ->
+            if (path.isEmpty()) externalStorageRoot
+            else "$externalStorageRoot/$path"
+        volume.isEmpty() -> ""
+        else -> if (path.isEmpty()) "/storage/$volume" else "/storage/$volume/$path"
     }
 }

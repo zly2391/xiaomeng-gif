@@ -125,6 +125,18 @@ class FrameTable {
     companion object {
         const val MAX_FRAME_SAMPLES = 120_000
 
+        /** 播放帧率判定（纯函数）：帧数推导优先，捕获帧率仅 <=60 采信。 */
+        fun resolveFrameRate(
+            frameCountRate: Float?,
+            captureRate: Float?
+        ): Float? = when {
+            frameCountRate != null && frameCountRate.isFinite() &&
+                frameCountRate > 0f -> frameCountRate
+            captureRate != null && captureRate.isFinite() &&
+                captureRate > 0f && captureRate <= 60f -> captureRate
+            else -> null
+        }
+
         /**
          * 阻塞探测时长与帧率（IO 线程调用）：时长读不到抛
          * IllegalStateException，绝不伪造时长；帧率优先 capture
@@ -141,18 +153,11 @@ class FrameTable {
                 if (durationMs <= 0L) {
                     throw IllegalStateException("无法读取视频时长")
                 }
-                val capturedRate =
-                    if (android.os.Build.VERSION.SDK_INT >=
-                        android.os.Build.VERSION_CODES.N
-                    ) {
-                        retriever.extractMetadata(
-                            MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE
-                        )?.toFloatOrNull()?.takeIf { it > 0f && it <= 240f }
-                    } else {
-                        null
-                    }
-                val frameCountRate = if (capturedRate == null &&
-                    android.os.Build.VERSION.SDK_INT >=
+                // 帧率判定（阶段6 G14b）：总帧数/时长是播放帧率，优先；
+                // 捕获帧率是拍摄速率，慢动作可达 240fps 而播放只有
+                // 30fps，只在 <=60（普通视频拍摄=播放）时作回退，
+                // 否则误判帧时长、步进/吸附全错位
+                val frameCountRate = if (android.os.Build.VERSION.SDK_INT >=
                     android.os.Build.VERSION_CODES.P
                 ) {
                     retriever.extractMetadata(
@@ -163,7 +168,18 @@ class FrameTable {
                 } else {
                     null
                 }
-                val frameRate = capturedRate ?: frameCountRate
+                val capturedRate =
+                    if (frameCountRate == null &&
+                        android.os.Build.VERSION.SDK_INT >=
+                        android.os.Build.VERSION_CODES.N
+                    ) {
+                        retriever.extractMetadata(
+                            MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE
+                        )?.toFloatOrNull()?.takeIf { it > 0f && it <= 60f }
+                    } else {
+                        null
+                    }
+                val frameRate = resolveFrameRate(frameCountRate, capturedRate)
                 val frameDuration = if (frameRate != null) {
                     (1000f / frameRate).toLong().coerceIn(4L, 100L)
                 } else {

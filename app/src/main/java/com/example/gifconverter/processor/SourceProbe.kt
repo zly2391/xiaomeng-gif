@@ -9,6 +9,25 @@ import com.example.gifconverter.Logger
 object SourceProbe {
 
     /**
+     * 源帧率判定（纯函数，阶段6 G14b）：轨道帧率优先；捕获帧率
+     * （CAPTURE_FRAMERATE）是相机拍摄速率，慢动作视频可达 240fps
+     * 而播放帧率只有 30fps，直接当源帧率会误判。无轨道帧率时
+     * 捕获帧率只在 <=60 时采信（普通视频拍摄=播放），更高视为
+     * 慢动作捕获速率、不可靠，返回 null 走默认回退。
+     */
+    fun resolveSourceFps(trackFps: Float?, captureFps: Float?): Float? {
+        if (trackFps != null && trackFps.isFinite() && trackFps > 0f) {
+            return trackFps
+        }
+        if (captureFps != null && captureFps.isFinite() &&
+            captureFps > 0f && captureFps <= 60f
+        ) {
+            return captureFps
+        }
+        return null
+    }
+
+    /**
      * 读取源视频显示尺寸：元数据宽高是编码尺寸，90/270 度旋转时与
      * FFmpeg 自动旋转后的画面宽高互换，这里按旋转角换算成显示尺寸，
      * 否则竖拍视频的源宽上限会算错。读不到返回 null（回退设置宽度）。
@@ -65,9 +84,12 @@ object SourceProbe {
         val retriever = android.media.MediaMetadataRetriever()
         return try {
             retriever.setDataSource(inputPath)
-            retriever.extractMetadata(
-                android.media.MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE
-            )?.toFloatOrNull()?.takeIf { it > 0f }
+            resolveSourceFps(
+                trackFps = null,
+                captureFps = retriever.extractMetadata(
+                    android.media.MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE
+                )?.toFloatOrNull()
+            )
         } catch (e: Exception) {
             logger.w("MediaProcessor", "读取源帧率失败，回退默认帧率", e)
             null

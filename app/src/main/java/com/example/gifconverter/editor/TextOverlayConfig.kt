@@ -44,9 +44,14 @@ data class TextOverlayConfig(
         opacity = opacity.finiteOr(1f).coerceIn(MIN_OPACITY, 1f)
     )
 
-    /** 给定输出宽度（像素）时的字号像素值，至少 8px 保证可读 */
+    /**
+     * 给定输出宽度（像素）时的字号像素值：严格按比例（阶段6 G23
+     * 去掉旧 8px 下限——小输出宽时 8px 下限破坏预览/导出比例，
+     * 预览宽与导出宽不同会一处触发下限一处不触发）；只保留 1px
+     * 防零下限，字号过小由 sizePercent 下限保证。
+     */
     fun fontSizePx(outputWidth: Int): Float =
-        max(8f, outputWidth * sanitized().sizePercent / 100f)
+        max(1f, outputWidth * sanitized().sizePercent / 100f)
 
     /**
      * FFmpeg overlay 滤镜串（不含输入/输出标签）：
@@ -90,6 +95,21 @@ data class TextOverlayConfig(
          * 未超限原样返回；超限按面积比例开方缩宽（宽高同比例缩小）。
          * 入参非法原样返回 frameWidth。
          */
+        /** 文字块最大高度占画面高度的比例，超出自动缩字号（G23） */
+        const val MAX_BLOCK_HEIGHT_FRACTION = 0.92f
+
+        /**
+         * 文字块高超画面高上限时需要的字号缩放系数（纯函数）：
+         * 未超限或入参非法返回 1；超限返回 cap/blockHeight（<1），
+         * 渲染侧按此系数缩字号重排，整块文字完整落在画面内，
+         * 不再被 overlay 裁掉上下行。
+         */
+        fun fontScaleForBlockHeight(blockHeightPx: Int, frameHeightPx: Int): Float {
+            if (blockHeightPx <= 0 || frameHeightPx <= 0) return 1f
+            val cap = frameHeightPx * MAX_BLOCK_HEIGHT_FRACTION
+            return if (blockHeightPx <= cap) 1f else cap / blockHeightPx
+        }
+
         fun budgetedRenderWidth(
             frameWidth: Int,
             bitmapWidth: Int,

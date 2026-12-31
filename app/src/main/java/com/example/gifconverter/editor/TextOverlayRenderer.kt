@@ -38,18 +38,26 @@ object TextOverlayRenderer {
      * 字号 = frameWidth × sizePercent%，预览传预览画面宽、导出传生效输出宽，
      * 两边比例一致。无文字或渲染失败（含 OOM）返回 null，不抛 Error 崩溃。
      */
-    fun renderBitmap(config: TextOverlayConfig, frameWidth: Int): Bitmap? =
-        renderBitmapWithInfo(config, frameWidth)?.bitmap
+    fun renderBitmap(
+        config: TextOverlayConfig,
+        frameWidth: Int,
+        frameHeight: Int = 0
+    ): Bitmap? = renderBitmapWithInfo(config, frameWidth, frameHeight)?.bitmap
 
-    /** 同 [renderBitmap]，并带回实际渲染画面宽供调用方等比放大。 */
+    /**
+     * 同 [renderBitmap]，并带回实际渲染画面宽供调用方等比放大。
+     * [frameHeight] >0 时文字块高钳到画面高 92%（阶段6 G23）：
+     * 长文大字自动缩字号整块入画，不被 overlay 裁行；0 表示未知不钳。
+     */
     fun renderBitmapWithInfo(
         config: TextOverlayConfig,
-        frameWidth: Int
+        frameWidth: Int,
+        frameHeight: Int = 0
     ): RenderedText? {
         val cfg = config.sanitized()
         if (!cfg.isActive || frameWidth <= 0) return null
         return try {
-            renderAtWidth(cfg, frameWidth, allowDownscale = true)
+            renderAtWidth(cfg, frameWidth, frameHeight, allowDownscale = true)
         } catch (e: OutOfMemoryError) {
             // 预算钳制之外的极端内存压力：宁可无文字/报错，不崩溃
             null
@@ -59,10 +67,12 @@ object TextOverlayRenderer {
     private fun renderAtWidth(
         cfg: TextOverlayConfig,
         frameWidth: Int,
-        allowDownscale: Boolean
+        frameHeight: Int,
+        allowDownscale: Boolean,
+        fontScale: Float = 1f
     ): RenderedText? {
 
-        val fontSize = cfg.fontSizePx(frameWidth)
+        val fontSize = cfg.fontSizePx(frameWidth) * fontScale
         val maxTextWidth = max(16, (frameWidth * MAX_WIDTH_FRACTION).toInt())
         val alpha = (cfg.opacity * 255f).toInt().coerceIn(0, 255)
 
@@ -96,12 +106,35 @@ object TextOverlayRenderer {
             .coerceIn(1, frameWidth)
         val bitmapHeight = max(1, layout.height + padding * 2)
 
+        // 块高超画面高上限：缩字号重排（frameWidth 不变，导出放大
+        // 倍率不受影响，缩的是字号本身，预览/导出同口径）
+        if (fontScale >= 1f && frameHeight > 0) {
+            val scale = TextOverlayConfig.fontScaleForBlockHeight(
+                bitmapHeight, frameHeight
+            )
+            if (scale < 1f) {
+                return renderAtWidth(
+                    cfg, frameWidth, frameHeight, allowDownscale,
+                    fontScale = scale
+                )
+            }
+        }
+
         if (allowDownscale) {
             val budgeted = TextOverlayConfig.budgetedRenderWidth(
                 frameWidth, bitmapWidth, bitmapHeight
             )
             if (budgeted < frameWidth) {
-                return renderAtWidth(cfg, budgeted, allowDownscale = false)
+                // 降采样渲染时画面高同比例缩小，块高上限口径不变
+                val scaledHeight = if (frameHeight > 0) {
+                    (frameHeight.toFloat() * budgeted / frameWidth).toInt()
+                } else {
+                    0
+                }
+                return renderAtWidth(
+                    cfg, budgeted, scaledHeight, allowDownscale = false,
+                    fontScale = fontScale
+                )
             }
         }
 
@@ -130,8 +163,14 @@ object TextOverlayRenderer {
      * （1 = 全尺寸，>1 = 降采样渲染、FFmpeg scale 放大回原尺寸），
      * 失败返回 null。Bitmap 用完回收。
      */
-    fun renderPng(config: TextOverlayConfig, frameWidth: Int, output: File): Float? {
-        val rendered = renderBitmapWithInfo(config, frameWidth) ?: return null
+    fun renderPng(
+        config: TextOverlayConfig,
+        frameWidth: Int,
+        output: File,
+        frameHeight: Int = 0
+    ): Float? {
+        val rendered = renderBitmapWithInfo(config, frameWidth, frameHeight)
+            ?: return null
         val bitmap = rendered.bitmap
         return try {
             FileOutputStream(output).use { stream ->

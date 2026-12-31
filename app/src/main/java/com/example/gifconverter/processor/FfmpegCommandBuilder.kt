@@ -371,8 +371,10 @@ object FfmpegCommandBuilder {
         val cropX = String.format(Locale.US, "%.6f", cropLeft)
         val cropY = String.format(Locale.US, "%.6f", cropTop)
 
-        // 宽高按 2 对齐，避免 yuv420p 下奇数列宽导致编码异常（坐标为正值，floor 等价于截断）
+        // 宽高按 2 对齐，避免 yuv420p 下奇数列宽导致编码异常（坐标为正值，floor 等价于截断）；
+        // x/y 钳到 iw-2/ih-2（阶段6 G2b）：极小裁剪框贴右/下边时
+        // floor(iw*left) 可等于 iw，crop 起点越界会让 FFmpeg 直接报错
         return "crop=w=max(2\\,floor(iw*$cropWidth/2)*2):h=max(2\\,floor(ih*$cropHeight/2)*2):" +
-            "x=floor(iw*$cropX):y=floor(ih*$cropY)"
+            "x=min(floor(iw*$cropX)\\,max(0\\,iw-2)):y=min(floor(ih*$cropY)\\,max(0\\,ih-2))"
     }
 }

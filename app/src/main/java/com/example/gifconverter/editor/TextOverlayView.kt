@@ -119,8 +119,15 @@ class TextOverlayView @JvmOverloads constructor(
         // 逐事件重渲染整块 Bitmap 会掉帧，长文大字时尤其明显。
         val renderWidth = frameRect.width().toInt().coerceIn(16, 1440)
         val s = config.sanitized()
+        // 渲染画面高按预览宽高比换算（块高上限口径与导出一致），
+        // 高度进缓存键：画面比例变化（如裁剪）须重渲染
+        val renderHeight = if (frameRect.width() > 0f) {
+            (renderWidth * frameRect.height() / frameRect.width()).toInt()
+        } else {
+            0
+        }
         val baseKey = "${s.text}|${s.colorArgb}|${s.strokeEnabled}|${s.strokeColorArgb}" +
-            "|${s.bold}|${s.opacity}@$renderWidth"
+            "|${s.bold}|${s.opacity}@${renderWidth}x$renderHeight"
         val cached = bitmap
         if (cached != null && baseKey == bitmapBaseKey &&
             renderWidth == bitmapTargetWidth
@@ -133,7 +140,9 @@ class TextOverlayView @JvmOverloads constructor(
         }
         refreshHandler.removeCallbacks(refreshRunnable)
         recycleBitmap()
-        val rendered = TextOverlayRenderer.renderBitmapWithInfo(config, renderWidth)
+        val rendered = TextOverlayRenderer.renderBitmapWithInfo(
+            config, renderWidth, renderHeight
+        )
         bitmap = rendered?.bitmap
         bitmapBaseKey = if (rendered != null) baseKey else null
         bitmapSizePercent = s.sizePercent

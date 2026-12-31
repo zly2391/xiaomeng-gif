@@ -6,6 +6,7 @@ import com.example.gifconverter.Logger
 import com.example.gifconverter.config.AppConfig
 import com.example.gifconverter.editor.TextOverlayConfig
 import com.example.gifconverter.editor.TimeRange
+import com.example.gifconverter.exception.AppException
 import com.example.gifconverter.processor.MediaProcessor
 import com.example.gifconverter.processor.SourceProbe
 import kotlinx.coroutines.CancellationException
@@ -264,5 +265,13 @@ class VideoConverter(appContext: Context) {
     }
 
 
-    class ConversionException(message: String, val stage: ConversionStage) : Exception(message)
+    /**
+     * 转换异常（阶段6 G12 错误模型收敛）：并入 [AppException] 单一
+     * 异常层级（继承其 ConversionException 并携带阶段），对外结果
+     * 仍统一走 [ConversionResult]；不再三套并存各抛各的。
+     */
+    class ConversionException(
+        message: String,
+        val stage: ConversionStage
+    ) : AppException.ConversionException(message)
 }
