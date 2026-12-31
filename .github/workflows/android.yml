@@ -7,49 +7,66 @@ on:
   workflow_dispatch:
     inputs:
       release_mode:
-        description: 'Release 构建模式：verify=无密钥验证（debug 签名回退，仅验 R8/体积）；signed=正式签名（Secrets 注入，缺密钥直接失败）'
+        description: 'Release 构建模式：verify=无密钥验证（debug 签名回退，仅验 R8/体积）；signed=正式签名（Secrets 注入，缺密钥直接失败）；metadata=生成依赖校验元数据 artifact（不提交，人工 review 后提交）'
         type: choice
         options:
           - verify
           - signed
+          - metadata
         default: verify
+
+# 最小权限：本工作流不回提交，签名构建也只需要读仓库 + Secrets
+permissions:
+  contents: read
+
+concurrency:
+  group: android-ci-${{ github.ref }}-${{ inputs.release_mode || 'push' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        # actions/checkout v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v5
+        # actions/setup-java v6.3.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
         with:
           distribution: temurin
           java-version: '17'
           cache: gradle
 
       - name: Install Android SDK packages
+        # 与工程对齐：compileSdk 36、build-tools 36.0.0、ndkVersion 27.3.13750724
         run: |
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
           yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+          sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.3.13750724"
 
       - name: Build debug APK and run unit tests
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug testDebugUnitTest --stacktrace
 
-      - name: Lint (non-blocking, report in summary)
-        continue-on-error: true
+      - name: Lint (error blocks CI, report in summary)
         run: |
-          ./gradlew lintDebug --stacktrace || true
+          set +e
+          ./gradlew lintDebug --stacktrace
+          LINT_EXIT=$?
           echo '## Lint report' >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           cat app/build/reports/lint-results-debug.txt >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || echo 'no lint txt report' >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           cat app/build/reports/lint-results-debug.txt 2>/dev/null || true
+          exit $LINT_EXIT
 
-      - name: Build release APK (verify, no signing key)
+      - name: Verify APK META-INF notices retained
         if: github.event_name != 'workflow_dispatch' || inputs.release_mode == 'verify'
         run: |
           ./gradlew assembleRelease --stacktrace
@@ -60,34 +77,85 @@ jobs:
             python3 - "$apk" <<'PY'
           import sys, zipfile
           z = zipfile.ZipFile(sys.argv[1])
+          names = z.namelist()
           for i in z.infolist():
               if i.filename.endswith('.so'):
                   print(i.filename, i.file_size)
+          notices = [n for n in names if n.startswith('META-INF/') and any(k in n.upper() for k in ('LICENSE', 'NOTICE'))]
+          services = [n for n in names if n.startswith('META-INF/services/')]
+          print('META-INF LICENSE/NOTICE:', notices)
+          print('META-INF/services:', services)
+          if not notices:
+              raise SystemExit('::error::APK 内无 META-INF LICENSE/NOTICE，packaging 排除过宽')
+          if not any('MainDispatcherFactory' in s for s in services):
+              raise SystemExit('::error::APK 内无 coroutines MainDispatcherFactory 服务注册')
           PY
           done
+
+      - name: Generate dependency verification metadata (manual only)
+        if: github.event_name == 'workflow_dispatch' && inputs.release_mode == 'metadata'
+        run: |
+          rm -f gradle/verification-metadata.xml
+          GRADLE_USER_HOME="$(mktemp -d)" ./gradlew --refresh-dependencies \
+            --write-verification-metadata sha256 \
+            assembleDebug assembleRelease testDebugUnitTest \
+            assembleDebugAndroidTest lintDebug --stacktrace
+          ls -l gradle/verification-metadata.xml
+          head -50 gradle/verification-metadata.xml
+
+      - name: Upload verification metadata
+        if: github.event_name == 'workflow_dispatch' && inputs.release_mode == 'metadata'
+        # actions/upload-artifact v7.0.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: verification-metadata
+          path: gradle/verification-metadata.xml
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Check version bump for signed release
+        if: github.event_name == 'workflow_dispatch' && inputs.release_mode == 'signed'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(sed -n 's/.*versionName = "\([^"]*\)".*/\1/p' app/build.gradle | head -1)
+          echo "versionName=$VERSION"
+          if gh api "repos/${{ github.repository }}/git/ref/tags/v$VERSION" >/dev/null 2>&1; then
+            echo "::error::tag v$VERSION 已存在：发版前先 bump versionCode/versionName（见 README 发版检查清单）"
+            exit 1
+          fi
 
       - name: Build release APK (signed)
         if: github.event_name == 'workflow_dispatch' && inputs.release_mode == 'signed'
         env:
+          KEYSTORE_DECRYPT_PASSWORD: ${{ secrets.KEYSTORE_DECRYPT_PASSWORD }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          for v in KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+          for v in KEYSTORE_DECRYPT_PASSWORD KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
             if [ -z "${!v}" ]; then
               echo "::error::缺少 secret $v，正式签名构建中止"
               exit 1
             fi
           done
-          base64 -d third_party/signing/release-keystore.p12.enc.b64 | openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass env:KEYSTORE_PASSWORD -out "$RUNNER_TEMP/release-keystore.p12"
+          KS="$RUNNER_TEMP/release-keystore.p12"
+          PROPS="$RUNNER_TEMP/keystore.properties"
+          cleanup() { rm -f "$KS" "$PROPS"; }
+          trap cleanup EXIT
+          base64 -d third_party/signing/release-keystore.p12.gpg.b64 > "$RUNNER_TEMP/release-keystore.p12.gpg"
+          printf %s "$KEYSTORE_DECRYPT_PASSWORD" | gpg --batch --yes --pinentry-mode loopback \
+            --passphrase-fd 0 -d "$RUNNER_TEMP/release-keystore.p12.gpg" > "$KS"
+          rm -f "$RUNNER_TEMP/release-keystore.p12.gpg"
           {
-            echo "storeFile=$RUNNER_TEMP/release-keystore.p12"
+            echo "storeFile=$KS"
             echo "storePassword=$KEYSTORE_PASSWORD"
             echo "keyAlias=$KEY_ALIAS"
             echo "keyPassword=$KEY_PASSWORD"
-          } > keystore.properties
-          ./gradlew assembleRelease -PrequireReleaseSigning=true --stacktrace
-          rm -f keystore.properties "$RUNNER_TEMP/release-keystore.p12"
+          } > "$PROPS"
+          ./gradlew assembleRelease -PrequireReleaseSigning=true -PkeystoreProperties="$PROPS" --stacktrace
+          cleanup
+          trap - EXIT
           ls -l app/build/outputs/apk/release/
           APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
           for apk in app/build/outputs/apk/release/*.apk; do
@@ -98,32 +166,50 @@ jobs:
 
       - name: Upload debug APK
         if: always()
-        uses: actions/upload-artifact@v4
+        # actions/upload-artifact v7.0.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: app-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: ignore
+          retention-days: 14
 
-      - name: Upload release APK
-        if: always()
-        uses: actions/upload-artifact@v4
+      - name: Upload release APK (verify, debug-signed, not for release)
+        if: always() && (github.event_name != 'workflow_dispatch' || inputs.release_mode == 'verify')
+        # actions/upload-artifact v7.0.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: app-release-apk
+          name: app-release-apk-verify-debug-signed
           path: app/build/outputs/apk/release/*.apk
           if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Upload release APK (signed)
+        if: always() && github.event_name == 'workflow_dispatch' && inputs.release_mode == 'signed'
+        # actions/upload-artifact v7.0.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: app-release-apk-signed
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: ignore
+          retention-days: 30
 
       - name: Upload lint report
         if: always()
-        uses: actions/upload-artifact@v4
+        # actions/upload-artifact v7.0.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: lint-report
           path: app/build/reports/lint-results-debug.*
           if-no-files-found: ignore
+          retention-days: 14
 
       - name: Upload unit test report
         if: always()
-        uses: actions/upload-artifact@v4
+        # actions/upload-artifact v7.0.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: unit-test-report
           path: app/build/reports/tests/testDebugUnitTest/**
           if-no-files-found: ignore
+          retention-days: 14
