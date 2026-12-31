@@ -308,18 +308,58 @@ class RefreshThrottle(private val intervalMs: Long) {
     }
 }
 
-/** 时间线刻度标签（与原 formatTime 输出一致）。 */
+/**
+ * 时间线刻度标签：<1 分钟 "SS.d"，<1 小时 "MM:SS.d"，
+ * >=1 小时 "H:MM:SS.d"（与编辑页时间显示同一小时口径，
+ * 长视频后段不再出现 75:00 这类分钟溢出或小时回绕）。
+ */
 fun formatTimelineLabel(ms: Long): String {
-    val totalSeconds = ms / 1000
-    val minutes = totalSeconds / 60
+    val safeMs = ms.coerceAtLeast(0L)
+    val totalSeconds = safeMs / 1000
+    val hours = totalSeconds / 3600
+    val minutes = (totalSeconds % 3600) / 60
     val seconds = totalSeconds % 60
-    val millis = (ms % 1000) / 100
-    return if (minutes > 0) {
-        String.format(Locale.US, "%02d:%02d.%01d", minutes, seconds, millis)
-    } else {
-        String.format(Locale.US, "%02d.%01d", seconds, millis)
+    val millis = (safeMs % 1000) / 100
+    return when {
+        hours > 0 -> String.format(
+            Locale.US, "%d:%02d:%02d.%01d", hours, minutes, seconds, millis
+        )
+        minutes > 0 -> String.format(
+            Locale.US, "%02d:%02d.%01d", minutes, seconds, millis
+        )
+        else -> String.format(Locale.US, "%02d.%01d", seconds, millis)
     }
 }
+
+/**
+ * 编辑页当前/总时长显示：<1 小时 "MM:SS.cc"，>=1 小时 "H:MM:SS.cc"。
+ * 旧写法分钟取 (totalSeconds % 3600) / 60，超过 1 小时整段回绕
+ * （1:00:00 显示为 00:00.00），与刻度标签口径不一致。
+ */
+fun formatEditorTime(ms: Long): String {
+    val safeMs = ms.coerceAtLeast(0L)
+    val totalSeconds = safeMs / 1000
+    val hours = totalSeconds / 3600
+    val minutes = (totalSeconds % 3600) / 60
+    val seconds = totalSeconds % 60
+    val centis = (safeMs % 1000) / 10
+    return if (hours > 0) {
+        String.format(Locale.US, "%d:%02d:%02d.%02d", hours, minutes, seconds, centis)
+    } else {
+        String.format(Locale.US, "%02d:%02d.%02d", minutes, seconds, centis)
+    }
+}
+
+/**
+ * 播放头钳制到 [0, 合成总时长-1]：恰等于总时长 seek 会触发
+ * STATE_ENDED 回绕到开头；总时长为 0 时归零，避免空区间崩溃。
+ */
+fun clampPlayheadMs(positionMs: Long, compositionDurationMs: Long): Long =
+    if (compositionDurationMs <= 0L) {
+        0L
+    } else {
+        positionMs.coerceIn(0L, compositionDurationMs - 1L)
+    }
 
 /** aspect-fill 源裁剪矩形（像素，右/下为开区间，与 android.graphics.Rect 一致）。 */
 data class AspectFillSrcRect(val left: Int, val top: Int, val right: Int, val bottom: Int)

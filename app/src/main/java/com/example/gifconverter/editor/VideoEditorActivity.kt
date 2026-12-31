@@ -176,11 +176,8 @@ class VideoEditorActivity : AppCompatActivity() {
     // 本次拖动中 STATE_BUFFERING 次数，真机对比 scrubbing 前后 seek 往返
     private var scrubBufferingCount = 0
     private var isFullscreen = false
-    // 源视频单帧时长（毫秒），用于把拖动/分割位置对齐到真实帧
-    private var frameDurationMs = 33L
-    // 源视频每帧起始时间（毫秒，相对视频开头升序），优先用于帧对齐
-    private var frameTimestampsMs = LongArray(0)
-    private val maxFrameSamples = 120_000
+    // 帧表（帧时间戳+平均帧时长）：吸附/步进/帧号逻辑见 FrameTable
+    private val frameTable = FrameTable()
     
     // 打开编辑器时传入的剪辑范围，加载视频信息后需要恢复（避免被 initWithVideo 覆盖）
     private var pendingStartMs: Long = 0L
@@ -580,7 +577,7 @@ class VideoEditorActivity : AppCompatActivity() {
                     // 先完成 UI 初始化，之后再异步补帧表（见 loadFrameTimestampsAsync）
                     withContext(Dispatchers.Main) {
                         if (isDestroyed || isFinishing) return@withContext
-                        frameDurationMs = frameDuration
+                        frameTable.frameDurationMs = frameDuration
                         // 恢复的编辑状态优先；无恢复状态或恢复数据非法时，
                         // 按传入的剪辑范围建首片段（而非 0..duration）
                         val restoreBundle = pendingRestoreState
@@ -1038,42 +1035,8 @@ class VideoEditorActivity : AppCompatActivity() {
     }
 
     /** 把合成时间对齐到源视频的帧边界，保证预览停下的帧就是导出会取的帧 */
-    private fun snapCompositionToFrame(compositionMs: Long): Long {
-        val segments = clipManager.getSegments()
-        if (segments.isEmpty()) return compositionMs
-        var acc = 0L
-        for ((index, segment) in segments.withIndex()) {
-            val length = segment.endTime - segment.startTime
-            if (compositionMs < acc + length || index == segments.lastIndex) {
-                val offset = (compositionMs - acc).coerceIn(0L, length)
-                val sourceMs = segment.startTime + offset
-                val snappedSource = snapSourceToFrame(sourceMs)
-                    .coerceIn(segment.startTime, segment.endTime)
-                return acc + (snappedSource - segment.startTime)
-            }
-            acc += length
-        }
-        return compositionMs
-    }
-
-    /**
-     * 源时间 → 最近的帧起始时间：帧表内用真实时间戳；
-     * 表外（长视频后段）以表端帧为锚按平均帧时长外推，
-     * 不再把位置拉回帧表截断点。
-     */
-    private fun snapSourceToFrame(sourceMs: Long): Long =
-        snapSourceToFrameMs(frameTimestampsMs, sourceMs, frameDurationMs)
-
-    private fun nearestFrameIndex(sourceMs: Long): Int {
-        val frames = frameTimestampsMs
-        if (frames.isEmpty()) return 0
-        val found = java.util.Arrays.binarySearch(frames, sourceMs)
-        if (found >= 0) return found
-        val insert = -found - 1
-        if (insert <= 0) return 0
-        if (insert >= frames.size) return frames.lastIndex
-        return if (sourceMs - frames[insert - 1] <= frames[insert] - sourceMs) insert - 1 else insert
-    }
+    private fun snapCompositionToFrame(compositionMs: Long): Long =
+        frameTable.snapComposition(clipManager.getSegments(), compositionMs)
 
     /**
      * UI 就绪后异步补帧表：扫描期间检查取消，CancellationException 单独
@@ -1082,10 +1045,13 @@ class VideoEditorActivity : AppCompatActivity() {
     private fun loadFrameTimestampsAsync(uri: Uri) {
         lifecycleScope.launch(Dispatchers.IO) {
             try {
-                val frames = loadFrameTimestamps(uri) { isActive }
+                val frames = FrameTable.loadTimestamps(
+                    this@VideoEditorActivity, uri,
+                    frameTable.frameDurationMs, logger
+                ) { isActive }
                 withContext(Dispatchers.Main) {
                     if (!isActive || isDestroyed || isFinishing) return@withContext
-                    frameTimestampsMs = frames
+                    frameTable.timestampsMs = frames
                     updateTimeDisplay(force = true)
                 }
             } catch (e: CancellationException) {
@@ -1093,93 +1059,6 @@ class VideoEditorActivity : AppCompatActivity() {
             } catch (e: Exception) {
                 logger.w("VideoEditorActivity", "异步读取帧时间戳失败，退回平均帧率", e)
             }
-        }
-    }
-
-    /** 读取视频轨道每一帧的 PTS，转成相对视频开头的毫秒时间戳（升序） */
-    private fun loadFrameTimestamps(uri: Uri, isActiveCheck: () -> Boolean = { true }): LongArray {
-        val extractor = android.media.MediaExtractor()
-        return try {
-            extractor.setDataSource(this, uri, null)
-            var videoTrack = -1
-            for (i in 0 until extractor.trackCount) {
-                val mime = extractor.getTrackFormat(i)
-                    .getString(android.media.MediaFormat.KEY_MIME) ?: continue
-                if (mime.startsWith("video/")) {
-                    videoTrack = i
-                    break
-                }
-            }
-            if (videoTrack < 0) return LongArray(0)
-            extractor.selectTrack(videoTrack)
-
-            // 长视频按预计帧数定采样步长，使固定大小帧表覆盖完整时长，
-            // 而不是只存前 12 万帧、后段吸附/步进跳回截断点；
-            // 预计不准时表外位置由平均帧时长外推兜底（snapSourceToFrameMs）。
-            val format = extractor.getTrackFormat(videoTrack)
-            val durationUs = if (format.containsKey(
-                    android.media.MediaFormat.KEY_DURATION
-                )
-            ) {
-                format.getLong(android.media.MediaFormat.KEY_DURATION)
-            } else {
-                0L
-            }
-            val formatFps = if (format.containsKey(
-                    android.media.MediaFormat.KEY_FRAME_RATE
-                )
-            ) {
-                format.getInteger(android.media.MediaFormat.KEY_FRAME_RATE)
-            } else {
-                0
-            }
-            val expectedFrames = when {
-                durationUs > 0 && formatFps > 0 ->
-                    durationUs / 1_000_000L * formatFps
-                durationUs > 0 && frameDurationMs > 0 ->
-                    durationUs / 1000L / frameDurationMs
-                else -> 0L
-            }
-            val stride = frameSampleStride(expectedFrames, maxFrameSamples)
-
-            // E-I12：基准取全部样本的最小 PTS，而非解码序首样本——B 帧时
-            // 首样本 PTS 不是最小值，以它为基准会让部分帧时间为负、整体偏移。
-            // 与播放器时间基（edit list/start_time）的一致性仍需真机验证。
-            val rawPtsUs = ArrayList<Long>()
-            var sampleIndex = 0L
-            while (rawPtsUs.size < maxFrameSamples) {
-                if (sampleIndex % 1024L == 0L && !isActiveCheck()) {
-                    throw CancellationException("帧表扫描已取消")
-                }
-                val ptsUs = extractor.sampleTime
-                if (ptsUs < 0) break
-                if (sampleIndex % stride == 0L) {
-                    rawPtsUs.add(ptsUs)
-                }
-                sampleIndex++
-                if (!extractor.advance()) break
-            }
-            if (stride > 1) {
-                logger.i(
-                    "VideoEditorActivity",
-                    "帧表稀疏采样: 步长=$stride 预计帧数=$expectedFrames " +
-                        "保留=${rawPtsUs.size} 扫描=$sampleIndex"
-                )
-            }
-            if (rawPtsUs.isEmpty()) return LongArray(0)
-            val basePtsUs = rawPtsUs.minOrNull() ?: 0L
-            val result = LongArray(rawPtsUs.size) { i ->
-                (rawPtsUs[i] - basePtsUs) / 1000L
-            }
-            result.sort()
-            result
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            logger.w("VideoEditorActivity", "读取帧时间戳失败，退回平均帧率", e)
-            LongArray(0)
-        } finally {
-            runCatching { extractor.release() }
         }
     }
 
@@ -1375,78 +1254,33 @@ class VideoEditorActivity : AppCompatActivity() {
     }
 
     private fun updateFrameInfo() {
-        val frames = frameTimestampsMs
-        if (frames.isEmpty()) {
-            tvFrameInfo.text = ""
-            return
-        }
-        val sourceMs = clipManager.compositionToSource(currentPositionMs)
-        tvFrameInfo.text = if (sourceMs > frames.last()) {
-            // 帧表覆盖范围外：按平均帧时长估算帧号，不显示假总数
-            val estimated = frames.size +
-                (sourceMs - frames.last()) / frameDurationMs.coerceAtLeast(1L)
-            "帧 ~$estimated"
-        } else {
-            "帧 ${nearestFrameIndex(sourceMs) + 1}/${frames.size}"
-        }
+        tvFrameInfo.text = frameTable.frameInfoText(
+            clipManager.compositionToSource(currentPositionMs)
+        )
     }
 
     /** 单帧步进：优先用真实帧时间戳，跨片段时自动跳过被删除的区间 */
     private fun stepFrame(direction: Int) {
-        val segments = clipManager.getSegments()
-        if (segments.isEmpty()) return
+        if (clipManager.getSegments().isEmpty()) return
         pause()
-
-        // 表内走真实帧时间戳，表外（长视频后段）按平均帧时长外推步进，
-        // 跨被删除区间时继续步进直到落回保留片段或越出源时长
-        var candidateSource = clipManager.compositionToSource(currentPositionMs)
-        var targetComp: Long? = null
-        var guard = 0
-        while (guard++ < 1_000_000) {
-            val previousSource = candidateSource
-            candidateSource = stepSourceFrameMs(
-                frameTimestampsMs, candidateSource, direction, frameDurationMs
-            )
-            if (candidateSource == previousSource) break
-            if (candidateSource < 0L ||
-                candidateSource > clipManager.videoDurationMs
-            ) {
-                break
-            }
-            val comp = compositionOfSourceFrame(candidateSource)
-            if (comp != null) {
-                targetComp = comp
-                break
-            }
-        }
-
-        val target = targetComp ?: return
+        val target = frameTable.stepTargetComposition(
+            segments = clipManager.getSegments(),
+            compositionMs = currentPositionMs,
+            direction = direction,
+            videoDurationMs = clipManager.videoDurationMs,
+            compositionToSource = clipManager::compositionToSource
+        ) ?: return
         if (target == currentPositionMs) return
-        currentPositionMs = target.coerceIn(0L, clipManager.getCompositionDurationMs())
+        // 钳到总时长-1：步进到末尾恰等于总时长会触发 ENDED 回绕
+        currentPositionMs = clampPlayheadMs(
+            target, clipManager.getCompositionDurationMs()
+        )
         seekToComposition(currentPositionMs)
         timelineView.setCurrentPosition(currentPositionMs, forceRedraw = true)
         updateTimeDisplay(force = true)
     }
 
-    /** 源帧时间落在某个片段内时，返回它在合成时间轴上的位置 */
-    private fun compositionOfSourceFrame(sourceMs: Long): Long? {
-        var acc = 0L
-        for (segment in clipManager.getSegments()) {
-            if (sourceMs >= segment.startTime && sourceMs <= segment.endTime) {
-                return acc + (sourceMs - segment.startTime)
-            }
-            acc += segment.endTime - segment.startTime
-        }
-        return null
-    }
-
-    private fun formatTime(ms: Long): String {
-        val totalSeconds = ms / 1000
-        val mins = (totalSeconds % 3600) / 60
-        val secs = totalSeconds % 60
-        val millis = (ms % 1000) / 10
-        return String.format(Locale.US, "%02d:%02d.%02d", mins, secs, millis)
-    }
+    private fun formatTime(ms: Long): String = formatEditorTime(ms)
 
     private fun splitVideo() {
         // currentPositionMs 为合成时间，按所在片段换算后分割
@@ -1472,12 +1306,9 @@ class VideoEditorActivity : AppCompatActivity() {
      * 总时长为 0 时归零，避免 coerceIn 空区间崩溃。
      */
     private fun clampPlayheadToComposition() {
-        val compDuration = clipManager.getCompositionDurationMs()
-        currentPositionMs = if (compDuration <= 0L) {
-            0L
-        } else {
-            currentPositionMs.coerceIn(0L, compDuration - 1L)
-        }
+        currentPositionMs = clampPlayheadMs(
+            currentPositionMs, clipManager.getCompositionDurationMs()
+        )
         timelineView.setCurrentPosition(currentPositionMs, forceRedraw = true)
         updateTimeDisplay(force = true)
     }
