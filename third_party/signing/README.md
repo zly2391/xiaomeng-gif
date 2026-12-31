@@ -29,8 +29,8 @@ runner 临时目录解密，properties 也写在临时目录，构建结束或�
 经 trap 清理明文。
 
 旧版 `release-keystore.p12.enc.b64`（OpenSSL AES-256-CBC、解密口令
-与 store 口令相同）在新 workflow 与新 secret 生效后删除；删除前
-signed 构建仍走旧通路，勿提前删。
+与 store 口令相同）已于 2026-12-31 在 signed 新通路实测成功
+（v1.0.1 正式签名构建）后删除。
 
 这是应用的正式签名身份：口令与 keystore 同时丢失，将无法再给已发布
 应用发升级包，只能换包名重发。作者另有离线备份，请勿删除本文件或
