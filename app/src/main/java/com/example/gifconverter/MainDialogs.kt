@@ -138,8 +138,6 @@ internal fun MainActivity.openDocumentPicker() {
     }
 }
 
-}
-
 internal fun MainActivity.cleanupOldFiles() {
     deleteDirectory(filesDir.resolve("lid"))
     deleteDirectory(cacheDir.resolve("bin"))
