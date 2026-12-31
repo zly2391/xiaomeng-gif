@@ -71,12 +71,33 @@ class SettingsManager(appContext: Context) {
         return hasPersistedWritePermission(Uri.parse(value))
     }
 
+    // persistedUriPermissions 是 IPC，主线程 loadSettings 链会多次查
+    // 同一 Uri（阶段6 G40）：2 秒 TTL 缓存，保存导出选择时失效；
+    // 写入前检查仍走同一函数，TTL 内外部撤销最多延迟 2 秒感知，
+    // 实际写入失败仍会明确报错，不静默换目录。
+    @Volatile
+    private var permissionCacheUri: String? = null
+    @Volatile
+    private var permissionCacheValue = false
+    @Volatile
+    private var permissionCacheAtMs = 0L
+
     private fun hasPersistedWritePermission(uri: Uri): Boolean {
-        return runCatching {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (permissionCacheUri == uri.toString() &&
+            now - permissionCacheAtMs < 2_000L
+        ) {
+            return permissionCacheValue
+        }
+        val value = runCatching {
             context.contentResolver.persistedUriPermissions.any {
                 it.uri == uri && it.isWritePermission
             }
         }.getOrDefault(false)
+        permissionCacheUri = uri.toString()
+        permissionCacheValue = value
+        permissionCacheAtMs = now
+        return value
     }
 
     /**
@@ -164,6 +185,7 @@ class SettingsManager(appContext: Context) {
         config.toPrefs(editor)
         editor.putString(KEY_EXPORT_TREE_URI, exportTreeUri?.toString() ?: "")
         editor.putString(KEY_EXPORT_PATH, exportDisplayPath)
+        permissionCacheUri = null
         return editor.commit()
     }
 

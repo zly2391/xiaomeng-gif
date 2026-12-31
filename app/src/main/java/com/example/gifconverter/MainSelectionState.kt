@@ -11,9 +11,14 @@ import com.example.gifconverter.editor.TimeRange
  */
 internal data class MainSelectionSnapshot(
     val videoUriString: String?,
-    val videoDuration: Int,
-    val segmentStart: Int,
-    val segmentEnd: Int,
+    // 时长/起止全程毫秒（阶段6 G29/G41，不再整秒截断）
+    val videoDurationMs: Long,
+    val segmentStartMs: Long,
+    val segmentEndMs: Long,
+    // 源文件指纹（大小:mtime，G4）与显示尺寸（S11 信息行）
+    val sourceFingerprint: String? = null,
+    val sourceWidth: Int = 0,
+    val sourceHeight: Int = 0,
     val segments: List<TimeRange>,
     val cropLeft: Float,
     val cropTop: Float,
@@ -79,9 +84,12 @@ internal fun writeSnapshotToBundle(
 ) {
     bundle.putBoolean(prefix + "has_snapshot", true)
     bundle.putString(prefix + "video_uri", snapshot.videoUriString)
-    bundle.putInt(prefix + "video_duration", snapshot.videoDuration)
-    bundle.putInt(prefix + "segment_start", snapshot.segmentStart)
-    bundle.putInt(prefix + "segment_end", snapshot.segmentEnd)
+    bundle.putLong(prefix + "video_duration_ms", snapshot.videoDurationMs)
+    bundle.putLong(prefix + "segment_start_ms", snapshot.segmentStartMs)
+    bundle.putLong(prefix + "segment_end_ms", snapshot.segmentEndMs)
+    bundle.putString(prefix + "source_fingerprint", snapshot.sourceFingerprint)
+    bundle.putInt(prefix + "source_width", snapshot.sourceWidth)
+    bundle.putInt(prefix + "source_height", snapshot.sourceHeight)
     bundle.putLongArray(prefix + "segments", flattenSegments(snapshot.segments))
     bundle.putFloat(prefix + "crop_left", snapshot.cropLeft)
     bundle.putFloat(prefix + "crop_top", snapshot.cropTop)
@@ -110,9 +118,12 @@ internal fun readSnapshotFromBundle(
     val defaults = TextOverlayConfig()
     return MainSelectionSnapshot(
         videoUriString = bundle.getString(prefix + "video_uri"),
-        videoDuration = bundle.getInt(prefix + "video_duration", 0),
-        segmentStart = bundle.getInt(prefix + "segment_start", 0),
-        segmentEnd = bundle.getInt(prefix + "segment_end", 0),
+        videoDurationMs = bundle.getLong(prefix + "video_duration_ms", 0L),
+        segmentStartMs = bundle.getLong(prefix + "segment_start_ms", 0L),
+        segmentEndMs = bundle.getLong(prefix + "segment_end_ms", 0L),
+        sourceFingerprint = bundle.getString(prefix + "source_fingerprint"),
+        sourceWidth = bundle.getInt(prefix + "source_width", 0),
+        sourceHeight = bundle.getInt(prefix + "source_height", 0),
         segments = parseSegmentArray(bundle.getLongArray(prefix + "segments")),
         cropLeft = bundle.getFloat(prefix + "crop_left", 0f),
         cropTop = bundle.getFloat(prefix + "crop_top", 0f),
@@ -139,3 +150,50 @@ internal fun readSnapshotFromBundle(
     )
 }
 
+
+/** 编辑器回传清洗结果（G41）：裁剪四值 + 片段（毫秒）。 */
+internal data class SanitizedEditorReturn(
+    val cropLeft: Float,
+    val cropTop: Float,
+    val cropRight: Float,
+    val cropBottom: Float,
+    val segments: List<TimeRange>
+)
+
+/**
+ * 编辑器回传参数入口清洗（纯函数，阶段6 G41）：裁剪非有限回退
+ * 全幅、钳 0..1、顺序颠倒回退全幅；片段钳到 [0, 时长]（时长
+ * 未知时只钳负值）、丢空段、上限 64 段。下游不再各自兜底猜测。
+ */
+internal fun sanitizeEditorReturn(
+    cropLeft: Float,
+    cropTop: Float,
+    cropRight: Float,
+    cropBottom: Float,
+    segments: List<TimeRange>,
+    durationMs: Long
+): SanitizedEditorReturn {
+    fun finiteOr(value: Float, fallback: Float): Float =
+        if (value.isFinite()) value.coerceIn(0f, 1f) else fallback
+    var left = finiteOr(cropLeft, 0f)
+    var top = finiteOr(cropTop, 0f)
+    var right = finiteOr(cropRight, 1f)
+    var bottom = finiteOr(cropBottom, 1f)
+    if (right <= left || bottom <= top) {
+        left = 0f; top = 0f; right = 1f; bottom = 1f
+    }
+    val cleaned = segments.mapNotNull { segment ->
+        val start = if (durationMs > 0L) {
+            segment.start.coerceIn(0L, durationMs)
+        } else {
+            segment.start.coerceAtLeast(0L)
+        }
+        val end = if (durationMs > 0L) {
+            segment.end.coerceIn(0L, durationMs)
+        } else {
+            segment.end.coerceAtLeast(0L)
+        }
+        if (end > start) TimeRange(start, end) else null
+    }.take(64)
+    return SanitizedEditorReturn(left, top, right, bottom, cleaned)
+}

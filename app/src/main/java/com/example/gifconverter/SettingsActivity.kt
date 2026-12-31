@@ -105,6 +105,13 @@ class SettingsActivity : AppCompatActivity() {
                             Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                     )
                 }
+                // 重复选目录释放上一份未落盘授权（阶段6 G36 不累积）
+                val previousPending = pendingExportUri
+                if (previousPending != null && previousPending != uri &&
+                    previousPending.toString() != baselineExportUri
+                ) {
+                    releaseExportPermission(previousPending)
+                }
                 pendingExportUri = uri
                 pendingExportPath = uriToPath(uri).ifEmpty { uri.toString() }
                 refreshExportUi(enabled = true)
@@ -594,6 +601,13 @@ class SettingsActivity : AppCompatActivity() {
                     tvExportPath.text = pendingExportPath
                 }
             } else {
+                // 关开关释放未落盘新授权；已落盘基线授权保存时再释放
+                val pending = pendingExportUri
+                if (pending != null &&
+                    pending.toString() != baselineExportUri
+                ) {
+                    releaseExportPermission(pending)
+                }
                 pendingExportUri = null
                 pendingExportPath = ""
                 btnSelectExportPath.isEnabled = false

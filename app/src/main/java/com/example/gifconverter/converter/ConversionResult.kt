@@ -5,7 +5,7 @@ sealed class ConversionResult {
         val outputPath: String,
         val fileSize: Long,
         val frameCount: Int,
-        val duration: Int
+        val durationMs: Long
     ) : ConversionResult()
 
     data class Error(

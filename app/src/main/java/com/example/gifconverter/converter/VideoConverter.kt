@@ -43,8 +43,8 @@ class VideoConverter(appContext: Context) {
     fun convert(
         inputPath: String,
         outputPath: String,
-        startTime: Int,
-        duration: Int,
+        startTimeMs: Long,
+        durationMs: Long,
         ffmpegConfig: AppConfig.FFmpegConfig,
         gifskiConfig: AppConfig.GifskiConfig,
         segments: List<TimeRange> = emptyList(),
@@ -68,13 +68,18 @@ class VideoConverter(appContext: Context) {
             }
 
             // C-I8：输入可读/大小/时长校验，片段钳制合并，输入=输出拦截
-            val normalizedSegments =
-                validateInput(inputPath, outputPath, startTime, duration, segments)
+            // 一次探测供校验时长与管线帧率/尺寸共用（阶段6 S5，
+            // 旧版校验、帧率、尺寸各开一次 retriever/extractor）
+            val probe = SourceProbe.probeFile(inputPath, logger)
+            val normalizedSegments = validateInput(
+                inputPath, outputPath, startTimeMs, durationMs, segments,
+                probe.durationMs
+            )
 
             emit(ConversionResult.Progress(ConversionStage.PREPARATION, 0.1f, "准备转换环境"))
             ensureOutputDirectory(outputPath)
 
-            logConversionInfo(startTime, duration, normalizedSegments.size, ffmpegConfig)
+            logConversionInfo(startTimeMs, durationMs, normalizedSegments.size, ffmpegConfig)
 
             // 使用管道化 FFmpeg + Gifski 转换
             emit(ConversionResult.Progress(ConversionStage.GIF_GENERATION, 0.2f, "正在使用管道化 FFmpeg + Gifski 转换"))
@@ -86,8 +91,9 @@ class VideoConverter(appContext: Context) {
                 val frames = mediaProcessor.convertWithPipe(
                     inputPath = inputPath,
                     outputPath = outputPath,
-                    startTime = startTime,
-                    duration = duration,
+                    startTimeMs = startTimeMs,
+                    durationMs = durationMs,
+                    sourceProbe = probe,
                     ffmpegConfig = ffmpegConfig,
                     gifskiConfig = gifskiConfig,
                     segments = normalizedSegments,
@@ -114,7 +120,7 @@ class VideoConverter(appContext: Context) {
                 fileSize = outputFile.length(),
                 // 实际帧数（ffmpeg progress frame=，读不到为逐片段预计值）
                 frameCount = actualFrameCount.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt(),
-                duration = duration
+                durationMs = durationMs
             ))
 
         } catch (e: CancellationException) {
@@ -152,14 +158,15 @@ class VideoConverter(appContext: Context) {
      * - 输入文件须存在、可读、非空，且能读出视频时长；
      * - 输入与输出规范化后相同则拦截，防止毁掉源文件；
      * - 片段负值钳到 0、超长钳到视频时长、排序并合并重叠/相邻；
-     * - 未提供片段时按 startTime/duration 生成并同样钳制。
+     * - 未提供片段时按 startTimeMs/durationMs 生成并同样钳制。
      */
     private fun validateInput(
         inputPath: String,
         outputPath: String,
-        startTime: Int,
-        duration: Int,
-        segments: List<TimeRange>
+        startTimeMs: Long,
+        durationMs: Long,
+        segments: List<TimeRange>,
+        probedDurationMs: Long
     ): List<TimeRange> {
         if (inputPath.isBlank() || outputPath.isBlank()) {
             throw ConversionException("输入/输出路径不能为空", ConversionStage.VALIDATION)
@@ -171,10 +178,10 @@ class VideoConverter(appContext: Context) {
         if (videoFile.length() <= 0L) {
             throw ConversionException("视频文件为空", ConversionStage.VALIDATION)
         }
-        if (startTime < 0) {
+        if (startTimeMs < 0) {
             throw ConversionException("开始时间不能为负数", ConversionStage.VALIDATION)
         }
-        if (duration <= 0) {
+        if (durationMs <= 0) {
             throw ConversionException("持续时间必须大于0", ConversionStage.VALIDATION)
         }
 
@@ -184,7 +191,7 @@ class VideoConverter(appContext: Context) {
             throw ConversionException("输出文件不能与输入文件相同", ConversionStage.VALIDATION)
         }
 
-        var durationMs = SourceProbe.readDurationMs(inputPath, logger)
+        var durationMs = probedDurationMs
         if (durationMs <= 0L) {
             // 时长探测假阴性兜底（阶段2）：已选片段时以最晚片段终点
             // 作为估算时长继续转换并明确记日志，不再硬失败；
@@ -207,11 +214,10 @@ class VideoConverter(appContext: Context) {
         val rawSegments = if (segments.isNotEmpty()) {
             segments
         } else {
-            val startMs = startTime.toLong() * 1000L
-            if (startMs >= durationMs) {
+            if (startTimeMs >= durationMs) {
                 throw ConversionException("开始时间超出视频时长", ConversionStage.VALIDATION)
             }
-            listOf(TimeRange(startMs, startMs + duration.toLong() * 1000L))
+            listOf(TimeRange(startTimeMs, startTimeMs + durationMs))
         }
 
         val cleaned = rawSegments.mapNotNull { segment ->
@@ -249,15 +255,15 @@ class VideoConverter(appContext: Context) {
     }
 
     private fun logConversionInfo(
-        startTime: Int,
-        duration: Int,
+        startTimeMs: Long,
+        durationMs: Long,
         segmentCount: Int,
         config: AppConfig.FFmpegConfig
     ) {
         // 不记录输入/输出全路径（隐私），只记转换参数；DEBUG 级别 release 不落盘
         logger.d("VideoConverter", "开始生成 GIF:")
-        logger.d("VideoConverter", "  开始时间: $startTime")
-        logger.d("VideoConverter", "  持续时间: $duration")
+        logger.d("VideoConverter", "  开始时间: ${startTimeMs}ms")
+        logger.d("VideoConverter", "  持续时间: ${durationMs}ms")
         logger.d("VideoConverter", "  片段数: $segmentCount")
         logger.d("VideoConverter", "  FPS: ${config.fps}")
         logger.d("VideoConverter", "  分辨率: ${config.resolution}")

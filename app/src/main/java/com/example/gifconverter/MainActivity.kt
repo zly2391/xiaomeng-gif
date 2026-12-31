@@ -1,7 +1,6 @@
 package com.example.gifconverter
 
 import android.Manifest
-import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -13,7 +12,6 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
-import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.core.app.ActivityCompat
@@ -23,15 +21,12 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.example.gifconverter.config.AppConfig
-import com.example.gifconverter.converter.ConversionResult
-import com.example.gifconverter.converter.ConversionStage
 import com.example.gifconverter.converter.SettingsManager
 import com.example.gifconverter.converter.ConversionHolder
 import com.example.gifconverter.converter.VideoConverter
 import com.example.gifconverter.converter.shouldClearSelectionOnOutcome
-import com.example.gifconverter.estimator.estimateGifSizeBlocking
-import com.example.gifconverter.estimator.formatSize
 import com.example.gifconverter.editor.TimeRange
+import com.example.gifconverter.estimator.SampleEstimateController
 import com.example.gifconverter.estimator.SampleEstimator
 import com.example.gifconverter.editor.TextOverlayConfig
 import com.example.gifconverter.editor.VideoEditorActivity
@@ -39,15 +34,13 @@ import com.example.gifconverter.exception.AppException
 import com.google.android.material.button.MaterialButton
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import java.io.File
 
 class MainActivity : AppCompatActivity() {
 
-    private lateinit var logger: Logger
+    internal lateinit var logger: Logger
     private lateinit var binaryManager: BinaryManager
     private lateinit var settingsManager: SettingsManager
     private lateinit var videoConverter: VideoConverter
@@ -58,26 +51,17 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var btnSelectVideo: MaterialButton
     private lateinit var btnConvert: MaterialButton
-    private var isConverting = false
+    internal var isConverting = false
 
-    // 体积预估：粗估即时显示，抽样预估用户点按钮触发（不随参数变化自动跑）
+    // 体积预估编排在 SampleEstimateController（阶段6下半迁出）
     private lateinit var estimateRow: LinearLayout
+    private lateinit var tvVideoInfo: TextView
     private lateinit var tvSizeEstimate: TextView
     private lateinit var btnEstimate: MaterialButton
-    private var isEstimating = false
-    private var estimateJob: Job? = null
-    private val estimateCache = SampleEstimator.EstimateCache()
-    // 刷新序号：参数/选片变化后旧的异步粗估结果不得覆盖新显示
-    private var estimateGeneration = 0
-    // 抽样用的源视频副本缓存（同一选片重复预估不重拷），temp_video_ 前缀
-    // 与既有过期清理规则一致；正式转换仍走自己的复制路径
-    private var estimateTempVideo: File? = null
-    private var estimateTempVideoUri: String? = null
-    // EstimateCache 内部字段私有，无法读回 key/bytes/exact 做状态保存与
-    // 重选回滚，故在主页镜像最近一次抽样缓存（put/clear 必须走下方 helper）
-    private var estimateCacheKey: String? = null
-    private var estimateCacheBytes = 0L
-    private var estimateCacheExact = false
+    private lateinit var estimateController: SampleEstimateController
+    private val isEstimating: Boolean
+        get() = ::estimateController.isInitialized &&
+            estimateController.isEstimating
     private lateinit var tvProgress: TextView
     private lateinit var tvProgressDetail: TextView
     private lateinit var progressBar: ProgressBar
@@ -88,8 +72,6 @@ class MainActivity : AppCompatActivity() {
 
     private companion object {
         const val REQUEST_WRITE_EXTERNAL_STORAGE = 1001
-        // 抽样预估总超时：样本约 2 秒，60 秒足够慢速设备；超时回退粗估
-        const val SAMPLE_ESTIMATE_TIMEOUT_MS = 60_000L
         // onSaveInstanceState 前缀：state_ 当前选片，pending_ 重选未确认前的旧选片
         const val STATE_PREFIX = "state_"
         const val PENDING_PREFIX = "pending_"
@@ -98,10 +80,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private var videoUri: Uri? = null
-    private var videoDuration = 0
+    // 时长/起止全程毫秒（阶段6 G29/G41）
+    private var videoDurationMs = 0L
+    private var sourceFingerprint: String? = null
+    private var sourceWidth = 0
+    private var sourceHeight = 0
 
-    private var segmentStart = 0
-    private var segmentEnd = 0
+    private var segmentStartMs = 0L
+    private var segmentEndMs = 0L
     // 编辑器返回的片段（毫秒，按时间轴顺序）
     private var segments: List<TimeRange> = emptyList()
 
@@ -117,22 +103,19 @@ class MainActivity : AppCompatActivity() {
     // 取消则按快照完整回滚（首次选片快照为空状态，回滚后仍为空）
     private var pendingReselectSnapshot: MainSelectionSnapshot? = null
     private var pendingNewVideoUri: Uri? = null
-    private var pendingNewVideoDuration = 0
-    private fun putEstimateCache(key: String, bytes: Long, exact: Boolean) {
-        estimateCache.put(key, bytes, exact)
-        estimateCacheKey = key
-        estimateCacheBytes = bytes
-        estimateCacheExact = exact
-    }
-
-    private fun clearEstimateCache() {
-        estimateCache.clear()
-        estimateCacheKey = null
-        estimateCacheBytes = 0L
-        estimateCacheExact = false
-    }
-
-    private val videoPickerLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+    private var pendingNewVideoDurationMs = 0L
+    private var pendingNewFingerprint: String? = null
+    private var pendingNewWidth = 0
+    private var pendingNewHeight = 0
+    // 本次选片来源是否支持持久化授权（OPEN_DOCUMENT 支持，
+    // GET_CONTENT 不支持、强取必抛，阶段6 G36）
+    internal var lastPickPersistable = false
+    private var pendingNewPersistable = false
+    // 设置按钮防连点（G37，另 Manifest singleTop 双保险）
+    private var lastSettingsClickMs = 0L
+    // API<=28 存储权限等待结果期间挂起的转换（G30）
+    private var convertAfterPermission = false
+    internal val videoPickerLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         if (it.resultCode == RESULT_OK) {
             try {
                 val pickedUri = it.data?.data
@@ -140,23 +123,28 @@ class MainActivity : AppCompatActivity() {
                     showToast("未选择视频")
                     return@registerForActivityResult
                 }
-                // 持久化URI权限，方便以后访问（授权与本次 Intent 绑定，
-                // 须立即取；即使之后编辑器取消回滚，多留一份读授权无害）
-                try {
-                    contentResolver.takePersistableUriPermission(
-                        pickedUri,
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION
-                    )
-                    logger.d("MainActivity", "URI权限已持久化")
-                } catch (e: Exception) {
-                    logger.w("MainActivity", "无法持久化URI权限", e)
+                // 持久化 URI 权限仅 OPEN_DOCUMENT 来源可取（G36）：
+                // GET_CONTENT 强取必抛 SecurityException 被吞、还误导日志。
+                // 授权与本次 Intent 绑定须立即取；编辑器取消时释放这份
+                // 新授权、确认提交时释放旧选片授权，只保留当前选片一份。
+                pendingNewPersistable = lastPickPersistable
+                if (lastPickPersistable) {
+                    try {
+                        contentResolver.takePersistableUriPermission(
+                            pickedUri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        )
+                        logger.d("MainActivity", "URI权限已持久化")
+                    } catch (e: Exception) {
+                        logger.w("MainActivity", "无法持久化URI权限", e)
+                    }
                 }
                 // 不立即覆盖现有状态：先存选片前快照，新视频打开编辑器，
                 // 编辑器确认才提交（见 commitEditorResult），取消完整回滚。
                 // 裁剪只认编辑页确认回传（阶段6 已删 pendingCrop 旁路）。
                 pendingReselectSnapshot = captureSelectionSnapshot()
                 pendingNewVideoUri = pickedUri
-                pendingNewVideoDuration = 0
+                pendingNewVideoDurationMs = 0L
                 openTrimActivity(pickedUri)
             } catch (e: Exception) {
                 logger.e("MainActivity", "处理视频选择失败", e)
@@ -195,44 +183,62 @@ class MainActivity : AppCompatActivity() {
     /** 当前选片全套状态快照（segments 深拷贝，TimeRange 字段可变） */
     private fun captureSelectionSnapshot(): MainSelectionSnapshot = MainSelectionSnapshot(
         videoUriString = videoUri?.toString(),
-        videoDuration = videoDuration,
-        segmentStart = segmentStart,
-        segmentEnd = segmentEnd,
+        videoDurationMs = videoDurationMs,
+        segmentStartMs = segmentStartMs,
+        segmentEndMs = segmentEndMs,
+        sourceFingerprint = sourceFingerprint,
+        sourceWidth = sourceWidth,
+        sourceHeight = sourceHeight,
         segments = segments.map { TimeRange(it.start, it.end) },
         cropLeft = cropLeft,
         cropTop = cropTop,
         cropRight = cropRight,
         cropBottom = cropBottom,
         textOverlay = textOverlay,
-        estimateKey = estimateCacheKey,
-        estimateBytes = estimateCacheBytes,
-        estimateExact = estimateCacheExact
+        estimateKey = estimateController.mirrorKey,
+        estimateBytes = estimateController.mirrorBytes,
+        estimateExact = estimateController.mirrorExact
     )
 
     /** 把快照成套写回主页状态（含抽样预估缓存镜像） */
     private fun applySelectionSnapshot(snapshot: MainSelectionSnapshot) {
         videoUri = snapshot.videoUriString?.let { Uri.parse(it) }
-        videoDuration = snapshot.videoDuration
-        segmentStart = snapshot.segmentStart
-        segmentEnd = snapshot.segmentEnd
+        videoDurationMs = snapshot.videoDurationMs
+        segmentStartMs = snapshot.segmentStartMs
+        segmentEndMs = snapshot.segmentEndMs
+        sourceFingerprint = snapshot.sourceFingerprint
+        sourceWidth = snapshot.sourceWidth
+        sourceHeight = snapshot.sourceHeight
         segments = snapshot.segments.map { TimeRange(it.start, it.end) }
         cropLeft = snapshot.cropLeft
         cropTop = snapshot.cropTop
         cropRight = snapshot.cropRight
         cropBottom = snapshot.cropBottom
         textOverlay = snapshot.textOverlay.sanitized()
-        clearEstimateCache()
-        val key = snapshot.estimateKey
-        if (key != null && snapshot.estimateBytes > 0L) {
-            putEstimateCache(key, snapshot.estimateBytes, snapshot.estimateExact)
-        }
-        estimateGeneration++
+        estimateController.restoreMirror(
+            snapshot.estimateKey, snapshot.estimateBytes, snapshot.estimateExact
+        )
     }
 
     /**
      * 编辑器确认：成套提交新视频状态（裁剪取回传值）。此刻才清
      * 旧预估缓存/抽样副本。
      */
+    /** 释放一份持久化读授权（不存在/已释放静默忽略，G36 只保留当前选片）。 */
+    private fun releasePersistedRead(uri: Uri?) {
+        if (uri == null) return
+        runCatching {
+            if (contentResolver.persistedUriPermissions.any {
+                    it.uri == uri && it.isReadPermission
+                }
+            ) {
+                contentResolver.releasePersistableUriPermission(
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+        }
+    }
+
     private fun commitEditorResult(data: Intent) {
         val editorUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             data.getParcelableExtra(VideoEditorActivity.EXTRA_VIDEO_URI, Uri::class.java)
@@ -241,26 +247,49 @@ class MainActivity : AppCompatActivity() {
             data.getParcelableExtra<Uri>(VideoEditorActivity.EXTRA_VIDEO_URI)
         }
         val newUri = editorUri ?: pendingNewVideoUri
-        val newDuration = pendingNewVideoDuration
+        val newDurationMs = pendingNewVideoDurationMs
+        // 提交新选片后释放旧选片授权（G36 不累积）；同 Uri 重选不释放
+        if (videoUri != null && videoUri != newUri) {
+            releasePersistedRead(videoUri)
+        }
         pendingReselectSnapshot = null
         pendingNewVideoUri = null
-        pendingNewVideoDuration = 0
+        pendingNewVideoDurationMs = 0L
+        pendingNewPersistable = false
 
         // 新视频：清除上一次的体积预估，避免串用（推迟到确认提交才清）
-        clearEstimateCache()
-        deleteEstimateTempVideo()
-        estimateGeneration++
+        estimateController.resetForNewSelection()
 
         videoUri = newUri
-        videoDuration = newDuration
-        segmentStart = data.getIntExtra(VideoEditorActivity.EXTRA_START_TIME, 0)
-        segmentEnd = data.getIntExtra(VideoEditorActivity.EXTRA_END_TIME, newDuration)
-        segments = parseSegmentArray(data.getLongArrayExtra(VideoEditorActivity.EXTRA_SEGMENTS))
-
-        cropLeft = data.getFloatExtra(VideoEditorActivity.EXTRA_CROP_LEFT, 0f)
-        cropTop = data.getFloatExtra(VideoEditorActivity.EXTRA_CROP_TOP, 0f)
-        cropRight = data.getFloatExtra(VideoEditorActivity.EXTRA_CROP_RIGHT, 1f)
-        cropBottom = data.getFloatExtra(VideoEditorActivity.EXTRA_CROP_BOTTOM, 1f)
+        videoDurationMs = newDurationMs
+        sourceFingerprint = pendingNewFingerprint
+        sourceWidth = pendingNewWidth
+        sourceHeight = pendingNewHeight
+        pendingNewFingerprint = null
+        pendingNewWidth = 0
+        pendingNewHeight = 0
+        segmentStartMs = data.getLongExtra(
+            VideoEditorActivity.EXTRA_START_TIME_MS, 0L
+        ).coerceAtLeast(0L)
+        segmentEndMs = data.getLongExtra(
+            VideoEditorActivity.EXTRA_END_TIME_MS, newDurationMs
+        ).coerceAtLeast(0L)
+        // 回传参数入口清洗（G41）：裁剪有限/范围、片段钳时长/上限
+        val sanitizedReturn = sanitizeEditorReturn(
+            cropLeft = data.getFloatExtra(VideoEditorActivity.EXTRA_CROP_LEFT, 0f),
+            cropTop = data.getFloatExtra(VideoEditorActivity.EXTRA_CROP_TOP, 0f),
+            cropRight = data.getFloatExtra(VideoEditorActivity.EXTRA_CROP_RIGHT, 1f),
+            cropBottom = data.getFloatExtra(VideoEditorActivity.EXTRA_CROP_BOTTOM, 1f),
+            segments = parseSegmentArray(
+                data.getLongArrayExtra(VideoEditorActivity.EXTRA_SEGMENTS)
+            ),
+            durationMs = newDurationMs
+        )
+        segments = sanitizedReturn.segments
+        cropLeft = sanitizedReturn.cropLeft
+        cropTop = sanitizedReturn.cropTop
+        cropRight = sanitizedReturn.cropRight
+        cropBottom = sanitizedReturn.cropBottom
         textOverlay = TextOverlayConfig(
             text = data.getStringExtra(VideoEditorActivity.EXTRA_TEXT) ?: "",
             colorArgb = data.getIntExtra(
@@ -291,14 +320,23 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        if (newUri != null && newDuration <= 0) {
-            // 打开编辑器前时长没读到：后台补读，读到再钳制片段并刷新
+        if (newUri != null && newDurationMs <= 0L) {
+            // 打开编辑器前时长没读到：后台补探测，读到再钳制片段并刷新
             lifecycleScope.launch {
-                val duration = withContext(Dispatchers.IO) { getVideoDuration(newUri) }
+                val probe = withContext(Dispatchers.IO) {
+                    com.example.gifconverter.processor.SourceProbe.probeUri(
+                        applicationContext, newUri, logger
+                    )
+                }
                 if (videoUri == newUri) {
-                    videoDuration = duration
-                    if (segmentEnd <= segmentStart || segmentEnd > duration) {
-                        segmentEnd = duration
+                    videoDurationMs = probe.durationMs
+                    sourceFingerprint = probe.fingerprint
+                    sourceWidth = probe.displayWidth ?: 0
+                    sourceHeight = probe.displayHeight ?: 0
+                    if (segmentEndMs <= segmentStartMs ||
+                        segmentEndMs > probe.durationMs
+                    ) {
+                        segmentEndMs = probe.durationMs
                     }
                     updateUI()
                 }
@@ -313,9 +351,17 @@ class MainActivity : AppCompatActivity() {
      */
     private fun rollbackPendingReselect() {
         val snapshot = pendingReselectSnapshot
+        // 编辑器取消：释放待确认新视频的授权（与当前选片相同则保留）
+        if (pendingNewPersistable && pendingNewVideoUri != videoUri) {
+            releasePersistedRead(pendingNewVideoUri)
+        }
         pendingReselectSnapshot = null
         pendingNewVideoUri = null
-        pendingNewVideoDuration = 0
+        pendingNewVideoDurationMs = 0L
+        pendingNewPersistable = false
+        pendingNewFingerprint = null
+        pendingNewWidth = 0
+        pendingNewHeight = 0
         if (snapshot == null) {
             updateUI()
             return
@@ -336,15 +382,50 @@ class MainActivity : AppCompatActivity() {
         binaryManager = BinaryManager(applicationContext)
         settingsManager = SettingsManager(applicationContext)
         videoConverter = VideoConverter(applicationContext)
+        estimateController = SampleEstimateController(
+            context = applicationContext,
+            logger = logger,
+            videoConverter = videoConverter,
+            scope = lifecycleScope,
+            callbacks = object : SampleEstimateController.Callbacks {
+                override fun showToast(message: String) =
+                    this@MainActivity.showToast(message)
+                override fun setEstimateText(text: String) {
+                    tvSizeEstimate.text = text
+                }
+                override fun setEstimateRowVisible(visible: Boolean) {
+                    estimateRow.visibility =
+                        if (visible) View.VISIBLE else View.GONE
+                }
+                override fun setEstimatingUi(estimating: Boolean) {
+                    btnEstimate.text = getString(
+                        if (estimating) {
+                            R.string.btn_cancel_estimate
+                        } else {
+                            R.string.btn_sample_estimate
+                        }
+                    )
+                    btnConvert.isEnabled = !estimating
+                    btnSelectVideo.isEnabled = !estimating
+                }
+                override fun isConverting(): Boolean =
+                    isConverting || ConversionHolder.isRunning
+                override fun currentCacheKey(): String? =
+                    estimateInputs()?.cacheKey()
+                override fun onEstimatingChanged() = updateKeepScreenOn()
+                override fun refreshDisplay() = refreshEstimateDisplay()
+            }
+        )
 
         logger.i("MainActivity", "应用启动")
         logger.d("BinaryManager", binaryManager.getBinaryInfo())
 
-        // 在初始化 binaryManager 之后再清理文件
-        cleanupOldFiles()
+        // 清理移到 IO 线程（阶段6 G40）：递归删目录/大文件不阻塞主线程启动
+        lifecycleScope.launch(Dispatchers.IO) { cleanupOldFiles() }
 
         initViews()
         setupListeners()
+        setupBackPress()
 
         // 旋转已由 configChanges 避免重建；进程重建/其他配置变化靠这里恢复
         // 选片全套状态（含重选未确认快照），再接回转换持有者进度/结果
@@ -361,7 +442,7 @@ class MainActivity : AppCompatActivity() {
         pendingReselectSnapshot?.let { snapshot ->
             writeSnapshotToBundle(outState, PENDING_PREFIX, snapshot)
             outState.putString(KEY_PENDING_NEW_URI, pendingNewVideoUri?.toString())
-            outState.putInt(KEY_PENDING_NEW_DURATION, pendingNewVideoDuration)
+            outState.putLong(KEY_PENDING_NEW_DURATION, pendingNewVideoDurationMs)
         }
     }
 
@@ -371,7 +452,7 @@ class MainActivity : AppCompatActivity() {
             logger.i(
                 "MainActivity",
                 "已恢复选片状态: uri=${snapshot.videoUriString != null} " +
-                    "片段=${snapshot.segments.size} 时长=${snapshot.videoDuration}s"
+                    "片段=${snapshot.segments.size} 时长=${snapshot.videoDurationMs}ms"
             )
         }
         pendingReselectSnapshot =
@@ -379,8 +460,8 @@ class MainActivity : AppCompatActivity() {
         if (pendingReselectSnapshot != null) {
             pendingNewVideoUri =
                 savedInstanceState.getString(KEY_PENDING_NEW_URI)?.let { Uri.parse(it) }
-            pendingNewVideoDuration =
-                savedInstanceState.getInt(KEY_PENDING_NEW_DURATION, 0)
+            pendingNewVideoDurationMs =
+                savedInstanceState.getLong(KEY_PENDING_NEW_DURATION, 0L)
         }
     }
 
@@ -398,9 +479,11 @@ class MainActivity : AppCompatActivity() {
                                 isConverting = false
                                 progressOverlay.visibility = View.GONE
                             }
+                            updateKeepScreenOn()
                         }
                         is ConversionHolder.State.Running -> {
                             isConverting = true
+                            updateKeepScreenOn()
                             progressOverlay.visibility = View.VISIBLE
                             progressBar.isIndeterminate = false
                             progressBar.progress = state.percent
@@ -426,8 +509,9 @@ class MainActivity : AppCompatActivity() {
             finishConversionPreservingSelection()
         }
         when (outcome) {
-            is ConversionHolder.Outcome.Success ->
-                showConversionSuccessDialog(outcome.gifUri, outcome.fileSize)
+            is ConversionHolder.Outcome.Success -> showConversionSuccessDialog(
+                outcome.gifUri, outcome.fileSize, outcome.locationLabel
+            )
             is ConversionHolder.Outcome.ExportFailed ->
                 showToast("转换完成，但保存失败，可直接重试")
             is ConversionHolder.Outcome.Error ->
@@ -445,13 +529,15 @@ class MainActivity : AppCompatActivity() {
     private fun finishConversionClearingSelection() {
         progressOverlay.visibility = View.GONE
         isConverting = false
-        clearEstimateCache()
-        deleteEstimateTempVideo()
-        estimateGeneration++
+        updateKeepScreenOn()
+        estimateController.resetForNewSelection()
         videoUri = null
-        videoDuration = 0
-        segmentStart = 0
-        segmentEnd = 0
+        videoDurationMs = 0L
+        sourceFingerprint = null
+        sourceWidth = 0
+        sourceHeight = 0
+        segmentStartMs = 0L
+        segmentEndMs = 0L
         segments = emptyList()
         cropLeft = 0f
         cropTop = 0f
@@ -465,6 +551,7 @@ class MainActivity : AppCompatActivity() {
     private fun finishConversionPreservingSelection() {
         progressOverlay.visibility = View.GONE
         isConverting = false
+        updateKeepScreenOn()
         updateUI()
     }
     
@@ -478,10 +565,38 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != REQUEST_WRITE_EXTERNAL_STORAGE ||
+            !convertAfterPermission
+        ) {
+            return
+        }
+        convertAfterPermission = false
+        if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+            convertToGif(permissionResolved = true)
+        } else {
+            AlertDialog.Builder(this)
+                .setTitle("未授予存储权限")
+                .setMessage(
+                    "GIF 将保存到应用目录，不会出现在系统相册中。是否继续转换？"
+                )
+                .setPositiveButton("继续转换") { _, _ ->
+                    convertToGif(permissionResolved = true)
+                }
+                .setNegativeButton("取消", null)
+                .show()
+        }
+    }
+
     private fun setupWindow() {
         val window = window
-        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        
+        // 常亮仅转换/抽样期间（阶段6 S11），updateKeepScreenOn 开关
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             val lp = window.attributes
             lp.layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
@@ -489,34 +604,16 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun cleanupOldFiles() {
-        deleteDirectory(filesDir.resolve("lid"))
-        deleteDirectory(cacheDir.resolve("bin"))
-
-        // 清理上次转换遗留的临时视频/GIF（超过一天）
-        val expireTime = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
-        cacheDir.listFiles { file ->
-            file.isFile && (file.name.startsWith("temp_video_") || file.name.startsWith("temp_gif_"))
-        }?.forEach { file ->
-            if (file.lastModified() < expireTime && file.delete()) {
-                logger.i("MainActivity", "已清理临时文件: ${file.name}")
-            }
-        }
-        
-        // 清理旧的自定义FFmpeg文件（Android 14+ 不再支持自定义FFmpeg）
-        filesDir.listFiles { _, name -> 
-            name.startsWith("ffmpeg_custom_") 
-        }?.forEach { file ->
-            if (file.delete()) {
-                logger.i("MainActivity", "已清理旧的自定义FFmpeg文件: ${file.absolutePath}")
-            }
-        }
-    }
-    
-    private fun deleteDirectory(dir: File) {
-        if (dir.exists() && dir.isDirectory) {
-            dir.deleteRecursively()
-            logger.i("MainActivity", "已清理目录: ${dir.absolutePath}")
+    /** 转换/抽样期间常亮，任务结束清除（S11）。 */
+    private fun updateKeepScreenOn() {
+        if (isConverting || isEstimating || ConversionHolder.isRunning) {
+            window.addFlags(
+                android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+            )
+        } else {
+            window.clearFlags(
+                android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+            )
         }
     }
 
@@ -532,6 +629,7 @@ class MainActivity : AppCompatActivity() {
         btnSelectVideo = findViewById(R.id.btn_select_video)
         btnConvert = findViewById(R.id.btn_convert)
         estimateRow = findViewById(R.id.estimate_row)
+        tvVideoInfo = findViewById(R.id.tv_video_info)
         tvSizeEstimate = findViewById(R.id.tv_size_estimate)
         btnEstimate = findViewById(R.id.btn_estimate)
         tvProgress = findViewById(R.id.tv_progress)
@@ -545,15 +643,22 @@ class MainActivity : AppCompatActivity() {
         btnConvert.setOnClickListener { convertToGif() }
         btnEstimate.setOnClickListener {
             if (isEstimating) {
-                logger.i("MainActivity", "用户取消抽样预估")
-                estimateJob?.cancel()
-                videoConverter.cancelConversion()
+                estimateController.cancel()
             } else {
-                startSampleEstimate()
+                estimateController.start(estimateInputs())
             }
         }
         val btnSettings = toolbar.findViewById<android.widget.ImageButton>(R.id.btn_settings)
         btnSettings.setOnClickListener {
+            // 抽样中禁进设置（阶段6 G32）：改参数后旧抽样结果照显过期；
+            // 防连点双实例（G37，Manifest singleTop 双保险）
+            if (isEstimating) {
+                showToast("正在抽样预估，请先取消或等待完成")
+                return@setOnClickListener
+            }
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (now - lastSettingsClickMs < 600L) return@setOnClickListener
+            lastSettingsClickMs = now
             startActivity(android.content.Intent(this, SettingsActivity::class.java))
         }
         btnCancelConversion.setOnClickListener {
@@ -563,21 +668,84 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * 转换/抽样中返回确认（阶段6 G37）：转换在 application 作用域
+     * 后台继续、重开应用可接回结果，但须让用户知情选择，
+     * 不再无感知退出。
+     */
+    private fun setupBackPress() {
+        onBackPressedDispatcher.addCallback(
+            this,
+            object : androidx.activity.OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() {
+                    when {
+                        isConverting || ConversionHolder.isRunning -> {
+                            AlertDialog.Builder(this@MainActivity)
+                                .setTitle("正在转换")
+                                .setMessage(
+                                    "退出后转换将在后台继续，重新打开应用" +
+                                        "可查看进度与结果。"
+                                )
+                                .setPositiveButton("后台继续并退出") { _, _ ->
+                                    finish()
+                                }
+                                .setNegativeButton("取消转换") { _, _ ->
+                                    ConversionHolder.cancel()
+                                }
+                                .setNeutralButton("留在本页", null)
+                                .show()
+                        }
+                        isEstimating -> {
+                            AlertDialog.Builder(this@MainActivity)
+                                .setTitle("正在抽样预估")
+                                .setMessage("退出将取消本次抽样预估。")
+                                .setPositiveButton("取消预估并退出") { _, _ ->
+                                    estimateController.cancel()
+                                    finish()
+                                }
+                                .setNegativeButton("留在本页", null)
+                                .show()
+                        }
+                        else -> finish()
+                    }
+                }
+            }
+        )
+    }
+
     private fun openTrimActivity(uri: Uri) {
         lifecycleScope.launch {
             try {
-                val duration = withContext(Dispatchers.IO) {
-                    getVideoDuration(uri)
+                // 选片校验（阶段6 S15）：一次探测 MIME/可读/时长，
+                // 不合格不进编辑器、回滚旧选片并明确提示
+                val probe = withContext(Dispatchers.IO) {
+                    com.example.gifconverter.processor.SourceProbe.probeUri(
+                        applicationContext, uri, logger
+                    )
                 }
-                // 待确认新视频时长：编辑器确认提交时直接用，不再异步补读
+                val invalidReason =
+                    com.example.gifconverter.processor.SourceProbe
+                        .validatePickedVideo(
+                            probe.mimeType, probe.readable, probe.durationMs
+                        )
+                if (invalidReason != null) {
+                    logger.w("MainActivity", "选片校验不通过: $invalidReason")
+                    rollbackPendingReselect()
+                    showToast(invalidReason)
+                    return@launch
+                }
+                // 待确认新视频探测结果：编辑器确认提交时直接用
                 if (pendingNewVideoUri == uri) {
-                    pendingNewVideoDuration = duration
+                    pendingNewVideoDurationMs = probe.durationMs
+                    pendingNewFingerprint = probe.fingerprint
+                    pendingNewWidth = probe.displayWidth ?: 0
+                    pendingNewHeight = probe.displayHeight ?: 0
                 }
                 val intent = VideoEditorActivity.newIntent(
                     this@MainActivity,
                     uri,
-                    0,
-                    duration
+                    0L,
+                    probe.durationMs
                 )
                 trimLauncher.launch(intent)
             } catch (e: CancellationException) {
@@ -597,21 +765,45 @@ class MainActivity : AppCompatActivity() {
      * refreshEstimateDisplay 按片段是否有效决定。
      */
     private fun updateUI() {
-        if (videoDuration > 0) {
-            segmentEnd = minOf(segmentEnd, videoDuration)
+        if (videoDurationMs > 0L) {
+            segmentEndMs = minOf(segmentEndMs, videoDurationMs)
         }
         val hasVideo = videoUri != null
         emptyState.visibility = if (hasVideo) View.GONE else View.VISIBLE
         btnSelectVideo.visibility = View.VISIBLE
         btnConvert.visibility = if (hasVideo) View.VISIBLE else View.GONE
+        updateVideoInfo()
         refreshEstimateDisplay()
+    }
+
+    /** 已选视频信息行（S11）：时长 · 分辨率 · 片段数（总时长）。 */
+    private fun updateVideoInfo() {
+        if (!::tvVideoInfo.isInitialized || videoUri == null) {
+            if (::tvVideoInfo.isInitialized) tvVideoInfo.visibility = View.GONE
+            return
+        }
+        fun formatMs(ms: Long): String {
+            val totalSec = ms / 1000L
+            return "%d:%02d".format(totalSec / 60, totalSec % 60)
+        }
+        val parts = mutableListOf<String>()
+        if (videoDurationMs > 0L) parts += "时长 ${formatMs(videoDurationMs)}"
+        if (sourceWidth > 0 && sourceHeight > 0) {
+            parts += "分辨率 ${sourceWidth}×$sourceHeight"
+        }
+        val segs = effectiveSegments()
+        if (segs.isNotEmpty()) {
+            parts += "${segs.size} 个片段（共 ${formatMs(totalDurationMs())}）"
+        }
+        tvVideoInfo.text = parts.joinToString(" · ")
+        tvVideoInfo.visibility = if (parts.isEmpty()) View.GONE else View.VISIBLE
     }
 
     /** 当前生效片段（源时间轴毫秒）：编辑器片段优先，否则起止时间单片段 */
     private fun effectiveSegments(): List<TimeRange> = when {
         segments.isNotEmpty() -> segments
-        segmentEnd > segmentStart -> listOf(
-            TimeRange(segmentStart.toLong() * 1000L, segmentEnd.toLong() * 1000L)
+        segmentEndMs > segmentStartMs -> listOf(
+            TimeRange(segmentStartMs, segmentEndMs)
         )
         else -> emptyList()
     }
@@ -636,260 +828,28 @@ class MainActivity : AppCompatActivity() {
         return ffmpegConfig to appConfig.gifski
     }
 
-    private fun estimateLabel(bytes: Long, sampled: Boolean, exact: Boolean): String = when {
-        exact -> "预计 ${formatSize(bytes)}（整片样本，基本确切）"
-        sampled -> "预计约 ${formatSize(bytes)}（抽样推算）"
-        else -> "预计约 ${formatSize(bytes)}（粗估，点「抽样预估」更准）"
+    /** 当前预估输入快照；无选片返回 null。 */
+    private fun estimateInputs(): SampleEstimateController.Inputs? {
+        val uri = videoUri ?: return null
+        val (ffmpegConfig, gifskiConfig) = currentConfigs()
+        return SampleEstimateController.Inputs(
+            uri = uri,
+            segments = effectiveSegments(),
+            ffmpegConfig = ffmpegConfig,
+            gifskiConfig = gifskiConfig,
+            textOverlay = textOverlay,
+            sourceFingerprint = sourceFingerprint ?: "",
+            totalDurationMs = totalDurationMs()
+        )
     }
 
-    /**
-     * 刷新预估显示：有同键抽样缓存直接显示抽样结果，否则异步算粗估。
-     * 参数/片段/选片变化后键不符，旧抽样结果不会再显示。
-     */
     private fun refreshEstimateDisplay() {
-        val uri = videoUri
-        if (uri == null || effectiveSegments().isEmpty()) {
-            estimateRow.visibility = View.GONE
-            return
-        }
-        estimateRow.visibility = View.VISIBLE
-        if (isEstimating) return
-        val (ffmpegConfig, gifskiConfig) = currentConfigs()
-        val key = SampleEstimator.cacheKey(
-            uri.toString(), effectiveSegments(), ffmpegConfig, gifskiConfig, textOverlay
-        )
-        val cached = estimateCache.get(key)
-        if (cached != null) {
-            tvSizeEstimate.text = estimateLabel(cached.first, sampled = true, exact = cached.second)
-            return
-        }
-        val generation = ++estimateGeneration
-        val durationMs = totalDurationMs()
-        tvSizeEstimate.text = "正在估算大小…"
-        lifecycleScope.launch {
-            val rough = withContext(Dispatchers.IO) {
-                estimateGifSize(uri, ffmpegConfig, gifskiConfig, durationMs)
-            }
-            if (generation == estimateGeneration && !isEstimating && videoUri == uri) {
-                tvSizeEstimate.text = estimateLabel(rough, sampled = false, exact = false)
-            }
+        if (::estimateController.isInitialized) {
+            estimateController.refresh(estimateInputs())
         }
     }
 
-    private fun deleteEstimateTempVideo() {
-        estimateTempVideo?.delete()
-        estimateTempVideo = null
-        estimateTempVideoUri = null
-    }
-
-    /** 抽样入口：同键命中缓存不重跑；否则真转样本推算，可取消、60 秒超时 */
-    private fun startSampleEstimate() {
-        if (isConverting || ConversionHolder.isRunning) {
-            showToast("正在转换中，请稍候...")
-            return
-        }
-        val uri = videoUri
-        if (uri == null || effectiveSegments().isEmpty()) {
-            showToast("请先选择视频")
-            return
-        }
-        val (ffmpegConfig, gifskiConfig) = currentConfigs()
-        val segmentsSnapshot = effectiveSegments()
-        val key = SampleEstimator.cacheKey(
-            uri.toString(), segmentsSnapshot, ffmpegConfig, gifskiConfig, textOverlay
-        )
-        estimateCache.get(key)?.let { cached ->
-            logger.i("MainActivity", "抽样预估命中缓存，预计 ${cached.first} bytes，不重跑样本")
-            tvSizeEstimate.text = estimateLabel(cached.first, sampled = true, exact = cached.second)
-            return
-        }
-
-        isEstimating = true
-        estimateGeneration++
-        btnEstimate.text = getString(R.string.btn_cancel_estimate)
-        btnConvert.isEnabled = false
-        btnSelectVideo.isEnabled = false
-        tvSizeEstimate.text = "正在抽样预估…（真转约 2 秒样本）"
-
-        var refreshAfter = false
-        estimateJob = lifecycleScope.launch {
-            try {
-                val result = runSampleEstimate(uri, segmentsSnapshot, ffmpegConfig, gifskiConfig)
-                if (result != null) {
-                    putEstimateCache(key, result.first, result.second)
-                    tvSizeEstimate.text =
-                        estimateLabel(result.first, sampled = true, exact = result.second)
-                } else {
-                    // 抽样失败/超时：回退粗估并明确标注
-                    val rough = withContext(Dispatchers.IO) {
-                        estimateGifSize(uri, ffmpegConfig, gifskiConfig, totalDurationMs())
-                    }
-                    tvSizeEstimate.text =
-                        "抽样预估失败，预计约 ${formatSize(rough)}（粗估）"
-                    showToast("抽样预估失败，已显示粗估")
-                }
-            } catch (e: CancellationException) {
-                refreshAfter = true
-                showToast("已取消抽样预估")
-                throw e
-            } catch (e: Exception) {
-                logger.e("MainActivity", "抽样预估异常，回退粗估", e)
-                refreshAfter = true
-            } finally {
-                isEstimating = false
-                estimateJob = null
-                btnEstimate.text = getString(R.string.btn_sample_estimate)
-                btnConvert.isEnabled = true
-                btnSelectVideo.isEnabled = true
-                if (refreshAfter) refreshEstimateDisplay()
-            }
-        }
-    }
-
-    /**
-     * 真转抽样窗口到临时文件（不存相册）并外推预计大小。
-     * 参数与正式转换完全相同（同一配置对象、同一管线），
-     * 只是片段换成抽样窗口、超时更短。失败/超时返回 null，
-     * 取消抛 CancellationException；临时样本文件必清理。
-     * @return 预计字节数 to 是否整片样本
-     */
-    private suspend fun runSampleEstimate(
-        uri: Uri,
-        segmentsSnapshot: List<TimeRange>,
-        ffmpegConfig: AppConfig.FFmpegConfig,
-        gifskiConfig: AppConfig.GifskiConfig
-    ): Pair<Long, Boolean>? {
-        val plan = SampleEstimator.planWindows(segmentsSnapshot)
-        if (plan.windows.isEmpty()) return null
-        val totalMs = segmentsSnapshot.sumOf { it.end - it.start }
-        val sampleGif = File(cacheDir, "temp_gif_sample_${System.currentTimeMillis()}.gif")
-        try {
-            val videoPath = withContext(Dispatchers.IO) { ensureEstimateTempVideo(uri) }
-            val sourceFps = withContext(Dispatchers.IO) {
-                videoConverter.readSourceFps(videoPath)
-            }
-            val effectiveFps = SampleEstimator.effectiveFps(ffmpegConfig, sourceFps)
-            // 逐片段帧数口径与正式转换命令一致（阶段2），不再总时长一次取整
-            val totalFrames = SampleEstimator.frameCountForSegments(
-                segmentsSnapshot, effectiveFps
-            )
-            val sampleFrames = SampleEstimator.frameCountForSegments(
-                plan.windows, effectiveFps
-            )
-            logger.i(
-                "MainActivity",
-                "抽样预估开始: 窗口=${plan.windows} 整片样本=${plan.exact} " +
-                    "总时长=${totalMs}ms 样本时长=${plan.sampleDurationMs}ms " +
-                    "源帧率=${sourceFps ?: "未知"} 生效帧率=$effectiveFps " +
-                    "总帧数=$totalFrames 样本帧数=$sampleFrames " +
-                    "最大宽=${ffmpegConfig.resolution} 原分辨率=${ffmpegConfig.useOriginalResolution} " +
-                    "缩放=${ffmpegConfig.scaleAlgorithm} 抖动=${ffmpegConfig.zscaleDither} " +
-                    "quality=${gifskiConfig.quality} motion=${gifskiConfig.motionQuality} " +
-                    "lossy=${gifskiConfig.lossyQuality} fast=${gifskiConfig.fastMode} " +
-                    "speed=${gifskiConfig.speed}"
-            )
-            var errorMessage: String? = null
-            var succeeded = false
-            val completed = withTimeoutOrNull(SAMPLE_ESTIMATE_TIMEOUT_MS) {
-                videoConverter.convert(
-                    inputPath = videoPath,
-                    outputPath = sampleGif.absolutePath,
-                    startTime = 0,
-                    duration = ((plan.sampleDurationMs + 999) / 1000)
-                        .toInt().coerceAtLeast(1),
-                    ffmpegConfig = ffmpegConfig,
-                    gifskiConfig = gifskiConfig,
-                    segments = plan.windows,
-                    textOverlay = textOverlay,
-                    timeoutMs = SAMPLE_ESTIMATE_TIMEOUT_MS
-                ).collect { result ->
-                    when (result) {
-                        is ConversionResult.Success -> succeeded = true
-                        is ConversionResult.Error -> errorMessage = result.message
-                        is ConversionResult.Progress -> Unit
-                    }
-                }
-                true
-            }
-            if (completed == null) {
-                // 超时：结束子进程，不让样本转换拖住后续正式转换
-                videoConverter.cancelConversion()
-                logger.w(
-                    "MainActivity",
-                    "抽样预估超时（${SAMPLE_ESTIMATE_TIMEOUT_MS / 1000}秒），回退粗估"
-                )
-                return null
-            }
-            if (!succeeded || !sampleGif.isFile || sampleGif.length() <= 0L) {
-                logger.w("MainActivity", "抽样预估失败: ${errorMessage ?: "样本文件无效"}，回退粗估")
-                return null
-            }
-            val sampleBytes = sampleGif.length()
-            val estimated = if (plan.exact) {
-                sampleBytes
-            } else {
-                SampleEstimator.extrapolateBytes(sampleBytes, sampleFrames, totalFrames)
-            }
-            val rough = withContext(Dispatchers.IO) {
-                estimateGifSize(uri, ffmpegConfig, gifskiConfig, totalMs)
-            }
-            logger.i(
-                "MainActivity",
-                "抽样预估完成: 样本字节=$sampleBytes 样本帧数=$sampleFrames " +
-                    "总帧数=$totalFrames 预计大小=$estimated bytes " +
-                    "（${formatSize(estimated)}，整片样本=${plan.exact}），粗估对照=$rough bytes"
-            )
-            return estimated to plan.exact
-        } finally {
-            if (sampleGif.exists() && !sampleGif.delete()) {
-                logger.w("MainActivity", "删除抽样临时文件失败: ${sampleGif.name}")
-            }
-        }
-    }
-
-    /** 抽样用源视频副本：同一选片复用，换片重拷；阻塞 IO，须在 IO 线程调用 */
-    private fun ensureEstimateTempVideo(uri: Uri): String {
-        val existing = estimateTempVideo
-        if (existing != null && existing.isFile && existing.length() > 0L &&
-            estimateTempVideoUri == uri.toString()
-        ) {
-            return existing.absolutePath
-        }
-        deleteEstimateTempVideo()
-        val tempFile = File(cacheDir, "temp_video_estimate_${System.currentTimeMillis()}.mp4")
-        contentResolver.openInputStream(uri)?.use { input ->
-            tempFile.outputStream().use { output -> input.copyTo(output, 8192) }
-        } ?: throw AppException.FileException("无法打开视频输入流")
-        estimateTempVideo = tempFile
-        estimateTempVideoUri = uri.toString()
-        logger.d("MainActivity", "抽样源视频副本就绪: ${tempFile.name}")
-        return tempFile.absolutePath
-    }
-
-    private fun getVideoDuration(uri: Uri): Int {
-        val retriever = android.media.MediaMetadataRetriever()
-        return try {
-            retriever.setDataSource(this, uri)
-            val durationStr = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)
-            ((durationStr?.toLong() ?: 0) / 1000).toInt()
-        } catch (e: Exception) {
-            logger.e("MediaMetadataRetriever", "获取时长失败", e)
-            0
-        } finally {
-            retriever.release()
-        }
-    }
-
-    private fun selectVideo() {
-        if (isConverting || ConversionHolder.isRunning) {
-            showToast("正在转换中，请稍候...")
-            return
-        }
-        // 通过系统文件选择器（SAF）选片，无需申请任何存储权限
-        openVideoPicker()
-    }
-
-    private fun convertToGif() {
+    private fun convertToGif(permissionResolved: Boolean = false) {
         if (isConverting || ConversionHolder.isRunning) {
             showToast("正在转换中，请稍候...")
             return
@@ -905,30 +865,29 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        val duration = if (segments.isNotEmpty()) {
-            // 片段是毫秒，VideoConverter 的 duration 语义是秒
-            (segments.sumOf { it.end - it.start } / 1000L).toInt().coerceAtLeast(1)
-        } else {
-            segmentEnd - segmentStart
-        }
-        if (duration <= 0) {
+        val durationMs = totalDurationMs()
+        if (durationMs <= 0L) {
             showToast("片段时间无效")
             return
         }
 
-        // Android 9 及以下保存到公共 Pictures/小萌GIF 需要旧式存储权限，
-        // 转换开始前请求（Manifest 已声明 maxSdkVersion=28，Android 10+ 不受影响）。
-        // 用户拒绝时导出会明确记日志并回退应用目录，不静默失败。
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+        // Android 9 及以下保存到公共 Pictures/小萌GIF 需要旧式存储权限
+        // （Manifest maxSdkVersion=28）。阶段6 G30：请求后等结果再启动，
+        // 不再请求完立即转换（旧版权限还没批、导出已回退应用目录）；
+        // 拒绝时弹窗明示回退应用目录，用户确认才继续。
+        if (!permissionResolved &&
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
             ContextCompat.checkSelfPermission(
                 this, Manifest.permission.WRITE_EXTERNAL_STORAGE
             ) != PackageManager.PERMISSION_GRANTED
         ) {
+            convertAfterPermission = true
             ActivityCompat.requestPermissions(
                 this,
                 arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE),
                 REQUEST_WRITE_EXTERNAL_STORAGE
             )
+            return
         }
 
         val (ffmpegConfig, gifskiConfig) = currentConfigs()
@@ -943,15 +902,16 @@ class MainActivity : AppCompatActivity() {
         // 有同键抽样缓存把推算值带给持有者，否则持有者在 IO 线程算粗估；
         // 转换+导出全程在 application 作用域持有者跑，Activity 重建不取消
         val estimateKey = SampleEstimator.cacheKey(
-            sourceUri.toString(), effectiveSegments(), ffmpegConfig, gifskiConfig, textOverlay
+            sourceUri.toString(), effectiveSegments(), ffmpegConfig, gifskiConfig,
+            textOverlay, sourceFingerprint ?: ""
         )
-        val cachedEstimate = estimateCache.get(estimateKey)
+        val cachedEstimate = estimateController.cached(estimateKey)
         val started = ConversionHolder.start(
             applicationContext,
             ConversionHolder.Request(
                 sourceUri = sourceUri,
-                segmentStart = segmentStart,
-                duration = duration,
+                segmentStartMs = segmentStartMs,
+                durationMs = durationMs,
                 segments = segments.map { TimeRange(it.start, it.end) },
                 ffmpegConfig = ffmpegConfig,
                 gifskiConfig = gifskiConfig,
@@ -966,6 +926,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         isConverting = true
+        updateKeepScreenOn()
         progressOverlay.visibility = View.VISIBLE
         progressBar.isIndeterminate = false
         progressBar.progress = 0
@@ -973,118 +934,4 @@ class MainActivity : AppCompatActivity() {
         tvProgressDetail.text = "正在复制视频文件..."
     }
 
-    /** 粗估入口（阻塞 IO，须在 IO 线程调用）：实现抽到顶层供转换持有者共用 */
-    private fun estimateGifSize(
-        uri: Uri,
-        ffmpegConfig: AppConfig.FFmpegConfig,
-        gifskiConfig: AppConfig.GifskiConfig,
-        durationMs: Long
-    ): Long = estimateGifSizeBlocking(
-        applicationContext, logger, uri, ffmpegConfig, gifskiConfig, durationMs
-    )
-
-    private fun showConversionSuccessDialog(gifUri: Uri, fileSize: Long) {
-        val builder = AlertDialog.Builder(this)
-            .setTitle("转换成功")
-            .setMessage("文件大小: ${fileSize / 1024}KB\n文件已保存")
-            .setNegativeButton("完成", null)
-
-        builder.setNeutralButton("查看") { _, _ -> openGif(gifUri) }
-        // 导出已统一为 content://（MediaStore/SAF/FileProvider），恒提供分享；
-        // 仅 FileProvider 覆盖不到的自定义目录回退 file:// 时不提供
-        // （file:// 在 Android 7+ 跨应用分享会抛 FileUriExposedException）
-        if (gifUri.scheme == "content") {
-            builder.setPositiveButton("分享") { _, _ -> shareGif(gifUri) }
-        }
-        builder.show()
-    }
-
-    private fun shareGif(gifUri: Uri) {
-        try {
-            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                type = "image/gif"
-                putExtra(Intent.EXTRA_STREAM, gifUri)
-                // ClipData + 授权标志缺一不可：仅 EXTRA_STREAM 时
-                // 部分接收方拿不到 content:// 读授权
-                clipData = ClipData.newRawUri("GIF", gifUri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            val chooser = Intent.createChooser(shareIntent, "分享 GIF").apply {
-                clipData = ClipData.newRawUri("GIF", gifUri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            startActivity(chooser)
-        } catch (e: Exception) {
-            logger.e("MainActivity", "分享 GIF 失败", e)
-            showToast("分享失败: ${e.message}")
-        }
-    }
-
-    private fun openGif(gifUri: Uri) {
-        try {
-            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(gifUri, "image/gif")
-                clipData = ClipData.newRawUri("GIF", gifUri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            startActivity(viewIntent)
-        } catch (e: Exception) {
-            logger.e("MainActivity", "打开 GIF 失败", e)
-            showToast("没有可以查看该文件的应用")
-        }
-    }
-
-    private fun showToast(message: String) {
-        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
-    }
-
-    private fun openVideoPicker() {
-        logger.i("MainActivity", "正在打开视频选择器...")
-        
-        val items = arrayOf("选择视频", "浏览文件")
-        
-        AlertDialog.Builder(this)
-            .setTitle("选择视频来源")
-            .setItems(items) { _, which ->
-                when (which) {
-                    0 -> openMediaPicker()
-                    1 -> openDocumentPicker()
-                }
-            }
-            .setNegativeButton("取消", null)
-            .show()
-    }
-    
-    private fun openMediaPicker() {
-        try {
-            val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
-                type = "video/*"
-                addCategory(Intent.CATEGORY_OPENABLE)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            videoPickerLauncher.launch(Intent.createChooser(intent, "选择视频"))
-            logger.i("MainActivity", "视频选择器已启动")
-        } catch (e: Exception) {
-            logger.e("MainActivity", "启动视频选择器失败", e)
-            showToast("启动视频选择器失败: ${e.message}")
-        }
-    }
-    
-    private fun openDocumentPicker() {
-        try {
-            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                addCategory(Intent.CATEGORY_OPENABLE)
-                type = "video/*"
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
-            }
-            videoPickerLauncher.launch(intent)
-            logger.i("MainActivity", "文件选择器已启动")
-        } catch (e: Exception) {
-            logger.e("MainActivity", "启动文件选择器失败", e)
-            showToast("启动文件选择器失败: ${e.message}")
-        }
-    }
-
 }
-

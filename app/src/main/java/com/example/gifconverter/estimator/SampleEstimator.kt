@@ -180,12 +180,15 @@ object SampleEstimator {
         segments: List<TimeRange>,
         ffmpeg: AppConfig.FFmpegConfig,
         gifski: AppConfig.GifskiConfig,
-        textOverlay: TextOverlayConfig? = null
+        textOverlay: TextOverlayConfig? = null,
+        // 源文件指纹（大小:mtime，阶段6 G4）：同 URI 内容被替换后
+        // 旧抽样结果失效，不再只认 URI 字符串
+        sourceFingerprint: String = ""
     ): String {
         val segmentPart = segments.joinToString(",") { "${it.start}-${it.end}" }
         // 文字参数纳入键：改文字/颜色/字号/位置后旧抽样结果自动失效
         val textPart = textOverlay?.cacheKeyPart() ?: ""
-        return "$sourceId|$segmentPart|$ffmpeg|$gifski|$textPart"
+        return "$sourceId@$sourceFingerprint|$segmentPart|$ffmpeg|$gifski|$textPart"
     }
 
     /** 单条内存缓存：只保留最近一次抽样结果，键不符即视为失效 */

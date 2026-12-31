@@ -96,8 +96,10 @@ class MediaProcessor(
     suspend fun convertWithPipe(
         inputPath: String,
         outputPath: String,
-        startTime: Int,
-        duration: Int,
+        startTimeMs: Long,
+        durationMs: Long,
+        // 调用方已探测时透传，避免重复探测（S5）；null 时本层自探
+        sourceProbe: SourceProbe.FileProbe? = null,
         ffmpegConfig: AppConfig.FFmpegConfig,
         gifskiConfig: AppConfig.GifskiConfig,
         segments: List<TimeRange> = emptyList(),
@@ -144,7 +146,8 @@ class MediaProcessor(
             // 生效帧率统一解析：极致画质按源帧率整除选取；手动帧率
             // 高于源帧率封顶（复制帧只涨体积，阶段2）。ffmpeg 抽帧与
             // gifski 时间轴必须用同一个生效值，故在此替换配置。
-            val sourceFps = SourceProbe.readSourceFps(inputPath, logger)
+            val probe = sourceProbe ?: SourceProbe.probeFile(inputPath, logger)
+            val sourceFps = probe.sourceFps
             val resolvedFps = if (ffmpegConfig.autoFpsFromSource) {
                 val chosen = AppConfig.divisorFps(sourceFps)
                 logger.i(
@@ -190,7 +193,13 @@ class MediaProcessor(
             // 输出宽度只解析一次：设置宽度为最大输出宽度，不超过裁剪后源可见
             // 宽度（小源不放大）；FFmpeg 缩放与 Gifski --width 共用同一生效值。
             // 多片段来自同一输入文件，尺寸一致，无需逐片段取保守值。
-            val sourceSize = SourceProbe.readSourceVideoSize(inputPath, logger)
+            val sourceSize = if (probe.displayWidth != null &&
+                probe.displayHeight != null
+            ) {
+                probe.displayWidth to probe.displayHeight
+            } else {
+                null
+            }
             val widthResolution = AppConfig.resolveOutputWidth(
                 effectiveFfmpegConfig, sourceSize?.first, sourceSize?.second
             )
@@ -230,12 +239,12 @@ class MediaProcessor(
             val ffmpegPath = binaryManager.getFfmpegPath()
             val gifskiPath = binaryManager.getGifskiPath()
 
-            // 归一化片段：未提供片段时按 startTime/duration 生成单片段；
+            // 归一化片段：未提供片段时按 startTimeMs/durationMs 生成单片段；
             // 负值钳到 0、排序并合并重叠，避免 trim 区间非法或重复编码
             val normalizedSegments = if (segments.isNotEmpty()) {
                 normalizeSegments(segments)
             } else {
-                if (startTime < 0 || duration <= 0) {
+                if (startTimeMs < 0 || durationMs <= 0) {
                     throw VideoConverter.ConversionException(
                         "片段时间无效",
                         ConversionStage.VALIDATION
@@ -244,8 +253,8 @@ class MediaProcessor(
                 normalizeSegments(
                     listOf(
                         TimeRange(
-                            startTime.toLong() * 1000L,
-                            (startTime.toLong() + duration.toLong()) * 1000L
+                            startTimeMs,
+                            startTimeMs + durationMs
                         )
                     )
                 )

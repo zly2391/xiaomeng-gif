@@ -40,6 +40,7 @@
             android:theme="@style/Theme.GifConverter" />
         <activity
             android:name=".SettingsActivity"
+            android:launchMode="singleTop"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
             android:exported="false"
             android:theme="@style/Theme.GifConverter" />

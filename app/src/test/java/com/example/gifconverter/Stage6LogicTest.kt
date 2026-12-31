@@ -1,6 +1,9 @@
 package com.example.gifconverter
 
+import com.example.gifconverter.config.AppConfig
 import com.example.gifconverter.editor.FrameTable
+import com.example.gifconverter.editor.TimeRange
+import com.example.gifconverter.estimator.SampleEstimator
 import com.example.gifconverter.processor.SourceProbe
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -106,4 +109,64 @@ class Stage6LogicTest {
         )
         assertEquals("", docIdToDisplayPath("nocolon", "/storage/emulated/0"))
     }
+
+    @Test
+    fun sanitizeEditorReturnClampsCropAndSegments() {
+        // 非有限/颠倒裁剪回退全幅；片段钳时长、丢空段（G41）
+        val bad = sanitizeEditorReturn(
+            Float.NaN, 0.9f, 0.1f, Float.POSITIVE_INFINITY,
+            listOf(TimeRange(-500, 2000), TimeRange(9000, 20000),
+                TimeRange(3000, 3000)),
+            durationMs = 10000L
+        )
+        assertEquals(0f, bad.cropLeft, 0f)
+        assertEquals(1f, bad.cropRight, 0f)
+        assertEquals(
+            listOf(TimeRange(0, 2000), TimeRange(9000, 10000)), bad.segments
+        )
+        val ok = sanitizeEditorReturn(
+            0.1f, 0.2f, 0.9f, 0.8f,
+            listOf(TimeRange(100, 900)), durationMs = 10000L
+        )
+        assertEquals(0.1f, ok.cropLeft, 0f)
+        assertEquals(listOf(TimeRange(100, 900)), ok.segments)
+        // 片段上限 64
+        val many = sanitizeEditorReturn(
+            0f, 0f, 1f, 1f,
+            (0 until 100).map { TimeRange(it * 1000L, it * 1000L + 500) },
+            durationMs = 0L
+        )
+        assertEquals(64, many.segments.size)
+    }
+
+    @Test
+    fun validatePickedVideoRejectsBadPicks() {
+        assertNull(SourceProbe.validatePickedVideo("video/mp4", true, 5000))
+        assertNull(SourceProbe.validatePickedVideo(null, true, 5000))
+        assertNotNull(SourceProbe.validatePickedVideo("image/png", true, 5000))
+        assertNotNull(SourceProbe.validatePickedVideo("video/mp4", false, 5000))
+        assertNotNull(SourceProbe.validatePickedVideo("video/mp4", true, 0))
+    }
+
+    @Test
+    fun cacheKeyChangesWithSourceFingerprint() {
+        // 同 URI 换内容（大小/mtime 变）旧抽样缓存失效（G4）
+        val segments = listOf(TimeRange(0, 5000))
+        val ffmpeg = AppConfig.FFmpegConfig()
+        val gifski = AppConfig.GifskiConfig()
+        val a = SampleEstimator.cacheKey(
+            "uri", segments, ffmpeg, gifski, null, "1000:111"
+        )
+        val b = SampleEstimator.cacheKey(
+            "uri", segments, ffmpeg, gifski, null, "2000:222"
+        )
+        assertFalse(a == b)
+        assertEquals(
+            a,
+            SampleEstimator.cacheKey(
+                "uri", segments, ffmpeg, gifski, null, "1000:111"
+            )
+        )
+    }
+
 }

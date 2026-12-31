@@ -16,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -74,7 +75,11 @@ internal object ConversionHolder {
     sealed interface Outcome {
         val kind: ConversionOutcomeKind
 
-        data class Success(val gifUri: Uri, val fileSize: Long) : Outcome {
+        data class Success(
+            val gifUri: Uri,
+            val fileSize: Long,
+            val locationLabel: String = ""
+        ) : Outcome {
             override val kind = ConversionOutcomeKind.SUCCESS
         }
 
@@ -97,8 +102,8 @@ internal object ConversionHolder {
 
     data class Request(
         val sourceUri: Uri,
-        val segmentStart: Int,
-        val duration: Int,
+        val segmentStartMs: Long,
+        val durationMs: Long,
         val segments: List<TimeRange>,
         val ffmpegConfig: AppConfig.FFmpegConfig,
         val gifskiConfig: AppConfig.GifskiConfig,
@@ -229,20 +234,34 @@ internal object ConversionHolder {
                     "temp_video_${System.currentTimeMillis()}.mp4"
                 )
                 tempVideo = tempFile
-                appContext.contentResolver.openInputStream(request.sourceUri)
-                    ?.use { input ->
-                        tempFile.outputStream().use { output ->
-                            input.copyTo(output, 8192)
-                        }
-                    } ?: throw AppException.FileException("无法打开视频输入流")
+                try {
+                    appContext.contentResolver.openInputStream(request.sourceUri)
+                        ?.use { input ->
+                            tempFile.outputStream().use { output ->
+                                // 分块复制查取消（阶段6 G33）：大文件阻塞
+                                // copyTo 期间取消不生效、半截文件留存
+                                val buffer = ByteArray(64 * 1024)
+                                while (true) {
+                                    ensureActive()
+                                    val read = input.read(buffer)
+                                    if (read < 0) break
+                                    output.write(buffer, 0, read)
+                                }
+                            }
+                        } ?: throw AppException.FileException("无法打开视频输入流")
+                } catch (e: Exception) {
+                    // 取消/失败删半截副本，不留残件
+                    if (tempFile.exists()) tempFile.delete()
+                    throw e
+                }
                 logger.d("MainActivity", "文件复制完成: ${tempFile.name}")
                 tempFile.absolutePath
             }
             videoConverter.convert(
                 inputPath = videoPath,
                 outputPath = tempGif.absolutePath,
-                startTime = request.segmentStart,
-                duration = request.duration,
+                startTimeMs = request.segmentStartMs,
+                durationMs = request.durationMs,
                 ffmpegConfig = request.ffmpegConfig,
                 gifskiConfig = request.gifskiConfig,
                 segments = request.segments,
@@ -279,14 +298,19 @@ internal object ConversionHolder {
                             detail = "正在保存…",
                             percent = 100
                         )
-                        val savedUri = withContext(Dispatchers.IO) {
+                        val exported = withContext(Dispatchers.IO) {
                             exportGifToDestination(
                                 appContext, settingsManager, logger,
                                 tempGif, outputName
                             )
                         }
-                        if (savedUri != null) {
-                            finishOnce(Outcome.Success(savedUri, result.fileSize))
+                        if (exported != null) {
+                            finishOnce(
+                                Outcome.Success(
+                                    exported.uri, result.fileSize,
+                                    exported.locationLabel
+                                )
+                            )
                         } else {
                             finishOnce(Outcome.ExportFailed(result.fileSize))
                         }

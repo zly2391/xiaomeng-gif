@@ -19,7 +19,7 @@
     <!-- 主界面 -->
     <string name="main_empty_title">选择视频开始制作GIF</string>
     <string name="main_empty_subtitle">支持裁剪、调整参数，制作高质量GIF</string>
-    <string name="main_drag_hint">拖拽视频到此处也可导入</string>
+    <string name="main_select_hint">点击下方按钮选择视频</string>
     <string name="btn_select_video">选择视频</string>
     <string name="btn_generate_gif">生成GIF</string>
     <string name="btn_sample_estimate">抽样预估</string>

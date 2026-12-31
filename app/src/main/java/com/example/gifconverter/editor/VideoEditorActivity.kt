@@ -34,8 +34,9 @@ class VideoEditorActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_VIDEO_URI = "video_uri"
-        const val EXTRA_START_TIME = "start_time"
-        const val EXTRA_END_TIME = "end_time"
+        // 起止时间毫秒（阶段6 G29 整秒回传改毫秒，与片段同口径）
+        const val EXTRA_START_TIME_MS = "start_time_ms"
+        const val EXTRA_END_TIME_MS = "end_time_ms"
         const val EXTRA_SAVE_AND_CONVERT = "save_and_convert"
         // 片段列表，格式为 [start0, end0, start1, end1, ...]（毫秒）
         const val EXTRA_SEGMENTS = "segments"
@@ -77,13 +78,13 @@ class VideoEditorActivity : AppCompatActivity() {
         fun newIntent(
             context: Context,
             videoUri: Uri,
-            startTime: Int = 0,
-            endTime: Int = 0
+            startTimeMs: Long = 0L,
+            endTimeMs: Long = 0L
         ): Intent {
             return Intent(context, VideoEditorActivity::class.java).apply {
                 putExtra(EXTRA_VIDEO_URI, videoUri)
-                putExtra(EXTRA_START_TIME, startTime)
-                putExtra(EXTRA_END_TIME, endTime)
+                putExtra(EXTRA_START_TIME_MS, startTimeMs)
+                putExtra(EXTRA_END_TIME_MS, endTimeMs)
             }
         }
     }
@@ -448,8 +449,9 @@ class VideoEditorActivity : AppCompatActivity() {
 
     private fun setupWindow() {
         val window = window
-        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        
+        // 常亮仅播放期间（阶段6 S11）：onPlayingChanged 里开关，
+        // 不再进编辑页就常亮耗电
+
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
             val lp = window.attributes
             lp.layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
@@ -465,10 +467,10 @@ class VideoEditorActivity : AppCompatActivity() {
             intent.getParcelableExtra<Uri>(EXTRA_VIDEO_URI)
         }
         
-        val startTime = intent.getIntExtra(EXTRA_START_TIME, 0)
-        val endTime = intent.getIntExtra(EXTRA_END_TIME, 0)
-        pendingStartMs = startTime * 1000L
-        pendingEndMs = endTime * 1000L
+        pendingStartMs = intent.getLongExtra(EXTRA_START_TIME_MS, 0L)
+            .coerceAtLeast(0L)
+        pendingEndMs = intent.getLongExtra(EXTRA_END_TIME_MS, 0L)
+            .coerceAtLeast(0L)
     }
 
     private fun initViews() {
@@ -504,6 +506,17 @@ class VideoEditorActivity : AppCompatActivity() {
             callbacks = object : EditorPlayerController.Callbacks {
                 override fun onPlayingChanged(isPlaying: Boolean) {
                     runOnUiThread {
+                        if (isPlaying) {
+                            window.addFlags(
+                                android.view.WindowManager.LayoutParams
+                                    .FLAG_KEEP_SCREEN_ON
+                            )
+                        } else {
+                            window.clearFlags(
+                                android.view.WindowManager.LayoutParams
+                                    .FLAG_KEEP_SCREEN_ON
+                            )
+                        }
                         btnPlayPause.setImageResource(
                             if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play
                         )
@@ -1161,8 +1174,8 @@ class VideoEditorActivity : AppCompatActivity() {
         }
         val resultIntent = Intent().apply {
             val trimRange = clipManager.getTrimRange()
-            putExtra(EXTRA_START_TIME, (trimRange.start / 1000).toInt())
-            putExtra(EXTRA_END_TIME, (trimRange.end / 1000).toInt())
+            putExtra(EXTRA_START_TIME_MS, trimRange.start)
+            putExtra(EXTRA_END_TIME_MS, trimRange.end)
             // 按时间轴顺序回传片段，供转换时 trim + concat 使用
             val segments = clipManager.getSegments()
             val segmentArray = LongArray(segments.size * 2)
