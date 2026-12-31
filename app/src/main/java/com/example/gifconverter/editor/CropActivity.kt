@@ -88,6 +88,8 @@ class CropActivity : AppCompatActivity() {
     private var pendingInitialCrop: FloatArray? = null
     // ExoPlayer 报告的未应用旋转角；显示尺寸按它交换宽高（E-I11）
     private var unappliedRotationDegrees = 0
+    // 播放器出错页内重建决策（上限防死循环，与编辑页同一策略）
+    private val rebuildPolicy = PlayerRebuildPolicy()
 
     // 宽高比按钮
     private lateinit var btnAspectFree: com.google.android.material.button.MaterialButton
@@ -162,6 +164,12 @@ class CropActivity : AppCompatActivity() {
         super.onResume()
         wasPlayingBeforePause = false
         updateSaveEnabled()
+        // 出错释放后切后台往返也能恢复（旧代码只有 surfaceCreated 一条路）
+        if (videoUri != null && exoPlayer == null &&
+            ::surfaceView.isInitialized && surfaceView.holder.surface.isValid
+        ) {
+            prepareVideo()
+        }
     }
 
     override fun onPause() {
@@ -374,6 +382,7 @@ class CropActivity : AppCompatActivity() {
                         Player.STATE_IDLE -> {}
                         Player.STATE_BUFFERING -> {}
                         Player.STATE_READY -> {
+                            rebuildPolicy.onReady()
                             val videoSize = player.videoSize
                             if (videoSize.width > 0 && videoSize.height > 0) {
                                 // E-I11（部分修复，待真机验证）：竖拍视频带
@@ -423,9 +432,28 @@ class CropActivity : AppCompatActivity() {
                 }
 
                 override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                    showToast("视频播放出错: ${error.message}")
+                    // 页内重建（重要③同类）：保留位置与播放意图，
+                    // 图标复位，重建次数设上限防死循环
+                    val positionMs = exoPlayer?.currentPosition ?: 0L
+                    val wasPlayWhenReady = exoPlayer?.playWhenReady == true
                     releaseVideo()
+                    updatePlayPauseButton()
                     updateSaveEnabled()
+                    if (rebuildPolicy.onError(
+                            android.os.SystemClock.elapsedRealtime()
+                        )
+                    ) {
+                        pendingRestorePositionMs = positionMs
+                        autoPlayOnReady = wasPlayWhenReady
+                        showToast("视频播放出错，正在恢复…")
+                        surfaceView.post {
+                            if (surfaceView.holder.surface.isValid) {
+                                prepareVideo()
+                            }
+                        }
+                    } else {
+                        showToast("视频播放出错: ${error.message}，请退出重试")
+                    }
                 }
             })
 
@@ -437,6 +465,12 @@ class CropActivity : AppCompatActivity() {
     }
 
     private fun togglePlayback() {
+        if (exoPlayer == null) {
+            // 出错重建耗尽后点播放可手动再试一次（重置计数）
+            rebuildPolicy.onReady()
+            if (surfaceView.holder.surface.isValid) prepareVideo()
+            return
+        }
         exoPlayer?.let { player ->
             if (isPlaying) {
                 pause()

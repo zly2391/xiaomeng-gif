@@ -1,6 +1,7 @@
 package com.example.gifconverter.editor
 
 import android.content.Context
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import com.example.gifconverter.Logger
 import kotlinx.coroutines.CancellationException
@@ -118,8 +119,65 @@ class FrameTable {
         }
     }
 
+    /** 视频元数据探测结果：时长 + 推导的单帧时长。 */
+    data class VideoInfo(val durationMs: Long, val frameDurationMs: Long)
+
     companion object {
         const val MAX_FRAME_SAMPLES = 120_000
+
+        /**
+         * 阻塞探测时长与帧率（IO 线程调用）：时长读不到抛
+         * IllegalStateException，绝不伪造时长；帧率优先 capture
+         * framerate，其次总帧数/时长，都没有回退 33ms。
+         */
+        fun probeVideoInfo(context: Context, uri: Uri): VideoInfo {
+            var retriever: MediaMetadataRetriever? = null
+            try {
+                retriever = MediaMetadataRetriever()
+                retriever.setDataSource(context, uri)
+                val durationMs = retriever.extractMetadata(
+                    MediaMetadataRetriever.METADATA_KEY_DURATION
+                )?.toLongOrNull() ?: 0L
+                if (durationMs <= 0L) {
+                    throw IllegalStateException("无法读取视频时长")
+                }
+                val capturedRate =
+                    if (android.os.Build.VERSION.SDK_INT >=
+                        android.os.Build.VERSION_CODES.N
+                    ) {
+                        retriever.extractMetadata(
+                            MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE
+                        )?.toFloatOrNull()?.takeIf { it > 0f && it <= 240f }
+                    } else {
+                        null
+                    }
+                val frameCountRate = if (capturedRate == null &&
+                    android.os.Build.VERSION.SDK_INT >=
+                    android.os.Build.VERSION_CODES.P
+                ) {
+                    retriever.extractMetadata(
+                        MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT
+                    )?.toFloatOrNull()
+                        ?.let { it * 1000f / durationMs }
+                        ?.takeIf { it > 0f && it <= 240f }
+                } else {
+                    null
+                }
+                val frameRate = capturedRate ?: frameCountRate
+                val frameDuration = if (frameRate != null) {
+                    (1000f / frameRate).toLong().coerceIn(4L, 100L)
+                } else {
+                    33L
+                }
+                return VideoInfo(durationMs, frameDuration)
+            } finally {
+                try {
+                    retriever?.release()
+                } catch (e: Exception) {
+                    // 忽略释放时的异常
+                }
+            }
+        }
 
         /**
          * 读取视频轨道每一帧的 PTS，转成相对视频开头的毫秒时间戳（升序）。
