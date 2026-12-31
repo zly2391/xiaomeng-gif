@@ -50,11 +50,13 @@ jobs:
           sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.3.13750724"
 
       - name: Build debug APK and run unit tests
+        if: github.event_name != 'workflow_dispatch' || inputs.release_mode != 'metadata'
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug testDebugUnitTest --stacktrace
 
       - name: Lint (error blocks CI, report in summary)
+        if: github.event_name != 'workflow_dispatch' || inputs.release_mode != 'metadata'
         run: |
           set +e
           ./gradlew lintDebug --stacktrace
