@@ -563,7 +563,7 @@ class VideoEditorActivity : AppCompatActivity() {
                 // 拖动前在播的恢复播放、暂停的保持暂停
                 val resumePlaying = playerController.endScrubbing()
                 playerController.player?.let { player ->
-                    playerController.playerController.seekToComposition(currentPositionMs)
+                    playerController.seekToComposition(currentPositionMs)
                     logger.i(
                         "VideoEditor",
                         "scrubbing 结束: 最终定位 ${currentPositionMs}ms, 恢复播放=$resumePlaying"
