@@ -1,10 +1,11 @@
 pluginManagement {
     repositories {
-        mavenCentral()
+        // 只用官方源：阿里云镜像已移出仓库配置，避免镜像被污染时
+        // 构建无校验地接受产物（配合 gradle/verification-metadata.xml）。
+        // 国内本地构建慢时可在 ~/.gradle/init.gradle 里自行加镜像，
+        // 不要提交回仓库。
         google()
-        maven { url = 'https://maven.aliyun.com/repository/google' }
-        maven { url = 'https://maven.aliyun.com/repository/gradle-plugin' }
-        maven { url = 'https://repo1.maven.org/maven2/' }
+        mavenCentral()
         gradlePluginPortal()
     }
 }
@@ -15,12 +16,10 @@ plugins {
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
-        mavenCentral()
         google()
-        maven { url = 'https://maven.aliyun.com/repository/google' }
-        maven { url = 'https://repo1.maven.org/maven2/' }
+        mavenCentral()
     }
 }
 
-rootProject.name = "GifConverter"
+rootProject.name = "xiaomeng-gif"
 include ':app'

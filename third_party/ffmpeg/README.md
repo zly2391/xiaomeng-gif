@@ -7,13 +7,14 @@ App 把它放在 `jniLibs/arm64-v8a/`，经 `ProcessBuilder` 从 `nativeLibraryD
 全功能预编译版（FFmpeg 8.1.1，26,365,552 B，含 `--enable-libzimg --enable-openssl
 --enable-version3 --enable-gpl --enable-nonfree`，二进制自报
 `license: nonfree and unredistributable`，既臃肿又不可合法再分发；且其目标 API 34
-与 minSdk 21 不符，API<28 设备大概率加载失败）。
+与 App minSdk 不符，API<28 设备大概率加载失败）。
 
 > 状态：路线 B 已拍板并在 CI 构建验证通过（见下「许可」）；2026-12-25 起
 > 另编入 libzimg 3.0.6/zscale，App 已调用（默认 spline36，7 档滤镜 +
-> 4 档抖动可选，swscale `scale` 8 档作回退保留；Build FFmpeg #12
-> 验证通过，`libffmpeg.so` 8,684,880 B，DT_NEEDED 仅
-> libm/libz/libdl/libc，无 `libc++_shared.so`）。格式回归 + 真机冒烟仍待用户复测。
+> 4 档抖动可选，swscale `scale` 8 档作回退保留）；2026-12-29 补编
+> overlay+image2+png parser（文字叠加），现产物 `libffmpeg.so`
+> 8,761,608 B（以 BUILD-INFO.txt 为准），DT_NEEDED 仅
+> libm/libz/libdl/libc，无 `libc++_shared.so`。
 
 ## 版本与来源
 
@@ -23,7 +24,7 @@ App 把它放在 `jniLibs/arm64-v8a/`，经 `ProcessBuilder` 从 `nativeLibraryD
 - 校验：官方 PGP 签名已于 2026-12-25 核验通过（密钥指纹
   `FCF9 86EA 15E6 E293 A564 4F10 B432 2F04 D676 58D8`），tarball SHA256 钉版为
   `1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433`，脚本构建前强制校验。
-- 目标：`arm64-v8a`、API level 21（= App minSdk）、NDK r30（30.0.16248370；
+- 目标：`arm64-v8a`、API level 21（低于 App minSdk 23，产物兼容 minSdk 23 设备）、NDK r30（30.0.16248370；
   r31 起最低 API 升到 23 编不出 API 21 产物，勿跟 latest；r28+ 默认 16KB 页对齐）。
 - 未修改 FFmpeg 源码（无补丁）。
 - zimg **3.0.6**（2026-12-25 查证为最新稳定版，GitHub `sekrit-twc/zimg` 的

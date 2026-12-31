@@ -5,7 +5,11 @@ plugins {
     id 'com.android.application'
 }
 
-def keystorePropertiesFile = rootProject.file("keystore.properties")
+// CI signed 模式把 properties 放在 RUNNER_TEMP 并经 -PkeystoreProperties 传入，
+// 明文不落工作区；本地默认读仓库根目录 keystore.properties（gitignore）。
+def keystorePropertiesFile = project.hasProperty('keystoreProperties')
+        ? file(project.property('keystoreProperties'))
+        : rootProject.file("keystore.properties")
 def keystoreProperties = new Properties()
 if (keystorePropertiesFile.exists()) {
     keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
@@ -13,7 +17,7 @@ if (keystorePropertiesFile.exists()) {
 // 正式发布构建（CI signed 模式传 -PrequireReleaseSigning=true）：缺密钥直接失败，
 // 绝不悄悄回退 debug 签名冒充正式包。日常 CI/本地验证不传此属性，不受影响。
 if (project.hasProperty('requireReleaseSigning') && !keystorePropertiesFile.exists()) {
-    throw new GradleException('requireReleaseSigning 已开启但 keystore.properties 不存在：正式发布构建必须注入签名密钥')
+    throw new GradleException('requireReleaseSigning 已开启但 keystore properties 不存在：正式发布构建必须注入签名密钥')
 }
 
 android {
@@ -36,7 +40,12 @@ android {
     signingConfigs {
         release {
             if (keystorePropertiesFile.exists()) {
-                storeFile = rootProject.file(keystoreProperties['storeFile'])
+                def storeFilePath = keystoreProperties['storeFile']
+                def storeFileCandidate = new File(storeFilePath)
+                storeFile = storeFileCandidate.isAbsolute() ? storeFileCandidate
+                        : new File(keystorePropertiesFile.parentFile, storeFilePath).exists()
+                        ? new File(keystorePropertiesFile.parentFile, storeFilePath)
+                        : rootProject.file(storeFilePath)
                 storePassword = keystoreProperties['storePassword']
                 keyAlias = keystoreProperties['keyAlias']
                 keyPassword = keystoreProperties['keyPassword']
@@ -85,27 +94,44 @@ android {
             useLegacyPackaging = true
         }
         resources {
-            excludes.add("META-INF/**")
+            // 只排除签名/校验文件，保留依赖的 LICENSE/NOTICE 与
+            // META-INF/services 服务注册（如 coroutines MainDispatcherFactory）
+            excludes.addAll([
+                    "META-INF/*.SF", "META-INF/*.DSA", "META-INF/*.RSA",
+                    "META-INF/*.EC", "META-INF/SIG-*",
+                    "META-INF/INDEX.LIST", "META-INF/DEPENDENCIES",
+                    "META-INF/*.kotlin_module"
+            ])
         }
+    }
+    lint {
+        // error 级别拦截构建（CI lint 步骤不再双重非阻塞）；
+        // warning 仍只报告不拦截，基线见 app/lint.xml 逐项理由
+        abortOnError = true
+        checkReleaseBuilds = false
+        warningsAsErrors = false
+        htmlReport = true
+        textReport = true
     }
 }
 
 dependencies {
-    implementation 'androidx.core:core-ktx:1.13.1'
-    implementation 'androidx.appcompat:appcompat:1.7.0'
-    implementation 'com.google.android.material:material:1.12.0'
-    implementation 'androidx.coordinatorlayout:coordinatorlayout:1.2.0'
+    // core 1.19+ 要求 compileSdk 37，compileSdk 36 下封顶 1.18.0
+    implementation 'androidx.core:core-ktx:1.18.0'
+    implementation 'androidx.appcompat:appcompat:1.8.0'
+    implementation 'com.google.android.material:material:1.14.0'
+    implementation 'androidx.coordinatorlayout:coordinatorlayout:1.3.0'
     implementation 'androidx.cardview:cardview:1.0.0'
-    implementation 'androidx.lifecycle:lifecycle-runtime-ktx:2.8.4'
+    implementation 'androidx.lifecycle:lifecycle-runtime-ktx:2.11.1'
 
-    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1'
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0'
 
     // ExoPlayer - 现代媒体播放器
     implementation 'androidx.media3:media3-exoplayer:1.11.2'
 
     testImplementation 'junit:junit:4.13.2'
     // JVM 单元测试里 mock android.net.Uri 等 stub 类
-    testImplementation 'org.mockito:mockito-core:5.14.2'
-    androidTestImplementation 'androidx.test.ext:junit:1.2.1'
-    androidTestImplementation 'androidx.test.espresso:espresso-core:3.6.1'
+    testImplementation 'org.mockito:mockito-core:5.25.0'
+    androidTestImplementation 'androidx.test.ext:junit:1.3.0'
+    androidTestImplementation 'androidx.test.espresso:espresso-core:3.7.0'
 }

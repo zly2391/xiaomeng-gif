@@ -1,0 +1,29 @@
+# 依赖与 Actions 版本更新提醒：每周开 PR，CI 自动验证；
+# 合并前看 CI 是否全绿，Media3/AGP 等大版本升级需真机回归后再合。
+version: 2
+updates:
+  - package-ecosystem: "gradle"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+    groups:
+      androidx:
+        patterns:
+          - "androidx.*"
+          - "com.google.android.material:*"
+      kotlin:
+        patterns:
+          - "org.jetbrains.kotlin*"
+      test:
+        patterns:
+          - "junit:*"
+          - "org.mockito:*"
+          - "androidx.test*"
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 3

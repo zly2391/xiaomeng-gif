@@ -1,70 +1,25 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <lint>
-    <!-- 抑制所有低优先级警告 -->
+    <!-- 逐项保留的 ignore（2026-12-31 收窄：原 22 项只留下列有明确理由的，
+         其余已移除、恢复报告；CI 中 error 级别拦截，warning 只报告）。
+         新增 ignore 必须写理由，不要整类静默。 -->
 
-    <!-- 抑制UseKtx警告 -->
-    <issue id="UseKtx" severity="ignore" />
-
-    <!-- 抑制ObsoleteSdkInt警告 -->
-    <issue id="ObsoleteSdkInt" severity="ignore" />
-
-    <!-- 抑制ScopedStorage警告（应用需要文件访问权限） -->
+    <!-- 成品需写 Pictures/小萌GIF 并兼容低版本 MediaStore 路径，
+         ScopedStorage 的通用建议不适用；导出路径已收敛到 MediaStore/自定义目录 -->
     <issue id="ScopedStorage" severity="ignore" />
 
-    <!-- 抑制OldTargetApi警告 -->
+    <!-- targetSdk 35 为有意保留（compileSdk 36）：升 target 36 涉及
+         Android 16 行为变化，需真机回归后再升，见 README 发版检查清单 -->
     <issue id="OldTargetApi" severity="ignore" />
 
-    <!-- 抑制SelectedPhotoAccess警告 -->
-    <issue id="SelectedPhotoAccess" severity="ignore" />
-
-    <!-- 抑制ChromeOsAbiSupport警告 -->
+    <!-- 只分发 arm64-v8a（FFmpeg/Gifski 仅编该 ABI），ChromeOS x86 不支持为已知取舍 -->
     <issue id="ChromeOsAbiSupport" severity="ignore" />
 
-    <!-- 抑制DrawAllocation警告 -->
-    <issue id="DrawAllocation" severity="ignore" />
-
-    <!-- 抑制GradleDependency警告 -->
-    <issue id="GradleDependency" severity="ignore" />
-
-    <!-- 抑制NewerVersionAvailable警告 -->
-    <issue id="NewerVersionAvailable" severity="ignore" />
-
-    <!-- 抑制StaticFieldLeak警告 -->
+    <!-- ConversionHolder 为 application 作用域单例，持有 applicationContext
+         而非 Activity，StaticFieldLeak 为误报；若将来持有 Activity 引用须移除本项 -->
     <issue id="StaticFieldLeak" severity="ignore" />
 
-    <!-- 抑制Overdraw警告 -->
-    <issue id="Overdraw" severity="ignore" />
-
-    <!-- 抑制NotShrinkingResources警告 -->
-    <issue id="NotShrinkingResources" severity="ignore" />
-
-    <!-- 抑制TooManyViews警告 -->
-    <issue id="TooManyViews" severity="ignore" />
-
-    <!-- 抑制TypographyEllipsis警告 -->
-    <issue id="TypographyEllipsis" severity="ignore" />
-
-    <!-- 抑制SmallSp警告 -->
-    <issue id="SmallSp" severity="ignore" />
-
-    <!-- 抑制ClickableViewAccessibility警告 -->
-    <issue id="ClickableViewAccessibility" severity="ignore" />
-
-    <!-- 抑制SetTextI18n警告 -->
-    <issue id="SetTextI18n" severity="ignore" />
-
-    <!-- 抑制UnusedAttribute警告 -->
-    <issue id="UnusedAttribute" severity="ignore" />
-
-    <!-- 抑制UselessParent警告 -->
-    <issue id="UselessParent" severity="ignore" />
-
-    <!-- 抑制UnusedResources警告（已清理主要未使用资源） -->
+    <!-- shrinkResources 已开，未用资源由 R8/资源收缩处理；
+         保留此项避免 drawable 动态引用误报淹没报告 -->
     <issue id="UnusedResources" severity="ignore" />
-
-    <!-- 抑制ContentDescription警告（已添加主要描述） -->
-    <issue id="ContentDescription" severity="ignore" />
-
-    <!-- 抑制HardcodedText警告（优先级3/10） -->
-    <issue id="HardcodedText" severity="ignore" />
 </lint>

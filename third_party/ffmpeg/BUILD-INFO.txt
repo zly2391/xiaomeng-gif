@@ -6,17 +6,17 @@ zimg source: https://github.com/sekrit-twc/zimg/archive/refs/tags/release-3.0.6.
 zimg source SHA256: be89390f13a5c9b2388ce0f44a5e89364a20c1c57ce46d382b1fcc3967057577
 ABI: arm64-v8a  API level: 21  NDK: 30.0.16248370
 Configure args:
-  --prefix=/home/runner/work/xiaomeng-gif/xiaomeng-gif/third_party/ffmpeg/build/build-arm64-v8a-api21/install
+  --prefix=<workspace>/third_party/ffmpeg/build/build-arm64-v8a-api21/install
   --target-os=android
   --arch=aarch64
   --cpu=armv8-a
   --enable-cross-compile
-  --sysroot=/usr/local/lib/android/sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/sysroot
-  --cc=/usr/local/lib/android/sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android21-clang
-  --cxx=/usr/local/lib/android/sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android21-clang++
-  --ar=/usr/local/lib/android/sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar
-  --ranlib=/usr/local/lib/android/sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ranlib
-  --strip=/usr/local/lib/android/sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip
+  --sysroot=<ndk-30.0.16248370>/toolchains/llvm/prebuilt/linux-x86_64/sysroot
+  --cc=<ndk-30.0.16248370>/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android21-clang
+  --cxx=<ndk-30.0.16248370>/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android21-clang++
+  --ar=<ndk-30.0.16248370>/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar
+  --ranlib=<ndk-30.0.16248370>/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ranlib
+  --strip=<ndk-30.0.16248370>/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip
   --enable-static
   --disable-shared
   --enable-pic
@@ -55,9 +55,9 @@ Configure args:
   --enable-encoder=wrapped_avframe
   --enable-bsf=extract_extradata,av1_frame_merge,vp9_superframe,null
   --enable-filter=buffer,buffersink,format,null,trim,setpts,fps,concat,crop,scale,zscale,setsar,transpose,hflip,vflip,eq,hue,colorchannelmixer,hqdn3d,unsharp,deband,gradfun,overlay
-  --extra-cflags=-O3 -I/home/runner/work/xiaomeng-gif/xiaomeng-gif/third_party/ffmpeg/build/zimg-install-arm64-v8a-api21/include -ffile-prefix-map=/home/runner/work/xiaomeng-gif/xiaomeng-gif/third_party/ffmpeg/build/ffmpeg-9.1=ffmpeg-src -Wdate-time
-  --extra-ldflags=-L/home/runner/work/xiaomeng-gif/xiaomeng-gif/third_party/ffmpeg/build/zimg-install-arm64-v8a-api21/lib -Wl,-z,max-page-size=16384 -Wl,--build-id=none
-  --extra-libs=-L/home/runner/work/xiaomeng-gif/xiaomeng-gif/third_party/ffmpeg/build -lpthread_atfork_stub -lm
+  --extra-cflags=-O3 -I<workspace>/third_party/ffmpeg/build/zimg-install-arm64-v8a-api21/include -ffile-prefix-map=<workspace>/third_party/ffmpeg/build/ffmpeg-9.1=ffmpeg-src -Wdate-time
+  --extra-ldflags=-L<workspace>/third_party/ffmpeg/build/zimg-install-arm64-v8a-api21/lib -Wl,-z,max-page-size=16384 -Wl,--build-id=none
+  --extra-libs=-L<workspace>/third_party/ffmpeg/build -lpthread_atfork_stub -lm
 Output: app/src/main/jniLibs/arm64-v8a/libffmpeg.so
 Output size: 8761608 bytes
 Output SHA256: 9feffe482fcab6434bb79d02824275b381279520ae41768eb54563e28f84d310

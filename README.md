@@ -43,7 +43,7 @@
 | 视频处理 | FFmpeg 9.1 精简版 + libzimg 3.0.6 (arm64-v8a) |
 | GIF 编码 | Gifski 1.34.0 (arm64-v8a) |
 | 架构 | 模块化 (Activity / 自定义 View / 工具类分离) |
-| CI / 测试 | GitHub Actions（assembleDebug + assembleRelease 验证 + 147 个 JVM 单元测试；lint 非阻塞，当前 0 error） |
+| CI / 测试 | GitHub Actions（assembleDebug + assembleRelease 验证 + 147 个 JVM 单元测试；lint error 拦截 CI，当前 0 error） |
 
 ## 项目结构
 
@@ -89,7 +89,7 @@ app/src/main/java/com/example/gifconverter/  # 源码包名（内部），应用
 # 单元测试（147 个 JVM 单元测试）
 ./gradlew.bat testDebugUnitTest
 
-# 代码规范检查（lint 非阻塞，当前 0 error）
+# 代码规范检查（lint error 拦截 CI，当前 0 error）
 ./gradlew.bat lintDebug
 ```
 
@@ -109,9 +109,10 @@ Linux/macOS 下把 `./gradlew.bat` 换成 `./gradlew`。
 
 正式发布包由 GitHub Actions 手动触发 `Android CI` 的 signed 模式构建
 （Actions → Android CI → Run workflow → release_mode 选 signed）：
-keystore 的 AES-256 加密副本存于
+keystore 的 GPG AES-256 加密副本存于
 [third_party/signing](third_party/signing/README.md)，解密口令与
-alias 经仓库 Secrets 注入（`KEYSTORE_PASSWORD` / `KEY_ALIAS` /
+store/key 口令相互独立，经仓库 Secrets 注入
+（`KEYSTORE_DECRYPT_PASSWORD` / `KEYSTORE_PASSWORD` / `KEY_ALIAS` /
 `KEY_PASSWORD`），缺任一 secret 时构建直接失败，不回退 debug 签名；
 日常 push/PR 只跑无密钥的 verify 模式验证 release 变体。
 
@@ -158,9 +159,20 @@ FFmpeg is a trademark of Fabrice Bellard.
 
 欢迎提交 Issue 和 Pull Request！
 
+## 发版检查清单
+
+每次发版前逐项确认（CI signed 模式会校验同名 tag 不存在，忘记 bump 会直接失败）：
+
+1. `app/build.gradle` 的 `versionCode` +1、`versionName` 改为新版本（与 tag `v<versionName>` 一致）。
+2. 更新本文件更新日志「未发布」小节移入新版本条目。
+3. 手动触发 Android CI signed 模式，下载正式包核 SHA-256 与证书指纹，真机测核心流程。
+4. 打 tag 并创建 Release，附正式 APK 与 FFmpeg 源码 tarball；Gifski/zimg 对应源码链接见 `third_party/` 声明。
+5. targetSdk 升级（现 35，compileSdk 36）须单独真机回归 Android 16 行为变化后再做，不与功能版混发。
+
 ## 更新日志
 
 ### 未发布
+- CI/供应链/声明加固（补查报告重要 7 + 一般 10 全修）：Actions 钉 commit SHA + 最小权限、FFmpeg 构建与回提交拆 job、加密 keystore 解密口令与签名口令分离（GPG 带完整性校验）、依赖校验元数据 + wrapper 校验和 + 移出阿里云镜像、APK 保留依赖 LICENSE/NOTICE/services、Gifski 补 AGPL 全文与二进制哈希/依赖许可清单、lint error 拦截 CI、Dependabot 每周更新提醒
 - 全代码检查新增重要八条：主页/设置页状态保存（旋转、切后台不丢选片/片段/文字与未保存设置，转换进度可接回）；转换失败/取消保留选片与编辑结果可直接重试（仅成功后清空）；重新选片后在编辑器取消完整回滚到旧视频旧片段；数字输入对话框不再崩溃、输入值自动对齐合法档位；旧版本遗留的超范围设置自动钳制，设置页不再打不开；导出保存移后台线程不卡界面，成品「查看/分享」改走 FileProvider 授权；仓库 LICENSE 第三方许可声明改准补全；滤镜开关关闭再打开恢复原参数，滑杆显示与实际保存一致
 - 全代码检查先修五条：时间线双指捏合松开一指后缩略图换档与剩余手指拖动修复、指距为 0 不再使缩放失效；文字 Bitmap 加像素预算（极端大字长文降采样渲染、导出等比放大，不再 OOM），预览捏合改缩放旧图+停顿重渲染；极致画质帧率×播放速度按生效帧率校验，超 GIF 上限明确报错不再静默钳速；长视频帧表稀疏采样覆盖全长、表外吸附/步进按平均帧时长外推，不再跳回截断点；删除/撤销/重做后播放头按源画面重映射，暂停删前段不再跳帧
 
