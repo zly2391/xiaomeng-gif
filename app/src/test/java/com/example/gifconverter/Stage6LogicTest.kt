@@ -121,6 +121,8 @@ class Stage6LogicTest {
         )
         assertEquals(0f, bad.cropLeft, 0f)
         assertEquals(1f, bad.cropRight, 0f)
+        assertEquals(0f, bad.cropTop, 0f)
+        assertEquals(1f, bad.cropBottom, 0f)
         assertEquals(
             listOf(TimeRange(0, 2000), TimeRange(9000, 10000)), bad.segments
         )

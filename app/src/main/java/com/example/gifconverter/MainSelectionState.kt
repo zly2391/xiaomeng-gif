@@ -179,7 +179,10 @@ internal fun sanitizeEditorReturn(
     var top = finiteOr(cropTop, 0f)
     var right = finiteOr(cropRight, 1f)
     var bottom = finiteOr(cropBottom, 1f)
-    if (right <= left || bottom <= top) {
+    if (!cropLeft.isFinite() || !cropTop.isFinite() ||
+        !cropRight.isFinite() || !cropBottom.isFinite() ||
+        right <= left || bottom <= top
+    ) {
         left = 0f; top = 0f; right = 1f; bottom = 1f
     }
     val cleaned = segments.mapNotNull { segment ->
