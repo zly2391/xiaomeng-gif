@@ -46,7 +46,7 @@ SOFTWARE.
 
 3. Gifski 1.34.0（含 libimagequant）
    - 许可证: AGPL-3.0-or-later
-     （libimagequant 随 Gifski 以 AGPL-3.0-or-later 分发）
+     （内含 libimagequant 4.4.1，GPL-3.0-or-later）
    - 分发形式: 独立可执行文件 libgifski.so，不与应用代码链接
    - 许可全文: third_party/gifski/COPYING.AGPLv3
    - 对应源码: https://github.com/ImageOptim/gifski/releases/tag/1.34.0
