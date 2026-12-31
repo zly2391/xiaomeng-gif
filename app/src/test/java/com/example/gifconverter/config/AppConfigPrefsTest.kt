@@ -21,28 +21,40 @@ class AppConfigPrefsTest {
         val map = mutableMapOf<String, Any?>()
 
         override fun getAll(): MutableMap<String, *> = HashMap(map)
-        override fun getString(key: String?, defValue: String?): String? =
-            (map[key] ?: return defValue) as String
+
+        override fun getString(key: String?, defValue: String?): String? {
+            val value = map[key] ?: return defValue
+            return value as String
+        }
 
         override fun getStringSet(
             key: String?,
             defValues: MutableSet<String>?
         ): MutableSet<String>? {
+            val value = map[key] ?: return defValues
             @Suppress("UNCHECKED_CAST")
-            return (map[key] ?: return defValues) as MutableSet<String>
+            return value as MutableSet<String>
         }
 
-        override fun getInt(key: String?, defValue: Int): Int =
-            (map[key] ?: return defValue) as Int
+        override fun getInt(key: String?, defValue: Int): Int {
+            val value = map[key] ?: return defValue
+            return value as Int
+        }
 
-        override fun getLong(key: String?, defValue: Long): Long =
-            (map[key] ?: return defValue) as Long
+        override fun getLong(key: String?, defValue: Long): Long {
+            val value = map[key] ?: return defValue
+            return value as Long
+        }
 
-        override fun getFloat(key: String?, defValue: Float): Float =
-            (map[key] ?: return defValue) as Float
+        override fun getFloat(key: String?, defValue: Float): Float {
+            val value = map[key] ?: return defValue
+            return value as Float
+        }
 
-        override fun getBoolean(key: String?, defValue: Boolean): Boolean =
-            (map[key] ?: return defValue) as Boolean
+        override fun getBoolean(key: String?, defValue: Boolean): Boolean {
+            val value = map[key] ?: return defValue
+            return value as Boolean
+        }
 
         override fun contains(key: String?): Boolean = map.containsKey(key)
         override fun edit(): SharedPreferences.Editor = FakeEditor()
