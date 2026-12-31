@@ -43,7 +43,7 @@
 | 视频处理 | FFmpeg 9.1 精简版 + libzimg 3.0.6 (arm64-v8a) |
 | GIF 编码 | Gifski 1.34.0 (arm64-v8a) |
 | 架构 | 模块化 (Activity / 自定义 View / 工具类分离) |
-| CI / 测试 | GitHub Actions（assembleDebug + assembleRelease 验证 + 314 个 JVM 单元测试；lint error 拦截 CI，当前 0 error） |
+| CI / 测试 | GitHub Actions（assembleDebug + assembleRelease 验证 + 316 个 JVM 单元测试；lint error 拦截 CI，当前 0 error） |
 
 ## 项目结构
 
@@ -52,7 +52,7 @@ app/src/main/java/com/example/gifconverter/  # 源码包名（内部），应用
 ├── MainActivity.kt          # 主界面（选择视频、转换入口）
 ├── SettingsActivity.kt      # 参数设置界面
 ├── BinaryManager.kt         # 二进制文件管理（FFmpeg/Gifski 提取）
-├── Logger.kt / CrashHandler.kt
+├── Logger.kt / CrashHandler.kt / MyApplication.kt
 ├── config/
 │   └── AppConfig.kt         # 统一配置管理
 ├── settings/
@@ -89,7 +89,7 @@ app/src/main/java/com/example/gifconverter/  # 源码包名（内部），应用
 # Release 构建（有 keystore.properties 时用正式签名，否则回退 debug 签名）
 ./gradlew.bat assembleRelease
 
-# 单元测试（314 个 JVM 单元测试）
+# 单元测试（316 个 JVM 单元测试）
 ./gradlew.bat testDebugUnitTest
 
 # 代码规范检查（lint error 拦截 CI，当前 0 error）
@@ -149,7 +149,7 @@ store/key 口令相互独立，经仓库 Secrets 注入
 | Gifski | 1.34.0 | AGPL-3.0-or-later | 含 libimagequant（随 Gifski 以 AGPL-3.0-or-later 分发）；以独立可执行文件形式随应用分发（`libgifski.so`）；许可与对应源码获取方式见 [third_party/gifski](third_party/gifski/README.md) |
 | AndroidX / Jetpack | — | Apache License 2.0 | |
 | Media3 (ExoPlayer) | 1.11.2 | Apache License 2.0 | 源码：https://github.com/androidx/media |
-| Material Components | 1.12.0 | Apache License 2.0 | 依赖声明见 app/build.gradle |
+| Material Components | 1.14.0 | Apache License 2.0 | 依赖声明见 app/build.gradle |
 | Kotlin 标准库与协程 | — | Apache License 2.0 | 源码：https://github.com/JetBrains/kotlin |
 
 This software uses code of [FFmpeg](https://ffmpeg.org) licensed under the
@@ -180,6 +180,7 @@ FFmpeg is a trademark of Fabrice Bellard.
 - 分阶段重构阶段3（编辑器）：VideoEditorActivity 拆出播放器控制/帧表/缩略图加载三层；播放器出错页内自动重建恢复（保留位置、限次防死循环，裁剪页同修）；缩略图首轮按恢复位置优先、缓存淘汰后远区自动补解；撤销栈/片段数上限与撤销身份校验；时间显示小时口径统一、刻度标签不再被裁；文字对话框旋转重开保留取消语义、文本长度输入即钳制；裁剪只认编辑页确认值（文字预览与导出同口径）；单测 220→246
 - 分阶段重构阶段4（设置页）：29 个参数改表驱动绑定（范围/步长/格式化/校验单源，SettingsActivity 2053→935 行），滑杆非触摸调整即时进配置，速度/渐变修复补数字输入；持久化模型统一待保存（导出目录点保存才落盘、选择器取消回滚、套预设不打回导出开关、保存 commit 查结果、保存前真校验导出目录）；重置加确认且只清参数不清导出目录授权；prefs 异类型值安全读取不再崩溃；预设高亮+未覆盖项说明、未保存离开确认；设置页无障碍（labelFor/contentDescription、触摸目标 48dp）与浅色对比度达 AA（品牌红/青文字与按钮加深近似色、hint/Spinner 语义色）；单测 246→269
 - 分阶段重构阶段5（触摸状态机）：TimelineView/CropView 触摸抽为纯状态机（TimelineTouchStateMachine/CropTouchStateMachine，View 只做事件翻译与绘制）；修触摸三串扰（第二指仅拖动中结束拖动、CANCEL 不再轻点定位、长按后可转拖动）与裁剪多指跳变（pointerId 跟踪、剩余手指重锚接续）；onDraw 分配清理（参考缩略图缓存、aspect-fill/合成定位 holder 复用）；时间线/裁剪裸像素改 dp/sp（刻度字号 12sp、轨道与描边按 dp）；自定义 View 无障碍（可聚焦、状态描述、performClick）与进度/预估 liveRegion 播报；单测 269→314
+- 分阶段重构阶段6上半（收尾清扫第一批）：死代码清理（Clip 只留 trimRange、VideoSegment.isSelected、splitVideo/cropToSelectedSegment/clearHistory 及连带 Crop 撤销动作、Logger 未用方法、AppException.NetworkException、VideoConverter 死临时目录，另 grep 全仓零引用方法一并删）；pendingCrop 旁路整套删除（裁剪只认编辑页确认回传，旧 prefs 残留键启动清理）；空/非法片段在命令构造层明确抛 IllegalArgumentException；Logger 旧 .bak 按日期清理、轮转查返回值失败停轮转、写队列有界丢弃计数；CrashHandler 防重入/init 幂等、崩溃日志改落内部存储、日志统一走 Logger（裁剪页/缩略图不再直用 Log）；MyApplication 独立文件；许可页 Material 版本修正 1.14.0 且 URL 可点；单测 314→316
 - 修复文字对话框色板选中白色时白填充+白描边在白底上整圈看不见：未选中统一中性灰描边，选中加粗描边按色块明度取黑/白，浅色与深色底都可见
 
 ### v1.0.1 (2026-12-31)

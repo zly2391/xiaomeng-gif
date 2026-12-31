@@ -262,7 +262,6 @@ ffmpeg -nostdin -y -ss 0 -t 5 -i "input.mp4" -an -vf "fps=15:round=near,zscale=w
 | 异常类型 | 触发场景 | 处理方式 |
 |----------|----------|----------|
 | `ConversionException` | 转换各阶段失败 | 携带 ConversionStage，精确定位失败环节 |
-| `NetworkException` | 网络请求失败 | 提示用户检查网络 |
 | `InvalidInputException` | 输入参数无效 | 提示用户修正参数 |
 
 ### 7.2 全局异常处理
@@ -270,14 +269,13 @@ ffmpeg -nostdin -y -ss 0 -t 5 -i "input.mp4" -an -vf "fps=15:round=near,zscale=w
 ```kotlin
 fun handleException(context: Context, exception: AppException) {
     when (exception) {
-        is NetworkException -> showToast(context, "网络连接失败")
         is InvalidInputException -> showToast(context, "输入参数无效")
         is ConversionException -> showToast(context, "转换失败: ${exception.message}")
     }
 }
 ```
 
-**位置**: `app/src/main/java/com/example/gifconverter/exception/AppException.kt`
+**位置**: `app/src/main/java/com/example/gifconverter/exception/AppException.kt`（阶段6 已删零构造点的 `NetworkException`；错误模型三套并存的收敛留阶段6下半）
 
 ## 8. 性能优化
 

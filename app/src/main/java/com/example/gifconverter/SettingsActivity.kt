@@ -4,6 +4,8 @@ import android.content.Intent
 import android.content.res.ColorStateList
 import android.net.Uri
 import android.os.Bundle
+import android.text.method.LinkMovementMethod
+import android.text.util.Linkify
 import android.view.MenuItem
 import android.view.View
 import android.widget.ArrayAdapter
@@ -883,6 +885,9 @@ class SettingsActivity : AppCompatActivity() {
             textSize = 13f
             setPadding(padding, padding, padding, padding)
             setTextIsSelectable(true)
+            // 源码/许可 URL 可点（阶段6，此前只有 selectable 不可点）
+            Linkify.addLinks(this, Linkify.WEB_URLS)
+            movementMethod = LinkMovementMethod.getInstance()
         }
         val scrollView = ScrollView(this).apply { addView(textView) }
         AlertDialog.Builder(this)
@@ -905,6 +910,8 @@ class SettingsActivity : AppCompatActivity() {
         private const val STATE_PICKER_PREVIOUS = "state_picker_previous"
         private const val STATE_BASELINE_PREFIX = "state_baseline_"
 
+        // 版本号须与 app/build.gradle dependencies 及 README 第三方声明
+        // 同步（阶段6 修正 Material 1.12.0→1.14.0；改依赖时三处一起改）
         private const val OPEN_SOURCE_LICENSES_TEXT = """小萌GIF 本体以 MIT License 发布。
 
 FFmpeg 9.1（精简版，以独立可执行文件 libffmpeg.so 形式随应用分发）
@@ -926,7 +933,7 @@ libimagequant（随 Gifski 1.34.0 一同分发，未单独与应用代码链接�
 许可：随 Gifski 以 AGPL-3.0-or-later 分发，许可全文同上
 对应源码与声明同 Gifski，见仓库 third_party/gifski/README.md。
 
-AndroidX / Jetpack、Media3 (ExoPlayer) 1.11.2、Material Components 1.12.0、Kotlin 标准库与协程
+AndroidX / Jetpack、Media3 (ExoPlayer) 1.11.2、Material Components 1.14.0、Kotlin 标准库与协程
 许可：Apache License 2.0
 源码：https://github.com/androidx/media 、https://github.com/JetBrains/kotlin
 
