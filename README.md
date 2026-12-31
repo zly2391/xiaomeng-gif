@@ -43,7 +43,7 @@
 | 视频处理 | FFmpeg 9.1 精简版 + libzimg 3.0.6 (arm64-v8a) |
 | GIF 编码 | Gifski 1.34.0 (arm64-v8a) |
 | 架构 | 模块化 (Activity / 自定义 View / 工具类分离) |
-| CI / 测试 | GitHub Actions（assembleDebug + assembleRelease 验证 + 269 个 JVM 单元测试；lint error 拦截 CI，当前 0 error） |
+| CI / 测试 | GitHub Actions（assembleDebug + assembleRelease 验证 + 314 个 JVM 单元测试；lint error 拦截 CI，当前 0 error） |
 
 ## 项目结构
 
@@ -89,7 +89,7 @@ app/src/main/java/com/example/gifconverter/  # 源码包名（内部），应用
 # Release 构建（有 keystore.properties 时用正式签名，否则回退 debug 签名）
 ./gradlew.bat assembleRelease
 
-# 单元测试（269 个 JVM 单元测试）
+# 单元测试（314 个 JVM 单元测试）
 ./gradlew.bat testDebugUnitTest
 
 # 代码规范检查（lint error 拦截 CI，当前 0 error）
@@ -179,6 +179,7 @@ FFmpeg is a trademark of Fabrice Bellard.
 - 分阶段重构阶段2（转换管线）：MediaProcessor 拆为命令构造/进程运行/落盘/探测/预算五层；多片段改多输入截取（删掉的空隙不再解码，片段过多自动回退旧通路）；转换预算拦截过大量并提示降档、超时按预算推导+停滞检测；zscale 失败自动回退 swscale 重试；手动帧率封顶源帧率、线程总预算；进度与帧数口径统一、成品帧数回填实际值；单测 204→220
 - 分阶段重构阶段3（编辑器）：VideoEditorActivity 拆出播放器控制/帧表/缩略图加载三层；播放器出错页内自动重建恢复（保留位置、限次防死循环，裁剪页同修）；缩略图首轮按恢复位置优先、缓存淘汰后远区自动补解；撤销栈/片段数上限与撤销身份校验；时间显示小时口径统一、刻度标签不再被裁；文字对话框旋转重开保留取消语义、文本长度输入即钳制；裁剪只认编辑页确认值（文字预览与导出同口径）；单测 220→246
 - 分阶段重构阶段4（设置页）：29 个参数改表驱动绑定（范围/步长/格式化/校验单源，SettingsActivity 2053→935 行），滑杆非触摸调整即时进配置，速度/渐变修复补数字输入；持久化模型统一待保存（导出目录点保存才落盘、选择器取消回滚、套预设不打回导出开关、保存 commit 查结果、保存前真校验导出目录）；重置加确认且只清参数不清导出目录授权；prefs 异类型值安全读取不再崩溃；预设高亮+未覆盖项说明、未保存离开确认；设置页无障碍（labelFor/contentDescription、触摸目标 48dp）与浅色对比度达 AA（品牌红/青文字与按钮加深近似色、hint/Spinner 语义色）；单测 246→269
+- 分阶段重构阶段5（触摸状态机）：TimelineView/CropView 触摸抽为纯状态机（TimelineTouchStateMachine/CropTouchStateMachine，View 只做事件翻译与绘制）；修触摸三串扰（第二指仅拖动中结束拖动、CANCEL 不再轻点定位、长按后可转拖动）与裁剪多指跳变（pointerId 跟踪、剩余手指重锚接续）；onDraw 分配清理（参考缩略图缓存、aspect-fill/合成定位 holder 复用）；时间线/裁剪裸像素改 dp/sp（刻度字号 12sp、轨道与描边按 dp）；自定义 View 无障碍（可聚焦、状态描述、performClick）与进度/预估 liveRegion 播报；单测 269→314
 - 修复文字对话框色板选中白色时白填充+白描边在白底上整圈看不见：未选中统一中性灰描边，选中加粗描边按色块明度取黑/白，浅色与深色底都可见
 
 ### v1.0.1 (2026-12-31)
