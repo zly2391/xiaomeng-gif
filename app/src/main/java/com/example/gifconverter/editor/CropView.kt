@@ -44,6 +44,8 @@ class CropView @JvmOverloads constructor(
     // 视图/视频尺寸未就绪时先存下的归一化裁剪框（状态恢复用），就绪后应用。
     private var pendingNormalizedCrop: FloatArray? = null
 
+    private val density = resources.displayMetrics.density
+
     private val overlayPaint = Paint().apply {
         color = Color.BLACK
         alpha = 200
@@ -52,7 +54,7 @@ class CropView @JvmOverloads constructor(
 
     private val borderPaint = Paint().apply {
         color = Color.WHITE
-        strokeWidth = 2f
+        strokeWidth = 2f * density
         style = Paint.Style.STROKE
     }
 
@@ -63,24 +65,23 @@ class CropView @JvmOverloads constructor(
 
     private val cornerStrokePaint = Paint().apply {
         color = Color.WHITE
-        strokeWidth = 3f
+        strokeWidth = 3f * density
         style = Paint.Style.STROKE
     }
 
     private val gridPaint = Paint().apply {
         color = Color.WHITE
         alpha = 80
-        strokeWidth = 1f
+        strokeWidth = 1f * density
         style = Paint.Style.STROKE
     }
 
     private val videoBorderPaint = Paint().apply {
         color = Color.parseColor("#40FFFFFF")
-        strokeWidth = 1f
+        strokeWidth = 1f * density
         style = Paint.Style.STROKE
     }
 
-    private val density = resources.displayMetrics.density
     private val cornerSize = 10f * density
     private val cornerStrokeLength = 24f * density
     private val edgeHandleLength = 24f * density
@@ -93,6 +94,35 @@ class CropView @JvmOverloads constructor(
     )
     private val cropBounds = CropBounds()
     private val displayBounds = CropBounds()
+
+    init {
+        // 自定义 View 无障碍最低版：可聚焦 + 状态描述（阶段5）
+        isFocusable = true
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+        updateAccessibilityDescription()
+    }
+
+    /** 状态描述：裁剪框占画面比例与当前宽高比。 */
+    private fun updateAccessibilityDescription() {
+        val normalized = currentNormalizedOrNull()
+        val sizeText = if (normalized != null) {
+            val widthPercent = ((normalized[2] - normalized[0]) * 100).toInt()
+            val heightPercent = ((normalized[3] - normalized[1]) * 100).toInt()
+            "宽占画面 $widthPercent%，高占画面 $heightPercent%"
+        } else {
+            "尚未就绪"
+        }
+        contentDescription = "裁剪框，$sizeText，比例 ${currentAspectRatio.description}。" +
+            "拖动框内移动，拖动四角或四边调整大小"
+    }
+
+    /** 无障碍激活：播报当前裁剪状态（触摸松手同样走此入口）。 */
+    override fun performClick(): Boolean {
+        super.performClick()
+        updateAccessibilityDescription()
+        announceForAccessibility(contentDescription)
+        return true
+    }
 
     fun setVideoSize(width: Int, height: Int) {
         if (width <= 0 || height <= 0) return
@@ -119,6 +149,7 @@ class CropView @JvmOverloads constructor(
         currentAspectRatio = aspectRatio
         pendingNormalizedCrop = null
         updateCropRect()
+        updateAccessibilityDescription()
         invalidate()
     }
 
@@ -189,6 +220,7 @@ class CropView @JvmOverloads constructor(
             videoDisplayRect.top + normalized[3] * videoDisplayRect.height()
         )
         cropInitialized = true
+        updateAccessibilityDescription()
         return true
     }
 
@@ -417,6 +449,11 @@ class CropView @JvmOverloads constructor(
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 if (touchMachine.onUpOrCancel()) {
                     parent?.requestDisallowInterceptTouchEvent(false)
+                    if (event.actionMasked == MotionEvent.ACTION_UP) {
+                        performClick()
+                    } else {
+                        updateAccessibilityDescription()
+                    }
                     return true
                 }
             }

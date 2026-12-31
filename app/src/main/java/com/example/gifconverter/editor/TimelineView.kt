@@ -36,19 +36,28 @@ class TimelineView @JvmOverloads constructor(
     private var videoUri: Uri? = null
     private var videoDurationMs: Long = 0L
 
+    private val density = resources.displayMetrics.density
+
+    // 轨道几何（dp 换算，阶段5 去裸像素）：刻度区/片段区/底边距
+    private val trackTopPx = 20f * density
+    private val trackBottomInsetPx = 10f * density
+    private val segmentTopInsetPx = 5f * density
+    private val segmentBottomInsetPx = 20f * density
+    private val segmentCornerRadiusPx = 4f * density
+
     // 触摸状态机：手势状态/阈值/位置与缩放数学全在纯逻辑层，
     // 本 View 只做 MotionEvent 翻译、意图执行与绘制（阶段5）
     private val touchMachine = TimelineTouchStateMachine(
-        longPressSlopPx = 10f,
-        dragMovedThresholdPx = 3f
+        longPressSlopPx = 10f * density,
+        dragMovedThresholdPx = 3f * density
     )
 
     private val pixelsPerMs: Float get() = touchMachine.pixelsPerMs
 
     /** 当前时间线缩放（像素/毫秒），供 scrubbing 容差计算。 */
     val currentPixelsPerMs: Float get() = pixelsPerMs
-    private val playheadWidth = 3f
-    private val playheadHandleSize = 20f
+    private val playheadWidth = 3f * density
+    private val playheadHandleSize = 20f * density
 
     private val backgroundPaint = Paint().apply {
         color = 0xFF1A1A1A.toInt()
@@ -75,12 +84,14 @@ class TimelineView @JvmOverloads constructor(
     private val borderPaint = Paint().apply {
         color = 0xFF4A4A4A.toInt()
         style = Paint.Style.STROKE
-        strokeWidth = 2f
+        strokeWidth = 2f * density
     }
 
     private val timeTextPaint = Paint().apply {
         color = 0xFFFFFFFF.toInt()
-        textSize = 12f
+        textSize = android.util.TypedValue.applyDimension(
+            android.util.TypedValue.COMPLEX_UNIT_SP, 12f, resources.displayMetrics
+        )
         isAntiAlias = true
     }
 
@@ -99,7 +110,7 @@ class TimelineView @JvmOverloads constructor(
     private val segmentBorderPaint = Paint().apply {
         color = 0xFF2C3E50.toInt()
         style = Paint.Style.STROKE
-        strokeWidth = 2f
+        strokeWidth = 2f * density
         isAntiAlias = true
     }
 
@@ -121,7 +132,10 @@ class TimelineView @JvmOverloads constructor(
     }
 
     // 缩略图加载/解码/缓存：独立 ThumbnailLoader，本 View 只持有引用绘制
-    private val thumbnailLoader = ThumbnailLoader(context, handler) { invalidate() }
+    private val thumbnailLoader = ThumbnailLoader(context, handler) {
+        cachedReferenceBitmap = null
+        invalidate()
+    }
     private val thumbnails: List<ThumbnailInfo> get() = thumbnailLoader.thumbnails
 
     private val selectedOverlayPaint = Paint().apply {
@@ -142,7 +156,7 @@ class TimelineView @JvmOverloads constructor(
     private val previewBubbleBorderPaint = Paint().apply {
         color = 0xFF4FC3F7.toInt()
         style = Paint.Style.STROKE
-        strokeWidth = 2f
+        strokeWidth = 2f * density
         isAntiAlias = true
     }
     private val previewBubbleRect = RectF()
@@ -161,16 +175,71 @@ class TimelineView @JvmOverloads constructor(
     // 预分配绘制对象，避免在 onDraw 中反复创建
     private val minorTickPaint = Paint().apply {
         color = 0xFF3A3A3A.toInt()
-        strokeWidth = 1f
+        strokeWidth = 1f * density
     }
     private val thumbnailSrcRect = android.graphics.Rect()
     private val thumbnailDstRect = RectF()
+    // onDraw 零分配复用 holder（阶段5）：aspect-fill 源矩形/合成定位
+    private val aspectFillHolder = AspectFillSrcRectHolder()
+    private val segmentLookup = SegmentLookup()
+    // 参考缩略图缓存：槽宽宽高比只依赖首张有效图，显示列表变化时失效，
+    // 不再每片段每帧 firstOrNull 扫描（阶段5）
+    private var cachedReferenceBitmap: Bitmap? = null
     
     // 吸附阈值用像素制：按当前缩放换算成毫秒，各缩放档手感一致
-    private val snapThresholdPx = 24f * resources.displayMetrics.density
+    private val snapThresholdPx = 24f * density
 
     init {
         touchMachine.snapper = { snapToSegmentBoundary(it) }
+        // 自定义 View 无障碍最低版：可聚焦 + 状态描述（阶段5）
+        isFocusable = true
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+        updateAccessibilityDescription(force = true)
+    }
+
+    private var lastAccessibilitySecond = Long.MIN_VALUE
+    private var pendingClickAction: (() -> Unit)? = null
+
+    /** 状态描述：当前位置/总时长/片段数；位置秒数变化才更新防播报刷屏。 */
+    private fun updateAccessibilityDescription(force: Boolean = false) {
+        val second = currentPositionMs.toLong() / 1000L
+        if (!force && second == lastAccessibilitySecond) return
+        lastAccessibilitySecond = second
+        contentDescription = "时间线，当前 ${formatEditorTime(currentPositionMs.toLong())}，" +
+            "共 ${formatEditorTime(compositionDurationMs)}，${segments.size} 个片段。" +
+            "左右拖动定位，双指缩放，轻点片段选中"
+    }
+
+    /**
+     * 无障碍激活（TalkBack 双击）：选中播放头所在片段（无片段则定位回调）；
+     * 触摸轻点经 pendingClickAction 走同一入口，保证点击语义完整。
+     */
+    override fun performClick(): Boolean {
+        super.performClick()
+        val pending = pendingClickAction
+        pendingClickAction = null
+        if (pending != null) {
+            pending()
+            return true
+        }
+        val positionMs = currentPositionMs
+        val segment = if (compositionToSegmentInto(
+                segmentPrefix, positionMs.toLong(), segmentLookup
+            )
+        ) {
+            segments.getOrNull(segmentLookup.index)
+        } else {
+            null
+        }
+        if (segment != null) {
+            selectedSegmentId = segment.id
+            invalidate()
+            listener?.onSegmentClick(segment)
+        } else {
+            listener?.onEmptyAreaClick(positionMs)
+        }
+        updateAccessibilityDescription(force = true)
+        return true
     }
 
     // 片段按顺序拼接后的总时长（缓存，setSegments 时重算）
@@ -197,8 +266,8 @@ class TimelineView @JvmOverloads constructor(
 
         canvas.drawRect(0f, 0f, viewWidth, viewHeight, backgroundPaint)
 
-        val trackTop = 20f
-        val trackBottom = viewHeight - 10f
+        val trackTop = trackTopPx
+        val trackBottom = viewHeight - trackBottomInsetPx
 
         val playheadX = viewWidth / 2
 
@@ -213,8 +282,8 @@ class TimelineView @JvmOverloads constructor(
             val duration = segment.endTime - segment.startTime
             val segmentLeft = compStart * pixelsPerMs + scrollOffset
             val segmentRight = (compStart + duration) * pixelsPerMs + scrollOffset
-            val segmentTop = trackTop + 5
-            val segmentBottom = trackBottom - 20
+            val segmentTop = trackTop + segmentTopInsetPx
+            val segmentBottom = trackBottom - segmentBottomInsetPx
 
             if (segmentRight > 0 && segmentLeft < viewWidth) {
                 // 使用预分配的RectF对象，避免在绘制时分配内存
@@ -222,7 +291,7 @@ class TimelineView @JvmOverloads constructor(
 
                 // 先画片段底色、再画缩略图，避免不透明填充盖住缩略图
                 val paint = if (segment.id == selectedSegmentId) selectedSegmentPaint else segmentPaint
-                canvas.drawRoundRect(segmentRectF, 4f, 4f, paint)
+                canvas.drawRoundRect(segmentRectF, segmentCornerRadiusPx, segmentCornerRadiusPx, paint)
                 if (pixelsPerMs >= THUMBNAIL_MIN_PIXELS_PER_MS) {
                     drawThumbnailsForSegment(
                         canvas, segment, segmentLeft, segmentRight,
@@ -230,9 +299,9 @@ class TimelineView @JvmOverloads constructor(
                     )
                 }
                 if (segment.id == selectedSegmentId) {
-                    canvas.drawRoundRect(segmentRectF, 4f, 4f, selectedOverlayPaint)
+                    canvas.drawRoundRect(segmentRectF, segmentCornerRadiusPx, segmentCornerRadiusPx, selectedOverlayPaint)
                 }
-                canvas.drawRoundRect(segmentRectF, 4f, 4f, segmentBorderPaint)
+                canvas.drawRoundRect(segmentRectF, segmentCornerRadiusPx, segmentCornerRadiusPx, segmentBorderPaint)
             }
         }
 
@@ -257,7 +326,7 @@ class TimelineView @JvmOverloads constructor(
         val bitmap = thumbnail.bitmap
         if (bitmap.isRecycled) return
 
-        val density = resources.displayMetrics.density
+        val density = density
         val maxWidth = 120f * density
         val maxHeight = 68f * density
         val scale = minOf(maxWidth / bitmap.width, maxHeight / bitmap.height)
@@ -282,9 +351,10 @@ class TimelineView @JvmOverloads constructor(
 
     /** 合成时间 → 源视频时间（拖动浮层按源时间取缩略图，前缀和二分） */
     private fun compositionToSourceMs(compositionMs: Long): Long {
-        val (index, offset) = compositionToSegment(segmentPrefix, compositionMs)
-            ?: return 0L
-        return segments[index].startTime + offset
+        if (!compositionToSegmentInto(segmentPrefix, compositionMs, segmentLookup)) {
+            return 0L
+        }
+        return segments[segmentLookup.index].startTime + segmentLookup.offsetMs
     }
 
     private fun drawThumbnailsForSegment(
@@ -295,7 +365,11 @@ class TimelineView @JvmOverloads constructor(
         // 胶片条式槽宽：轨道高 × 视频宽高比（钳制 40..120dp），
         // 竖屏每格接近完整画面，不再是 50px 细长条；无缩略图时回退 48dp。
         // 槽宽只定分格密度，每格时间仍按片段时长均分，映射不变。
-        val referenceBitmap = thumbnails.firstOrNull { !it.bitmap.isRecycled }?.bitmap
+        var referenceBitmap = cachedReferenceBitmap
+        if (referenceBitmap == null || referenceBitmap.isRecycled) {
+            referenceBitmap = thumbnails.firstOrNull { !it.bitmap.isRecycled }?.bitmap
+            cachedReferenceBitmap = referenceBitmap
+        }
         val bitmapAspect = if (referenceBitmap != null && referenceBitmap.height > 0) {
             referenceBitmap.width.toFloat() / referenceBitmap.height
         } else {
@@ -304,7 +378,7 @@ class TimelineView @JvmOverloads constructor(
         val targetSlotWidth = thumbnailSlotWidthPx(
             trackHeightPx = bottom - top,
             bitmapAspect = bitmapAspect,
-            density = resources.displayMetrics.density
+            density = density
         )
         val thumbnailCount = kotlin.math.round((right - left) / targetSlotWidth)
             .toInt().coerceAtLeast(1)
@@ -326,14 +400,22 @@ class TimelineView @JvmOverloads constructor(
 
                 // aspect-fill 中心裁剪：源矩形与槽位同宽高比，填满不变形
                 //（旧写法整幅 Bitmap 拉进窄高槽，竖屏被压扁拉长）
-                val src = aspectFillSourceRect(
+                aspectFillSourceRectInto(
                     bitmapWidth = thumbnail.bitmap.width,
                     bitmapHeight = thumbnail.bitmap.height,
                     slotWidth = thumbRight - thumbLeft,
-                    slotHeight = bottom - top
+                    slotHeight = bottom - top,
+                    out = aspectFillHolder
                 )
-                if (src.right <= src.left || src.bottom <= src.top) continue
-                thumbnailSrcRect.set(src.left, src.top, src.right, src.bottom)
+                if (aspectFillHolder.right <= aspectFillHolder.left ||
+                    aspectFillHolder.bottom <= aspectFillHolder.top
+                ) {
+                    continue
+                }
+                thumbnailSrcRect.set(
+                    aspectFillHolder.left, aspectFillHolder.top,
+                    aspectFillHolder.right, aspectFillHolder.bottom
+                )
                 thumbnailDstRect.set(thumbLeft, top, thumbRight.coerceAtMost(right), bottom)
                 canvas.drawBitmap(thumbnail.bitmap, thumbnailSrcRect, thumbnailDstRect, thumbnailPaint)
             }
@@ -363,12 +445,14 @@ class TimelineView @JvmOverloads constructor(
             val x = currentMs * pixelsPerMs + scrollOffset
             if (x >= 0 && x <= width) {
                 if (currentMs % stepMs == 0L) {
-                    canvas.drawLine(x, trackTop - 15, x, trackTop, borderPaint)
+                    canvas.drawLine(x, trackTop - 15f * density, x, trackTop, borderPaint)
                     val timeStr = formatTime(currentMs)
-                    // 基线在轨道上方留字高：旧 y=trackTop-20=0，标签上半被裁掉
-                    canvas.drawText(timeStr, x - 15, trackTop - 6, timeTextPaint)
+                    // 基线在轨道上方留字高，标签不被裁（12sp 字高约 12dp）
+                    canvas.drawText(
+                        timeStr, x - 15f * density, trackTop - 6f * density, timeTextPaint
+                    )
                 } else if (pixelsPerMs > 0.05f) {
-                    canvas.drawLine(x, trackTop - 8, x, trackTop, minorTickPaint)
+                    canvas.drawLine(x, trackTop - 8f * density, x, trackTop, minorTickPaint)
                 }
             }
             currentMs += minorStepMs
@@ -447,12 +531,18 @@ class TimelineView @JvmOverloads constructor(
                 TimelineTouchStateMachine.Intent.DragEnd -> listener?.onDraggingEnd()
                 is TimelineTouchStateMachine.Intent.ScrollTo ->
                     listener?.onTimelineScroll(intent.positionMs)
-                is TimelineTouchStateMachine.Intent.SegmentTap ->
-                    segments.firstOrNull { it.id == intent.segmentId }?.let {
-                        listener?.onSegmentClick(it)
+                is TimelineTouchStateMachine.Intent.SegmentTap -> {
+                    pendingClickAction = {
+                        segments.firstOrNull { it.id == intent.segmentId }?.let {
+                            listener?.onSegmentClick(it)
+                        }
                     }
-                is TimelineTouchStateMachine.Intent.EmptyTap ->
-                    listener?.onEmptyAreaClick(intent.positionMs)
+                    performClick()
+                }
+                is TimelineTouchStateMachine.Intent.EmptyTap -> {
+                    pendingClickAction = { listener?.onEmptyAreaClick(intent.positionMs) }
+                    performClick()
+                }
                 TimelineTouchStateMachine.Intent.PinchEnded -> {
                     // 缩放跨档才重载缩略图（同档命中缓存不重解）
                     if (currentIntervalMs() != thumbnailLoader.currentTierIntervalMs) {
@@ -503,10 +593,10 @@ class TimelineView @JvmOverloads constructor(
         val scrollOffset = playheadX - currentPositionMs * pixelsPerMs
 
         val viewHeight = height.toFloat()
-        val trackTop = 20f
-        val trackBottom = viewHeight - 10f
-        val segmentTop = trackTop + 5
-        val segmentBottom = trackBottom - 20
+        val trackTop = trackTopPx
+        val trackBottom = viewHeight - trackBottomInsetPx
+        val segmentTop = trackTop + segmentTopInsetPx
+        val segmentBottom = trackBottom - segmentBottomInsetPx
 
         if (y < segmentTop || y > segmentBottom) {
             return null
@@ -546,6 +636,8 @@ class TimelineView @JvmOverloads constructor(
         videoDurationMs = durationMs
         touchMachine.setPositionMs(initialPositionMs.toFloat())
         touchMachine.compositionDurationMs = compositionDurationMs
+        cachedReferenceBitmap = null
+        updateAccessibilityDescription(force = true)
         lastDrawnPositionMs = Float.NaN
         loadThumbnails(initialCenterSourceMs)
         invalidate()
@@ -561,12 +653,13 @@ class TimelineView @JvmOverloads constructor(
     }
 
     /** 片段轨道像素高（与 onDraw 的 segmentTop/Bottom 同口径）。 */
-    private fun segmentHeightPx(): Float = height - 55f
+    private fun segmentHeightPx(): Float =
+        height - (trackTopPx + segmentTopInsetPx + segmentBottomInsetPx + trackBottomInsetPx)
 
     /** 当前缩放档采样间隔（张数上限随目标盒/字节预算变化）。 */
     private fun currentIntervalMs(): Long = thumbnailLoader.currentIntervalMs(
         pixelsPerMs, videoDurationMs, segmentHeightPx(),
-        resources.displayMetrics.density
+        density
     )
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -574,7 +667,7 @@ class TimelineView @JvmOverloads constructor(
         // 布局后轨道高变化（首帧布局/旋转）使目标盒换档时，
         // 旧尺寸缩略图全部作废重解，保证整条时间线清晰度一致
         if (videoUri != null && thumbnailLoader.onTargetBoxChanged(
-                segmentHeightPx(), resources.displayMetrics.density
+                segmentHeightPx(), density
             )
         ) {
             loadThumbnails()
@@ -596,7 +689,7 @@ class TimelineView @JvmOverloads constructor(
             videoDurationMs = videoDurationMs,
             pixelsPerMs = pixelsPerMs,
             segmentHeightPx = segmentHeightPx(),
-            density = resources.displayMetrics.density,
+            density = density,
             centerSourceMs = centerSourceMs,
             halfWindowMs = halfWindowMs
         )
@@ -608,6 +701,7 @@ class TimelineView @JvmOverloads constructor(
      */
     fun setCurrentPosition(positionMs: Long, forceRedraw: Boolean = false) {
         touchMachine.setPositionMs(positionMs.toFloat())
+        updateAccessibilityDescription()
         // 进入缓存淘汰后的无图远区时补解（判定在 ThumbnailLoader）
         if (segments.isNotEmpty()) {
             thumbnailLoader.maybeRefill(compositionToSourceMs(positionMs))
@@ -624,6 +718,7 @@ class TimelineView @JvmOverloads constructor(
         segments.addAll(newSegments)
         selectedSegmentId = selectedId
         recomputeSegmentCache()
+        updateAccessibilityDescription(force = true)
         invalidate()
     }
 

@@ -28,8 +28,28 @@ fun segmentPrefixSums(spans: List<SegmentSpan>): LongArray {
  * 无片段返回 null。
  */
 fun compositionToSegment(prefixSums: LongArray, compositionMs: Long): Pair<Int, Long>? {
+    val out = SegmentLookup()
+    return if (compositionToSegmentInto(prefixSums, compositionMs, out)) {
+        out.index to out.offsetMs
+    } else {
+        null
+    }
+}
+
+/** [compositionToSegmentInto] 的复用 holder，避免 onDraw 每帧分配 Pair。 */
+class SegmentLookup(var index: Int = 0, var offsetMs: Long = 0L)
+
+/**
+ * [compositionToSegment] 的零分配版：结果写入 [out] 复用 holder，
+ * 无片段返回 false（out 内容无意义）。
+ */
+fun compositionToSegmentInto(
+    prefixSums: LongArray,
+    compositionMs: Long,
+    out: SegmentLookup
+): Boolean {
     val count = prefixSums.size - 1
-    if (count <= 0) return null
+    if (count <= 0) return false
     val total = prefixSums[count]
     val clamped = compositionMs.coerceIn(0L, total)
     // 二分找最后一个 prefixSums[i] <= clamped 的 i（i 为片段下标）
@@ -39,8 +59,10 @@ fun compositionToSegment(prefixSums: LongArray, compositionMs: Long): Pair<Int, 
         val mid = (lo + hi + 1) ushr 1
         if (prefixSums[mid] <= clamped) lo = mid else hi = mid - 1
     }
-    val offset = (clamped - prefixSums[lo]).coerceAtMost(prefixSums[lo + 1] - prefixSums[lo])
-    return lo to offset
+    out.index = lo
+    out.offsetMs = (clamped - prefixSums[lo])
+        .coerceAtMost(prefixSums[lo + 1] - prefixSums[lo])
+    return true
 }
 
 /** 默认缩放（像素/毫秒）：打开编辑页的初始值，缩略图在此档可见。 */
@@ -376,24 +398,56 @@ fun aspectFillSourceRect(
     slotWidth: Float,
     slotHeight: Float
 ): AspectFillSrcRect {
-    if (bitmapWidth <= 0 || bitmapHeight <= 0) return AspectFillSrcRect(0, 0, 0, 0)
+    val out = AspectFillSrcRectHolder()
+    aspectFillSourceRectInto(bitmapWidth, bitmapHeight, slotWidth, slotHeight, out)
+    return AspectFillSrcRect(out.left, out.top, out.right, out.bottom)
+}
+
+/** [aspectFillSourceRectInto] 的复用 holder，避免 onDraw 每槽分配矩形对象。 */
+class AspectFillSrcRectHolder(
+    var left: Int = 0,
+    var top: Int = 0,
+    var right: Int = 0,
+    var bottom: Int = 0
+) {
+    fun set(l: Int, t: Int, r: Int, b: Int) {
+        left = l
+        top = t
+        right = r
+        bottom = b
+    }
+}
+
+/** [aspectFillSourceRect] 的零分配版：结果写入 [out] 复用 holder。 */
+fun aspectFillSourceRectInto(
+    bitmapWidth: Int,
+    bitmapHeight: Int,
+    slotWidth: Float,
+    slotHeight: Float,
+    out: AspectFillSrcRectHolder
+) {
+    if (bitmapWidth <= 0 || bitmapHeight <= 0) {
+        out.set(0, 0, 0, 0)
+        return
+    }
     if (slotWidth <= 0f || slotHeight <= 0f ||
         !slotWidth.isFinite() || !slotHeight.isFinite()
     ) {
-        return AspectFillSrcRect(0, 0, bitmapWidth, bitmapHeight)
+        out.set(0, 0, bitmapWidth, bitmapHeight)
+        return
     }
     val bitmapAspect = bitmapWidth.toFloat() / bitmapHeight
     val slotAspect = slotWidth / slotHeight
-    return if (bitmapAspect > slotAspect) {
+    if (bitmapAspect > slotAspect) {
         // 图更宽：保留全高，居中裁左右
         val cropWidth = (bitmapHeight * slotAspect).toInt().coerceIn(1, bitmapWidth)
         val left = (bitmapWidth - cropWidth) / 2
-        AspectFillSrcRect(left, 0, left + cropWidth, bitmapHeight)
+        out.set(left, 0, left + cropWidth, bitmapHeight)
     } else {
         // 图更高（含同宽高比）：保留全宽，居中裁上下
         val cropHeight = (bitmapWidth / slotAspect).toInt().coerceIn(1, bitmapHeight)
         val top = (bitmapHeight - cropHeight) / 2
-        AspectFillSrcRect(0, top, bitmapWidth, top + cropHeight)
+        out.set(0, top, bitmapWidth, top + cropHeight)
     }
 }
 
