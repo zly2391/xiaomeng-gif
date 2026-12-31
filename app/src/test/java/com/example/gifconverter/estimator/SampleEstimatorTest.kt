@@ -1,6 +1,7 @@
 package com.example.gifconverter.estimator
 
 import com.example.gifconverter.config.AppConfig
+import com.example.gifconverter.editor.TextOverlayConfig
 import com.example.gifconverter.editor.TimeRange
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -246,5 +247,175 @@ class SampleEstimatorTest {
         assertEquals(999L to true, cache.get("k2"))
         cache.clear()
         assertNull(cache.get("k2"))
+    }
+
+    // ---- 边界补强（重构阶段1 安全网） ----
+
+    @Test
+    fun planWindowsOverlappingSegmentsNormalizedBeforePlanning() {
+        // 重叠片段先合并再按拼接轴取窗口，不重复采重叠区
+        val plan = SampleEstimator.planWindows(
+            listOf(TimeRange(0, 10_000), TimeRange(5_000, 15_000))
+        )
+        assertFalse(plan.exact)
+        assertEquals(
+            listOf(
+                TimeRange(3_400, 4_100),
+                TimeRange(7_150, 7_850),
+                TimeRange(10_900, 11_600)
+            ),
+            plan.windows
+        )
+    }
+
+    @Test
+    fun planWindowsUnsortedSegmentsSameAsSorted() {
+        val sorted = SampleEstimator.planWindows(
+            listOf(TimeRange(0, 8_000), TimeRange(20_000, 28_000))
+        )
+        val unsorted = SampleEstimator.planWindows(
+            listOf(TimeRange(20_000, 28_000), TimeRange(0, 8_000))
+        )
+        assertEquals(sorted, unsorted)
+    }
+
+    @Test
+    fun planWindowsAdjacentSegmentsMergedAtExactThreshold() {
+        val plan = SampleEstimator.planWindows(
+            listOf(TimeRange(0, 1_200), TimeRange(1_200, 2_400))
+        )
+        assertTrue(plan.exact)
+        assertEquals(listOf(TimeRange(0, 2_400)), plan.windows)
+    }
+
+    @Test
+    fun planWindowsJustAboveExactThresholdWindowsMerge() {
+        // 2401ms 刚过整片阈值：三窗口两两重叠，合并成一段
+        val plan = SampleEstimator.planWindows(listOf(TimeRange(0, 2_401)))
+        assertFalse(plan.exact)
+        assertEquals(listOf(TimeRange(250, 2_150)), plan.windows)
+        assertEquals(1_900L, plan.sampleDurationMs)
+    }
+
+    @Test
+    fun planWindowsClampedInsideSegmentEdges() {
+        val plan = SampleEstimator.planWindows(listOf(TimeRange(0, 3_000)))
+        assertEquals(
+            listOf(
+                TimeRange(400, 1_100),
+                TimeRange(1_150, 1_850),
+                TimeRange(1_900, 2_600)
+            ),
+            plan.windows
+        )
+    }
+
+    @Test
+    fun planWindowsShortMiddleSegmentTakenWhole() {
+        // 中间片段只有 400ms，窗口中心落入时整段作样本，不跨到未选区
+        val plan = SampleEstimator.planWindows(
+            listOf(
+                TimeRange(0, 10_000),
+                TimeRange(20_000, 20_400),
+                TimeRange(30_000, 40_000)
+            )
+        )
+        assertEquals(
+            listOf(
+                TimeRange(4_750, 5_450),
+                TimeRange(20_000, 20_400),
+                TimeRange(34_550, 35_250)
+            ),
+            plan.windows
+        )
+    }
+
+    @Test
+    fun planWindowsDuplicateSegmentsCountedOnce() {
+        val plan = SampleEstimator.planWindows(
+            listOf(TimeRange(0, 10_000), TimeRange(0, 10_000))
+        )
+        assertEquals(2_100L, plan.sampleDurationMs)
+        assertEquals(3, plan.windows.size)
+    }
+
+    @Test
+    fun frameCountRoundingBoundaries() {
+        // 1.5 帧四舍五入为 2；不足半帧至少 1 帧；无效输入 0
+        assertEquals(2L, SampleEstimator.frameCount(100, 15))
+        assertEquals(1L, SampleEstimator.frameCount(33, 15))
+        assertEquals(0L, SampleEstimator.frameCount(0, 15))
+        assertEquals(0L, SampleEstimator.frameCount(1_000, 0))
+        assertEquals(0L, SampleEstimator.frameCount(-1_000, 15))
+    }
+
+    @Test
+    fun extrapolateOverheadCappedAtHalfSampleExactValue() {
+        // 样本 1000B/10帧：固定开销 801 被钳到一半 500，
+        // 每帧 (1000-500)/10=50，外推 100 帧 = 500 + 50*100
+        assertEquals(5_500L, SampleEstimator.extrapolateBytes(1_000, 10, 100))
+        // 样本足够大时开销全额扣除：(100801-801)/100=1000/帧
+        assertEquals(
+            801L + 1_000L * 200,
+            SampleEstimator.extrapolateBytes(100_801, 100, 200)
+        )
+    }
+
+    @Test
+    fun roughEstimateClampsOutOfRangeQuality() {
+        val frames = 100L
+        assertEquals(
+            SampleEstimator.roughEstimateBytes(
+                480, 854, frames, AppConfig.GifskiConfig(quality = 100)
+            ),
+            SampleEstimator.roughEstimateBytes(
+                480, 854, frames, AppConfig.GifskiConfig(quality = 200)
+            )
+        )
+        assertEquals(
+            SampleEstimator.roughEstimateBytes(
+                480, 854, frames, AppConfig.GifskiConfig(lossyQuality = 0)
+            ),
+            SampleEstimator.roughEstimateBytes(
+                480, 854, frames, AppConfig.GifskiConfig(lossyQuality = -50)
+            )
+        )
+        assertEquals(
+            0L,
+            SampleEstimator.roughEstimateBytes(0, 854, frames, AppConfig.GifskiConfig())
+        )
+    }
+
+    @Test
+    fun cacheKeyTextOverlayInvalidatesButInactiveTextDoesNot() {
+        val segments = listOf(TimeRange(0, 10_000))
+        val ffmpeg = AppConfig.FFmpegConfig()
+        val gifski = AppConfig.GifskiConfig()
+        val base = SampleEstimator.cacheKey("uri-a", segments, ffmpeg, gifski)
+        val withText = SampleEstimator.cacheKey(
+            "uri-a", segments, ffmpeg, gifski, TextOverlayConfig(text = "字")
+        )
+        assertFalse(base == withText)
+        // 改文字颜色同样失效
+        assertFalse(
+            withText == SampleEstimator.cacheKey(
+                "uri-a", segments, ffmpeg, gifski,
+                TextOverlayConfig(text = "字", colorArgb = 0xFFFF0000.toInt())
+            )
+        )
+        // 空文字不进键，与无文字一致
+        assertEquals(
+            base,
+            SampleEstimator.cacheKey(
+                "uri-a", segments, ffmpeg, gifski, TextOverlayConfig(text = "  ")
+            )
+        )
+    }
+
+    @Test
+    fun estimateCacheZeroBytesNeverHits() {
+        val cache = SampleEstimator.EstimateCache()
+        cache.put("k", 0L, exact = true)
+        assertNull(cache.get("k"))
     }
 }
