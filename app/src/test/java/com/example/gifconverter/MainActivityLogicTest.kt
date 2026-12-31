@@ -1,6 +1,10 @@
 package com.example.gifconverter
 
+import com.example.gifconverter.converter.ConversionOutcomeKind
 import com.example.gifconverter.converter.ConversionStage
+import com.example.gifconverter.converter.conversionStageText
+import com.example.gifconverter.converter.shouldClearSelectionOnOutcome
+import com.example.gifconverter.estimator.formatSize
 import com.example.gifconverter.editor.TimeRange
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
