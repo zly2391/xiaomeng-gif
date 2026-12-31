@@ -1,0 +1,313 @@
+package com.example.gifconverter.settings
+
+import com.example.gifconverter.config.AppConfig
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * 参数表完整性测试（重构阶段4）：29 个滑杆参数的范围/步长/格式化往返、
+ * sanitized/validate 与表一致、预设落在表范围内、滑杆同步口径。
+ */
+class SettingsParamsTest {
+
+    private val specs = SettingsParams.specs
+
+    /** 全部滤镜开启的配置（滤镜参数 read 非 null） */
+    private fun allFiltersConfig() = AppConfig(
+        ffmpeg = AppConfig.FFmpegConfig(
+            filters = AppConfig.FFmpegConfig.FilterConfig(
+                denoise = AppConfig.FFmpegConfig.DenoiseConfig(),
+                sharpen = AppConfig.FFmpegConfig.SharpenConfig(),
+                deband = AppConfig.FFmpegConfig.DebandConfig(),
+                colorAdjust = AppConfig.FFmpegConfig.ColorAdjustConfig()
+            )
+        )
+    )
+
+    @Test
+    fun tableHas29UniqueParams() {
+        assertEquals(29, specs.size)
+        assertEquals(29, specs.map { it.key }.toSet().size)
+        assertEquals(29, specs.map { it.sliderId }.toSet().size)
+        assertEquals(29, specs.map { it.valueId }.toSet().size)
+    }
+
+    @Test
+    fun everyRangeStepAndDefaultIsSane() {
+        for (spec in specs) {
+            assertTrue(spec.key, spec.min < spec.max)
+            assertTrue(spec.key, spec.step > 0f)
+            // (max-min) 须为步长整数倍，滑杆两端都可达
+            val steps = (spec.max - spec.min) / spec.step
+            assertEquals(spec.key, steps.toInt().toFloat(), steps, 0.001f)
+            assertTrue(spec.key, spec.defaultValue in spec.min..spec.max)
+            assertEquals(spec.key, spec.defaultValue, spec.align(spec.defaultValue), 0.0001f)
+        }
+    }
+
+    @Test
+    fun defaultsMatchDataClassDefaults() {
+        val config = allFiltersConfig()
+        for (spec in specs) {
+            assertEquals(spec.key, spec.defaultValue, spec.read(config)!!, 0.0001f)
+        }
+    }
+
+    @Test
+    fun alignClampsAndAlignsEveryParam() {
+        for (spec in specs) {
+            assertEquals(spec.key, spec.min, spec.align(spec.min - 1000f), 0.0001f)
+            assertEquals(spec.key, spec.max, spec.align(spec.max + 1000f), 0.0001f)
+            assertEquals(spec.key, spec.defaultValue, spec.align(Float.NaN), 0.0001f)
+            assertEquals(spec.key, spec.max, spec.align(Float.POSITIVE_INFINITY), 0.0001f)
+            assertEquals(spec.key, spec.min, spec.align(Float.NEGATIVE_INFINITY), 0.0001f)
+        }
+    }
+
+    @Test
+    fun historicalCrashValuesAlignSafely() {
+        // 锐化尺寸输入 10/11、有损质量 55 等历史崩溃值
+        val sharpen = SettingsParams.spec("sharpenLumaSizeX")
+        assertEquals(11f, sharpen.align(10f), 0f)
+        assertEquals(11f, sharpen.align(11f), 0f)
+        assertEquals(60f, SettingsParams.spec("lossyQuality").align(55f), 0f)
+        assertEquals(280f, SettingsParams.spec("resolution").align(270f), 0f)
+    }
+
+    @Test
+    fun formatRoundTripsThroughDialogText() {
+        for (spec in specs) {
+            for (value in listOf(spec.min, spec.defaultValue, spec.max)) {
+                val text = spec.formatForDialog(value)
+                assertEquals(
+                    "${spec.key} $text", spec.align(value), spec.parseInput(text)!!, 0.0001f
+                )
+            }
+        }
+    }
+
+    @Test
+    fun formatUsesDotDecimalAndSpecialCases() {
+        assertEquals("1.5x", SettingsParams.spec("speed").format(1.5f))
+        assertEquals("无限", SettingsParams.spec("repeat").format(0f))
+        assertEquals("3", SettingsParams.spec("repeat").format(3f))
+        assertEquals("0.10", SettingsParams.spec("brightness").format(0.1f))
+        assertEquals("-30", SettingsParams.spec("hue").format(-30f))
+        assertEquals("15", SettingsParams.spec("fps").format(15f))
+    }
+
+    @Test
+    fun parseInputAcceptsCommaDecimalAndRejectsGarbage() {
+        val speed = SettingsParams.spec("speed")
+        assertEquals(1.5f, speed.parseInput("1,5")!!, 0.0001f)
+        assertEquals(1.5f, speed.parseInput(" 1.5 ")!!, 0.0001f)
+        assertNull(speed.parseInput(""))
+        assertNull(speed.parseInput("abc"))
+        assertNull(speed.parseInput("NaN"))
+        assertNull(speed.parseInput("Infinity"))
+        // 越界输入钳制对齐而非报错（旧对话框口径）
+        assertEquals(3f, speed.parseInput("99")!!, 0f)
+    }
+
+    @Test
+    fun writeThenReadRoundTripsEveryParam() {
+        var config = allFiltersConfig()
+        for (spec in specs) {
+            val target = spec.align(spec.min + spec.step)
+            config = spec.write(config, target)
+            assertEquals(spec.key, target, spec.read(config)!!, 0.0001f)
+        }
+    }
+
+    @Test
+    fun disabledFilterParamsReadNullAndWriteCreatesDefaultFilter() {
+        val config = AppConfig()
+        val denoiseSpecs = specs.filter { it.group == ParamGroup.DENOISE }
+        assertEquals(4, denoiseSpecs.size)
+        for (spec in denoiseSpecs) assertNull(spec.key, spec.read(config))
+        val written = denoiseSpecs[0].write(config, 0.5f)
+        assertEquals(0.5f, written.ffmpeg.filters.denoise!!.lumaNoise, 0f)
+        // 其余字段取默认对象，不串扰
+        assertEquals(0.1f, written.ffmpeg.filters.denoise!!.chromaNoise, 0f)
+    }
+
+    @Test
+    fun sanitizedAlignsEveryParamToTable() {
+        var config = allFiltersConfig()
+        for (spec in specs) {
+            config = spec.write(config, spec.max + 1000f)
+        }
+        val sanitized = config.sanitized()
+        for (spec in specs) {
+            assertEquals(spec.key, spec.max, spec.read(sanitized)!!, 0.0001f)
+        }
+        var low = allFiltersConfig()
+        for (spec in specs) {
+            low = spec.write(low, spec.min - 1000f)
+        }
+        val sanitizedLow = low.sanitized()
+        for (spec in specs) {
+            assertEquals(spec.key, spec.min, spec.read(sanitizedLow)!!, 0.0001f)
+        }
+    }
+
+    @Test
+    fun sanitizedKeepsDisabledFiltersNullAndAutoFps() {
+        val config = AppConfig(
+            ffmpeg = AppConfig.FFmpegConfig(autoFpsFromSource = true)
+        ).sanitized()
+        assertNull(config.ffmpeg.filters.denoise)
+        assertNull(config.ffmpeg.filters.sharpen)
+        assertTrue(config.ffmpeg.autoFpsFromSource)
+    }
+
+    @Test
+    fun validateRejectsOutOfRangeEveryParam() {
+        for (spec in specs) {
+            val config = spec.write(allFiltersConfig(), spec.max + spec.step)
+            assertFalse(spec.key, config.isValid())
+            assertTrue(spec.key, spec.errorMessage in config.validate())
+        }
+    }
+
+    @Test
+    fun validateAcceptsBoundaryValuesEveryParam() {
+        for (spec in specs) {
+            // 速度取上限时帧率须低，避免 fps×speed 组合校验干扰
+            val base = allFiltersConfig().copy(
+                ffmpeg = allFiltersConfig().ffmpeg.copy(fps = 5)
+            )
+            assertTrue(spec.key, spec.write(base, spec.min).isValid())
+            assertTrue(spec.key, spec.write(base, spec.max).isValid())
+        }
+    }
+
+    @Test
+    fun validateSharpenSizesMustBeOddButAmountsNeedNotAlign() {
+        val even = SettingsParams.spec("sharpenLumaSizeX")
+            .write(allFiltersConfig(), 10f)
+        assertFalse(even.isValid())
+        val offStepAmount = SettingsParams.spec("sharpenLumaAmount")
+            .write(allFiltersConfig(), 0.15f)
+        assertTrue(offStepAmount.isValid())
+    }
+
+    @Test
+    fun validateGradfunOnlyWhenEnabled() {
+        val disabled = AppConfig(
+            ffmpeg = AppConfig.FFmpegConfig(
+                filters = AppConfig.FFmpegConfig.FilterConfig(
+                    gradfun = false, gradfunStrength = 99f, gradfunRadius = 99
+                )
+            )
+        )
+        assertTrue(disabled.isValid())
+        val enabled = disabled.copy(
+            ffmpeg = disabled.ffmpeg.copy(
+                filters = disabled.ffmpeg.filters.copy(gradfun = true)
+            )
+        )
+        assertFalse(enabled.isValid())
+    }
+
+    @Test
+    fun validateDedupesSharedGroupMessages() {
+        var config = allFiltersConfig()
+        for (spec in specs.filter { it.group == ParamGroup.DENOISE }) {
+            config = spec.write(config, 2f)
+        }
+        assertEquals(
+            1, config.validate().count { it == "降噪强度必须在 0-1 之间" }
+        )
+    }
+
+    @Test
+    fun presetsFallInsideTableRanges() {
+        for (preset in SettingsParams.presets) {
+            val config = preset.applyTo(allFiltersConfig())
+            for (spec in specs) {
+                val value = spec.read(config) ?: continue
+                assertTrue("${preset.key}/${spec.key}", spec.isInRange(value))
+                assertEquals(
+                    "${preset.key}/${spec.key}", value, spec.align(value), 0.0001f
+                )
+            }
+            assertTrue(preset.key, config.isValid())
+            assertTrue(preset.key, preset.matches(config))
+        }
+    }
+
+    @Test
+    fun presetMatchBreaksOnCoveredFieldChangeOnly() {
+        val ultimate = SettingsParams.presets.first { it.key == "ultimate" }
+        val config = ultimate.applyTo(AppConfig())
+        assertTrue(ultimate.matches(config))
+        // 预设未覆盖字段（速度）变化不影响高亮判定
+        assertTrue(
+            ultimate.matches(config.copy(gifski = config.gifski.copy(speed = 2f)))
+        )
+        // 覆盖字段变化即不再匹配
+        assertFalse(
+            ultimate.matches(config.copy(gifski = config.gifski.copy(quality = 90)))
+        )
+        assertFalse(
+            ultimate.matches(
+                config.copy(
+                    ffmpeg = config.ffmpeg.copy(autoFpsFromSource = false)
+                )
+            )
+        )
+    }
+
+    @Test
+    fun fpsUserWriteClearsAutoFpsButPlainWriteKeepsIt() {
+        val config = AppConfig(
+            ffmpeg = AppConfig.FFmpegConfig(fps = 15, autoFpsFromSource = true)
+        )
+        val fps = SettingsParams.spec("fps")
+        assertTrue(fps.write(config, 15f).ffmpeg.autoFpsFromSource)
+        assertFalse(fps.userWrite(config, 20f).ffmpeg.autoFpsFromSource)
+        assertEquals(20, fps.userWrite(config, 20f).ffmpeg.fps)
+    }
+
+    @Test
+    fun syncSlidersWritesEnabledAndSkipsDisabledFilters() {
+        val values = specs.associate { it.key to it.align(it.min + it.step) }
+        val synced = SettingsParams.syncSliders(AppConfig(), values)
+        // 常驻参数已同步
+        assertEquals(6, synced.ffmpeg.fps)
+        assertEquals(280, synced.ffmpeg.resolution)
+        // 关闭的滤镜保持 null，不被滑杆显示值擅自开启
+        assertNull(synced.ffmpeg.filters.denoise)
+        assertNull(synced.ffmpeg.filters.sharpen)
+        assertNull(synced.ffmpeg.filters.deband)
+        assertNull(synced.ffmpeg.filters.colorAdjust)
+        // gradfun 参数常驻，照常同步
+        assertEquals(0.7f, synced.ffmpeg.filters.gradfunStrength, 0.0001f)
+    }
+
+    @Test
+    fun syncSlidersPreservesAutoFpsOnlyWhenFpsUnchanged() {
+        val config = AppConfig(
+            ffmpeg = AppConfig.FFmpegConfig(fps = 15, autoFpsFromSource = true)
+        )
+        val unchanged = SettingsParams.syncSliders(config, mapOf("fps" to 15f))
+        assertTrue(unchanged.ffmpeg.autoFpsFromSource)
+        val changed = SettingsParams.syncSliders(config, mapOf("fps" to 20f))
+        assertFalse(changed.ffmpeg.autoFpsFromSource)
+        assertEquals(20, changed.ffmpeg.fps)
+    }
+
+    @Test
+    fun groupSizesMatchFilterLayout() {
+        assertEquals(8, specs.count { it.group == ParamGroup.NONE })
+        assertEquals(4, specs.count { it.group == ParamGroup.DENOISE })
+        assertEquals(6, specs.count { it.group == ParamGroup.SHARPEN })
+        assertEquals(3, specs.count { it.group == ParamGroup.DEBAND })
+        assertEquals(6, specs.count { it.group == ParamGroup.COLOR_ADJUST })
+        assertEquals(2, specs.count { it.group == ParamGroup.GRADFUN })
+    }
+}

@@ -4,7 +4,6 @@ import android.content.SharedPreferences
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -344,14 +343,26 @@ class AppConfigPrefsTest {
     }
 
     @Test
-    fun typeMismatchInPrefsThrowsClassCast() {
-        // 特征测试（已知一般项）：旧版本若把键写成别的类型，读入直接抛
-        // ClassCastException 而非回退默认；修复时改此测试并注明
+    fun typeMismatchInPrefsNoLongerThrowsClassCast() {
+        // 阶段4 已修（原特征测试钉的是抛 ClassCastException 的现状）：
+        // 异类型值安全转型/回退默认，读入永不崩
         val prefs = FakeSharedPreferences()
-        prefs.map["ffmpeg_fps"] = "15"
-        assertThrows(ClassCastException::class.java) {
-            AppConfig.fromPrefs(prefs)
-        }
+        prefs.map["ffmpeg_fps"] = "20"
+        prefs.map["ffmpeg_threads"] = "not-a-number"
+        prefs.map["gifski_speed"] = 2
+        prefs.map["gifski_fast_mode"] = "true"
+        prefs.map["ffmpeg_scale_algorithm"] = 42
+        prefs.map["ffmpeg_denoise_enabled"] = "yes"
+        val config = AppConfig.fromPrefs(prefs)
+        assertEquals(20, config.ffmpeg.fps)
+        assertEquals(4, config.ffmpeg.threads)
+        assertEquals(2f, config.gifski.speed)
+        assertEquals(true, config.gifski.fastMode)
+        assertEquals(
+            AppConfig.FFmpegConfig.ScaleAlgorithm.ZSCALE_SPLINE36,
+            config.ffmpeg.scaleAlgorithm
+        )
+        assertNull(config.ffmpeg.filters.denoise)
     }
 
     @Test
