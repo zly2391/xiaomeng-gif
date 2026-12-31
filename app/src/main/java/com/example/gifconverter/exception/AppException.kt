@@ -9,7 +9,8 @@ sealed class AppException(message: String, cause: Throwable? = null) : Exception
 
     class PermissionException(message: String) : AppException(message)
     class FileException(message: String, cause: Throwable? = null) : AppException(message, cause)
-    class ConversionException(message: String, cause: Throwable? = null) : AppException(message, cause)
+    // open：VideoConverter.ConversionException 继承之并携带阶段（G12 收敛）
+    open class ConversionException(message: String, cause: Throwable? = null) : AppException(message, cause)
     class InvalidInputException(message: String) : AppException(message)
 
     companion object {
