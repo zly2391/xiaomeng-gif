@@ -10,7 +10,6 @@ sealed class AppException(message: String, cause: Throwable? = null) : Exception
     class PermissionException(message: String) : AppException(message)
     class FileException(message: String, cause: Throwable? = null) : AppException(message, cause)
     class ConversionException(message: String, cause: Throwable? = null) : AppException(message, cause)
-    class NetworkException(message: String, cause: Throwable? = null) : AppException(message, cause)
     class InvalidInputException(message: String) : AppException(message)
 
     companion object {
@@ -28,10 +27,6 @@ sealed class AppException(message: String, cause: Throwable? = null) : Exception
                 is ConversionException -> {
                     logError("AppException", "转换错误: ${exception.message}", exception)
                     showToast(context, "转换失败: ${exception.message}")
-                }
-                is NetworkException -> {
-                    logError("AppException", "网络错误: ${exception.message}", exception)
-                    showToast(context, "网络连接失败: ${exception.message}")
                 }
                 is InvalidInputException -> {
                     logWarning("AppException", "输入错误: ${exception.message}")

@@ -16,7 +16,6 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.isActive
 import java.io.File
-import java.util.UUID
 
 class VideoConverter(appContext: Context) {
 
@@ -53,17 +52,9 @@ class VideoConverter(appContext: Context) {
         // 总超时透传 MediaProcessor：正式转换默认 5 分钟，抽样预估传更短
         timeoutMs: Long = 5 * 60 * 1000L
     ): Flow<ConversionResult> = flow {
-        // 临时目录唯一命名（时间戳 + UUID），同毫秒并发也不会撞名
-        val tempDir = File(
-            context.cacheDir,
-            "conversion_${System.currentTimeMillis()}_${UUID.randomUUID()}"
-        )
-
+        // 阶段6：旧版在此建 conversion_* 临时目录但从不使用（管道直转），已删；
+        // 旧版本遗留目录仍由 init 的 cleanupOldTempDirs 按 24h 清理。
         try {
-            if (!tempDir.exists() && !tempDir.mkdirs()) {
-                throw ConversionException("无法创建临时目录", ConversionStage.PREPARATION)
-            }
-
             emit(ConversionResult.Progress(ConversionStage.VALIDATION, 0f, "验证输入参数"))
 
             // C-I7：转换入口真正执行配置校验（含 NaN/Infinity、deband、crop）
@@ -134,8 +125,6 @@ class VideoConverter(appContext: Context) {
         } catch (e: Exception) {
             logger.e("VideoConverter", "转换失败", e)
             emit(ConversionResult.Error(e.message ?: "未知错误", ConversionStage.VALIDATION, e))
-        } finally {
-            cleanup(tempDir)
         }
     }.flowOn(Dispatchers.IO)
 
@@ -274,16 +263,6 @@ class VideoConverter(appContext: Context) {
         logger.d("VideoConverter", "  宽高比: ${config.aspectRatio.description}")
     }
 
-    private fun cleanup(dir: File) {
-        if (!dir.exists()) return
-
-        try {
-            dir.deleteRecursively()
-            logger.d("VideoConverter", "清理临时目录成功: ${dir.name}")
-        } catch (e: Exception) {
-            logger.w("VideoConverter", "清理临时目录失败: ${dir.name}", e)
-        }
-    }
 
     class ConversionException(message: String, val stage: ConversionStage) : Exception(message)
 }

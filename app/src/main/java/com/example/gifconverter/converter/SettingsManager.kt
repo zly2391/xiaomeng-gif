@@ -17,6 +17,18 @@ class SettingsManager(appContext: Context) {
         context.getSharedPreferences("settings", Context.MODE_PRIVATE)
     }
 
+    init {
+        // 清理旧版 pendingCrop 残留（只删这两个旧键，不动其他设置）
+        if (prefs.contains(LEGACY_KEY_PENDING_CROP_URI) ||
+            prefs.contains(LEGACY_KEY_PENDING_CROP_RECT)
+        ) {
+            prefs.edit()
+                .remove(LEGACY_KEY_PENDING_CROP_URI)
+                .remove(LEGACY_KEY_PENDING_CROP_RECT)
+                .apply()
+        }
+    }
+
     /**
      * 安全读字符串（阶段4）：从 getAll 快照转型，异类型旧值回退 null，
      * 不走裸 getString 抛 ClassCastException。
@@ -27,52 +39,10 @@ class SettingsManager(appContext: Context) {
         private const val KEY_EXPORT_PATH = "export_path"
         // SAF 授权目录（Android 10+ 分区存储下只有它能真正写入用户选择的目录）
         private const val KEY_EXPORT_TREE_URI = "export_tree_uri"
-        // 待生效的裁剪区域（归一化 0-1），只在裁剪时写入，换视频时清除
-        private const val KEY_PENDING_CROP_URI = "pending_crop_uri"
-        private const val KEY_PENDING_CROP_RECT = "pending_crop_rect"
-    }
-
-    /**
-     * 保存待生效的裁剪区域（归一化坐标）
-     */
-    fun savePendingCrop(videoUri: String, left: Float, top: Float, right: Float, bottom: Float) {
-        // NaN/Infinity 或顺序颠倒的裁剪不落盘，避免之后拼出非法 crop 滤镜
-        val values = listOf(left, top, right, bottom)
-        if (values.any { !it.isFinite() } || right <= left || bottom <= top) {
-            logger.w("SettingsManager", "忽略无效的待生效裁剪区域")
-            return
-        }
-        val clamped = values.map { it.coerceIn(0f, 1f) }
-        prefs.edit()
-            .putString(KEY_PENDING_CROP_URI, videoUri)
-            .putString(
-                KEY_PENDING_CROP_RECT,
-                "${clamped[0]},${clamped[1]},${clamped[2]},${clamped[3]}"
-            )
-            .apply()
-    }
-
-    /**
-     * 读取指定视频的待生效裁剪区域；没有或不是同一视频时返回 null
-     */
-    fun getPendingCrop(videoUri: String): FloatArray? {
-        if (safeString(KEY_PENDING_CROP_URI) != videoUri) return null
-        val rect = safeString(KEY_PENDING_CROP_RECT) ?: return null
-        val parts = rect.split(",")
-        if (parts.size != 4) return null
-        val values = parts.map { it.toFloatOrNull() ?: return null }
-        // "NaN"/"Infinity" 能被 toFloatOrNull 解析，必须显式清洗
-        if (values.any { !it.isFinite() }) return null
-        val clamped = values.map { it.coerceIn(0f, 1f) }
-        if (clamped[2] <= clamped[0] || clamped[3] <= clamped[1]) return null
-        return clamped.toFloatArray()
-    }
-
-    fun clearPendingCrop() {
-        prefs.edit()
-            .remove(KEY_PENDING_CROP_URI)
-            .remove(KEY_PENDING_CROP_RECT)
-            .apply()
+        // 旧版 pendingCrop 残留键（阶段6 整套删除）：仅用于启动时清理旧值，
+        // 裁剪只认编辑页确认回传，不再有旁路持久化
+        private const val LEGACY_KEY_PENDING_CROP_URI = "pending_crop_uri"
+        private const val LEGACY_KEY_PENDING_CROP_RECT = "pending_crop_rect"
     }
 
     /**
@@ -107,13 +77,6 @@ class SettingsManager(appContext: Context) {
                 it.uri == uri && it.isWritePermission
             }
         }.getOrDefault(false)
-    }
-
-    /**
-     * 保存/清除 SAF 目录授权
-     */
-    fun setExportTreeUri(uri: Uri?) {
-        prefs.edit().putString(KEY_EXPORT_TREE_URI, uri?.toString() ?: "").apply()
     }
 
     /**
@@ -181,27 +144,10 @@ class SettingsManager(appContext: Context) {
     }
 
     /**
-     * 设置导出路径
-     */
-    fun setExportPath(path: String) {
-        prefs.edit().putString(KEY_EXPORT_PATH, path).apply()
-    }
-
-    /**
      * 获取应用配置
      */
     fun getAppConfig(): AppConfig {
         return AppConfig.fromPrefs(prefs)
-    }
-
-    /**
-     * 保存应用配置：commit 同步落盘并返回结果，调用方据此报成功/失败，
-     * 不再 apply 异步却报「已保存」（阶段4）。
-     */
-    fun saveAppConfig(config: AppConfig): Boolean {
-        val editor = prefs.edit()
-        config.toPrefs(editor)
-        return editor.commit()
     }
 
     /**
@@ -233,17 +179,9 @@ class SettingsManager(appContext: Context) {
     }
 
     /**
-     * 验证导出路径：目录必须存在（或可创建）、是目录且可写。
-     * 自定义 SAF 目录则验证树 URI 与持久化写授权。
-     */
-    fun validateExportPath(): Boolean = validateExportSelection(
-        getExportTreeUri(), hasCustomExportPath(), getExportDisplayPath()
-    )
-
-    /**
      * 验证一份（可能尚未落盘的）导出目录选择：未启用自定义目录时验证
      * 默认导出目录可写；启用时必须已选目录且持久化写授权仍在。
-     * 设置页保存前真正调用（阶段4，此前 validateExportPath 零调用）。
+     * 设置页保存前真正调用（阶段4 起；旧 validateExportPath 包装零调用已删）。
      */
     fun validateExportSelection(
         treeUri: Uri?,

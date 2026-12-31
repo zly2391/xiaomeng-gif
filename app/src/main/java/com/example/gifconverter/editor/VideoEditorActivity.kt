@@ -675,7 +675,6 @@ class VideoEditorActivity : AppCompatActivity() {
                     val restoreBundle = pendingRestoreState
                     pendingRestoreState = null
                     val restored = restoreBundle != null && clipManager.restoreState(
-                        uri = uri,
                         durationMs = durationMs,
                         segmentTimes = restoreBundle.getLongArray(STATE_SEGMENTS),
                         selectedIndex = restoreBundle.getInt(STATE_SELECTED_INDEX, 0),
@@ -692,7 +691,7 @@ class VideoEditorActivity : AppCompatActivity() {
                             )
                         }
                         clipManager.initWithVideo(
-                            uri, durationMs, pendingStartMs, pendingEndMs
+                            durationMs, pendingStartMs, pendingEndMs
                         )
                         currentPositionMs = 0L
                         playerController.restoreAutoPlay = false

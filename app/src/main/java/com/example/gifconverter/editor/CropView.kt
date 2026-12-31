@@ -155,8 +155,6 @@ class CropView @JvmOverloads constructor(
 
     fun getCurrentAspectRatio(): AspectRatio = currentAspectRatio
 
-    fun getCropRect(): RectF = RectF(cropRect)
-
     /** 视频尺寸与裁剪框都就绪才可保存；未就绪时禁止回传全幅假成功 */
     fun isReady(): Boolean =
         hasVideoSize && cropInitialized &&

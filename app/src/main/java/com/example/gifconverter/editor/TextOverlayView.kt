@@ -97,8 +97,6 @@ class TextOverlayView @JvmOverloads constructor(
         invalidate()
     }
 
-    fun currentConfig(): TextOverlayConfig = config
-
     /** 设置导出可见画面矩形（View 坐标系像素） */
     fun setFrameRect(left: Float, top: Float, right: Float, bottom: Float) {
         if (frameRect.left == left && frameRect.top == top &&

@@ -1,7 +1,5 @@
 package com.example.gifconverter.editor
 
-import android.net.Uri
-
 class VideoClipManager {
 
     private val segments = mutableListOf<VideoSegment>()
@@ -19,7 +17,7 @@ class VideoClipManager {
      * 而不是先建 0..duration 再只改 trimRange，避免时间线/预览/回传不一致）。
      * 范围非法时回退为整段；调用方须保证 durationMs > 0。
      */
-    fun initWithVideo(uri: Uri, durationMs: Long, startMs: Long = 0L, endMs: Long = durationMs) {
+    fun initWithVideo(durationMs: Long, startMs: Long = 0L, endMs: Long = durationMs) {
         val rangeStart = startMs.coerceIn(0L, durationMs)
         val rangeEnd = if (endMs > rangeStart && endMs <= durationMs) endMs else durationMs
         // start 落在片尾等退化情况：回退整段，绝不建空片段
@@ -30,13 +28,7 @@ class VideoClipManager {
         videoStartTimeMs = segStart
         videoEndTimeMs = segEnd
 
-        clip = Clip(
-            id = "clip_${System.currentTimeMillis()}",
-            uri = uri,
-            contentLength = 0,
-            position = 0,
-            trimRange = TimeRange(segStart, segEnd)
-        )
+        clip = Clip(trimRange = TimeRange(segStart, segEnd))
 
         segments.clear()
         segments.add(VideoSegment.create(startTime = segStart, endTime = segEnd))
@@ -64,8 +56,9 @@ class VideoClipManager {
     /**
      * 每条动作固定 10 个 Long：[type, position, a, b, c, d, e, f, g, h]
      * type 0=Delete(a/b=片段起止, e/f=删除前 trim, g/h=删除后 trim)；
-     * type 1=Split(a/b=片段1起止, c/d=片段2起止)；
-     * type 2=Crop(a/b=旧范围, c/d=新范围)。最多保留最近 [MAX_SAVED_ACTIONS] 条，
+     * type 1=Split(a/b=片段1起止, c/d=片段2起止)。
+     * （旧 type 2=Crop 的生产方已删，恢复时未知 type 直接跳过。）
+     * 最多保留最近 [MAX_SAVED_ACTIONS] 条，
      * 避免 Bundle 过大。
      */
     private fun encodeStack(stack: ArrayDeque<UndoAction>): LongArray {
@@ -91,13 +84,6 @@ class VideoClipManager {
                     result[base + 3] = action.segment1.endTime
                     result[base + 4] = action.segment2.startTime
                     result[base + 5] = action.segment2.endTime
-                }
-                is UndoAction.Crop -> {
-                    result[base] = ACTION_CROP
-                    result[base + 2] = action.oldStartTime
-                    result[base + 3] = action.oldEndTime
-                    result[base + 4] = action.newStartTime
-                    result[base + 5] = action.newEndTime
                 }
             }
         }
@@ -145,9 +131,6 @@ class VideoClipManager {
                         )
                     )
                 }
-                ACTION_CROP -> if (validRange(a, b) && validRange(c, d)) {
-                    result.add(UndoAction.Crop(a, b, c, d))
-                }
             }
         }
         // 恢复的栈同样钳制上限，只保留最近的动作
@@ -161,7 +144,6 @@ class VideoClipManager {
      * 撤销栈按位置操作，均不依赖旧 id），避免进程重建后 nextId 归零撞 id。
      */
     fun restoreState(
-        uri: Uri,
         durationMs: Long,
         segmentTimes: LongArray?,
         selectedIndex: Int,
@@ -189,13 +171,7 @@ class VideoClipManager {
         val trimValid = trimStartMs >= 0 && trimEndMs > trimStartMs && trimEndMs <= durationMs
         videoStartTimeMs = if (trimValid) trimStartMs else restored.first().startTime
         videoEndTimeMs = if (trimValid) trimEndMs else restored.last().endTime
-        clip = Clip(
-            id = "clip_${System.currentTimeMillis()}",
-            uri = uri,
-            contentLength = 0,
-            position = 0,
-            trimRange = TimeRange(videoStartTimeMs, videoEndTimeMs)
-        )
+        clip = Clip(trimRange = TimeRange(videoStartTimeMs, videoEndTimeMs))
         segments.clear()
         segments.addAll(restored)
         selectedSegmentIndex = when {
@@ -315,8 +291,6 @@ class VideoClipManager {
         return true
     }
 
-    fun splitVideo(currentPositionMs: Long): Boolean = splitAtComposition(sourceToComposition(currentPositionMs))
-
     fun deleteSelectedSegment(): Boolean {
         if (segments.size <= 1) {
             return false
@@ -369,23 +343,6 @@ class VideoClipManager {
         clip?.trimRange = TimeRange(videoStartTimeMs, videoEndTimeMs)
     }
 
-    fun cropToSelectedSegment(): Boolean {
-        val selectedSegment = getSelectedSegment() ?: return false
-        
-        val oldStartTime = videoStartTimeMs
-        val oldEndTime = videoEndTimeMs
-        
-        videoStartTimeMs = selectedSegment.startTime
-        videoEndTimeMs = selectedSegment.endTime
-        
-        if (clip != null) {
-            clip!!.trimRange = TimeRange(videoStartTimeMs, videoEndTimeMs)
-        }
-        
-        pushUndo(UndoAction.Crop(oldStartTime, oldEndTime, videoStartTimeMs, videoEndTimeMs))
-        
-        return true
-    }
 
     private fun isValidRange(start: Long, end: Long): Boolean =
         start >= 0 && end > start && (videoDurationMs <= 0 || end <= videoDurationMs)
@@ -449,17 +406,6 @@ class VideoClipManager {
                     true
                 }
             }
-            is UndoAction.Crop -> {
-                if (videoStartTimeMs != action.newStartTime ||
-                    videoEndTimeMs != action.newEndTime ||
-                    !isValidRange(action.oldStartTime, action.oldEndTime)
-                ) {
-                    false
-                } else {
-                    applyTrimRange(action.oldStartTime, action.oldEndTime)
-                    true
-                }
-            }
         }
         if (!applied) return false
         clampSelectedIndex()
@@ -498,17 +444,6 @@ class VideoClipManager {
                     true
                 }
             }
-            is UndoAction.Crop -> {
-                if (videoStartTimeMs != action.oldStartTime ||
-                    videoEndTimeMs != action.oldEndTime ||
-                    !isValidRange(action.newStartTime, action.newEndTime)
-                ) {
-                    false
-                } else {
-                    applyTrimRange(action.newStartTime, action.newEndTime)
-                    true
-                }
-            }
         }
         if (!applied) return false
         clampSelectedIndex()
@@ -520,20 +455,11 @@ class VideoClipManager {
     
     fun canRedo(): Boolean = redoStack.isNotEmpty()
 
-    fun clearHistory() {
-        undoStack.clear()
-        redoStack.clear()
-    }
 
     fun getTrimRange(): TimeRange {
         return clip?.trimRange ?: TimeRange(videoStartTimeMs, videoEndTimeMs)
     }
 
-    fun resetTrimRange(start: Long, end: Long) {
-        videoStartTimeMs = start
-        videoEndTimeMs = end
-        clip?.trimRange = TimeRange(start, end)
-    }
 
     companion object {
         /** 撤销/重做栈上限：超限丢最旧，避免长会话栈无限增长进 Bundle。 */
@@ -545,7 +471,6 @@ class VideoClipManager {
         private const val ACTION_STRIDE = 10
         private const val ACTION_DELETE = 0L
         private const val ACTION_SPLIT = 1L
-        private const val ACTION_CROP = 2L
         private const val MAX_SAVED_ACTIONS = MAX_UNDO_STEPS
     }
 
@@ -575,6 +500,5 @@ class VideoClipManager {
             val newTrimEnd: Long = segment.endTime
         ) : UndoAction()
         data class Split(val segment1: VideoSegment, val segment2: VideoSegment, val position: Int) : UndoAction()
-        data class Crop(val oldStartTime: Long, val oldEndTime: Long, val newStartTime: Long, val newEndTime: Long) : UndoAction()
     }
 }

@@ -1,6 +1,5 @@
 package com.example.gifconverter.editor
 
-import android.net.Uri
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -10,17 +9,9 @@ import org.junit.Test
 
 class VideoClipManagerTest {
 
-    /**
-     * JVM 单元测试里 android.net.Uri 是 stub，Uri.parse 会抛异常，
-     * 且 Uri 是抽象类、其具体子类不在 stub jar 里，Unsafe 也分配不了。
-     * 被测代码只保存 Uri 引用、从不调用它的方法，故用 Mockito mock
-     * 一个空实例充当占位。
-     */
-    private fun fakeUri(): Uri = org.mockito.Mockito.mock(Uri::class.java)
-
     private fun manager(durationMs: Long = 10_000L): VideoClipManager {
         val m = VideoClipManager()
-        m.initWithVideo(fakeUri(), durationMs)
+        m.initWithVideo(durationMs)
         return m
     }
 
@@ -41,7 +32,7 @@ class VideoClipManagerTest {
     @Test
     fun initWithRangeUsesRangeAsFirstSegment() {
         val m = VideoClipManager()
-        m.initWithVideo(fakeUri(), 10_000L, startMs = 2_000L, endMs = 6_000L)
+        m.initWithVideo(10_000L, startMs = 2_000L, endMs = 6_000L)
         assertEquals(listOf(2_000L to 6_000L), times(m))
         assertEquals(2_000L, m.getTrimRange().start)
         assertEquals(6_000L, m.getTrimRange().end)
@@ -50,7 +41,7 @@ class VideoClipManagerTest {
     @Test
     fun initWithStartBeyondDurationFallsBackToFull() {
         val m = VideoClipManager()
-        m.initWithVideo(fakeUri(), 10_000L, startMs = 20_000L, endMs = 10_000L)
+        m.initWithVideo(10_000L, startMs = 20_000L, endMs = 10_000L)
         assertEquals(listOf(0L to 10_000L), times(m))
     }
 
@@ -59,7 +50,7 @@ class VideoClipManagerTest {
         val m = manager()
         assertTrue(m.splitAtComposition(4_000L))
         assertTrue(m.canUndo())
-        m.initWithVideo(fakeUri(), 8_000L)
+        m.initWithVideo(8_000L)
         assertEquals(listOf(0L to 8_000L), times(m))
         assertFalse(m.canUndo())
         assertFalse(m.canRedo())
@@ -144,27 +135,28 @@ class VideoClipManagerTest {
     }
 
     @Test
-    fun cropToSelectedSegmentUndoRedoRestoresTrim() {
+    fun deleteUndoRedoRestoresTrimRange() {
+        // 阶段6：cropToSelectedSegment 死代码已删（零生产调用），
+        // 原 Crop 撤销用例改测 Delete 动作的 trim 恢复（同一 applyTrimRange 通路）
         val m = manager()
         m.splitAtComposition(4_000L)
         m.selectSegment(1)
-        assertTrue(m.cropToSelectedSegment())
-        assertEquals(4_000L, m.getTrimRange().start)
-        assertEquals(10_000L, m.getTrimRange().end)
+        assertTrue(m.deleteSelectedSegment())
+        assertEquals(0L, m.getTrimRange().start)
+        assertEquals(4_000L, m.getTrimRange().end)
 
         assertTrue(m.undo())
         assertEquals(0L, m.getTrimRange().start)
         assertEquals(10_000L, m.getTrimRange().end)
 
         assertTrue(m.redo())
-        assertEquals(4_000L, m.getTrimRange().start)
+        assertEquals(4_000L, m.getTrimRange().end)
     }
 
     @Test
     fun compositionMappingWithGap() {
         val m = VideoClipManager()
         val restored = m.restoreState(
-            uri = fakeUri(),
             durationMs = 10_000L,
             segmentTimes = longArrayOf(0L, 2_000L, 5_000L, 8_000L),
             selectedIndex = 1,
@@ -193,7 +185,6 @@ class VideoClipManagerTest {
 
         val restored = VideoClipManager()
         val ok = restored.restoreState(
-            uri = fakeUri(),
             durationMs = 10_000L,
             segmentTimes = m.encodeSegments(),
             selectedIndex = m.getSelectedSegmentIndex(),
@@ -222,12 +213,12 @@ class VideoClipManagerTest {
     @Test
     fun restoreRejectsInvalidData() {
         val m = VideoClipManager()
-        assertFalse(m.restoreState(fakeUri(), 0L, longArrayOf(0L, 1_000L), 0, 0L, 1_000L, null, null))
-        assertFalse(m.restoreState(fakeUri(), 10_000L, null, 0, 0L, 10_000L, null, null))
-        assertFalse(m.restoreState(fakeUri(), 10_000L, longArrayOf(0L), 0, 0L, 10_000L, null, null))
-        assertFalse(m.restoreState(fakeUri(), 10_000L, longArrayOf(5_000L, 5_000L), 0, 0L, 10_000L, null, null))
-        assertFalse(m.restoreState(fakeUri(), 10_000L, longArrayOf(0L, 20_000L), 0, 0L, 10_000L, null, null))
-        assertFalse(m.restoreState(fakeUri(), 10_000L, longArrayOf(-1L, 5_000L), 0, 0L, 10_000L, null, null))
+        assertFalse(m.restoreState(0L, longArrayOf(0L, 1_000L), 0, 0L, 1_000L, null, null))
+        assertFalse(m.restoreState(10_000L, null, 0, 0L, 10_000L, null, null))
+        assertFalse(m.restoreState(10_000L, longArrayOf(0L), 0, 0L, 10_000L, null, null))
+        assertFalse(m.restoreState(10_000L, longArrayOf(5_000L, 5_000L), 0, 0L, 10_000L, null, null))
+        assertFalse(m.restoreState(10_000L, longArrayOf(0L, 20_000L), 0, 0L, 10_000L, null, null))
+        assertFalse(m.restoreState(10_000L, longArrayOf(-1L, 5_000L), 0, 0L, 10_000L, null, null))
     }
 
     @Test
@@ -235,7 +226,7 @@ class VideoClipManagerTest {
         val m = VideoClipManager()
         assertTrue(
             m.restoreState(
-                fakeUri(), 10_000L, longArrayOf(0L, 4_000L, 4_000L, 10_000L),
+                10_000L, longArrayOf(0L, 4_000L, 4_000L, 10_000L),
                 selectedIndex = 99, trimStartMs = 0L, trimEndMs = 10_000L,
                 undoData = null, redoData = null
             )
@@ -245,7 +236,7 @@ class VideoClipManagerTest {
         val m2 = VideoClipManager()
         assertTrue(
             m2.restoreState(
-                fakeUri(), 10_000L, longArrayOf(0L, 10_000L),
+                10_000L, longArrayOf(0L, 10_000L),
                 selectedIndex = -1, trimStartMs = 0L, trimEndMs = 10_000L,
                 undoData = null, redoData = null
             )
@@ -254,10 +245,27 @@ class VideoClipManagerTest {
     }
 
     @Test
-    fun splitVideoUsesSourceTime() {
+    fun splitAtCompositionUsesCompositionTime() {
+        // 阶段6：splitVideo（源时间入口）零生产调用已删，改测合成时间入口
         val m = manager()
-        assertTrue(m.splitVideo(3_000L))
+        assertTrue(m.splitAtComposition(3_000L))
         assertEquals(listOf(0L to 3_000L, 3_000L to 10_000L), times(m))
+    }
+
+    @Test
+    fun restoreSkipsLegacyCropUndoAction() {
+        // 旧版 type=2（Crop）撤销条目：生产方已删，恢复时跳过不崩、其余状态正常
+        val m = VideoClipManager()
+        assertTrue(
+            m.restoreState(
+                10_000L, longArrayOf(0L, 10_000L),
+                selectedIndex = 0, trimStartMs = 0L, trimEndMs = 10_000L,
+                undoData = longArrayOf(2L, 0L, 0L, 10_000L, 4_000L, 10_000L, 0L, 0L, 0L, 0L),
+                redoData = null
+            )
+        )
+        assertFalse(m.canUndo())
+        assertEquals(listOf(0L to 10_000L), times(m))
     }
 
     @Test
@@ -298,7 +306,7 @@ class VideoClipManagerTest {
         val m = VideoClipManager()
         assertTrue(
             m.restoreState(
-                fakeUri(), 10_000L, longArrayOf(0L, 4_000L, 4_000L, 10_000L),
+                10_000L, longArrayOf(0L, 4_000L, 4_000L, 10_000L),
                 selectedIndex = 0, trimStartMs = 0L, trimEndMs = 10_000L,
                 undoData = undoData, redoData = null
             )
@@ -317,7 +325,7 @@ class VideoClipManagerTest {
         val m = VideoClipManager()
         assertTrue(
             m.restoreState(
-                fakeUri(), 10_000L, longArrayOf(0L, 4_000L, 4_000L, 10_000L),
+                10_000L, longArrayOf(0L, 4_000L, 4_000L, 10_000L),
                 selectedIndex = 0, trimStartMs = 0L, trimEndMs = 10_000L,
                 undoData = undoData, redoData = null
             )
@@ -334,7 +342,7 @@ class VideoClipManagerTest {
         val m = VideoClipManager()
         assertTrue(
             m.restoreState(
-                fakeUri(), 10_000L, longArrayOf(0L, 4_000L, 4_000L, 10_000L),
+                10_000L, longArrayOf(0L, 4_000L, 4_000L, 10_000L),
                 selectedIndex = 0, trimStartMs = 0L, trimEndMs = 10_000L,
                 undoData = null, redoData = redoData
             )
@@ -359,7 +367,7 @@ class VideoClipManagerTest {
         val m = VideoClipManager()
         assertTrue(
             m.restoreState(
-                fakeUri(), 10_000L, longArrayOf(0L, 4_000L, 4_000L, 10_000L),
+                10_000L, longArrayOf(0L, 4_000L, 4_000L, 10_000L),
                 selectedIndex = 0, trimStartMs = 0L, trimEndMs = 10_000L,
                 undoData = undoData, redoData = null
             )

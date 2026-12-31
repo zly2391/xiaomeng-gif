@@ -106,7 +106,6 @@ class MainActivity : AppCompatActivity() {
         const val PENDING_PREFIX = "pending_"
         const val KEY_PENDING_NEW_URI = "pending_new_uri"
         const val KEY_PENDING_NEW_DURATION = "pending_new_duration"
-        const val KEY_PENDING_CROP_EXISTED = "pending_crop_existed_at_pick"
     }
 
     private var videoUri: Uri? = null
@@ -130,10 +129,6 @@ class MainActivity : AppCompatActivity() {
     private var pendingReselectSnapshot: MainSelectionSnapshot? = null
     private var pendingNewVideoUri: Uri? = null
     private var pendingNewVideoDuration = 0
-    // 选片时新 Uri 是否已有 pendingCrop：区分编辑器内新设裁剪与
-    // 重选同一视频时残留的旧裁剪（后者提交时须清，前者须保留）
-    private var pendingCropExistedAtPick = false
-
     private fun putEstimateCache(key: String, bytes: Long, exact: Boolean) {
         estimateCache.put(key, bytes, exact)
         estimateCacheKey = key
@@ -169,13 +164,10 @@ class MainActivity : AppCompatActivity() {
                 }
                 // 不立即覆盖现有状态：先存选片前快照，新视频打开编辑器，
                 // 编辑器确认才提交（见 commitEditorResult），取消完整回滚。
-                // pendingCrop 同理不在此刻清除，避免取消后旧视频裁剪被清掉；
-                // 推迟到编辑器确认提交时清（且防误删编辑器内新设的裁剪）。
+                // 裁剪只认编辑页确认回传（阶段6 已删 pendingCrop 旁路）。
                 pendingReselectSnapshot = captureSelectionSnapshot()
                 pendingNewVideoUri = pickedUri
                 pendingNewVideoDuration = 0
-                pendingCropExistedAtPick =
-                    settingsManager.getPendingCrop(pickedUri.toString()) != null
                 openTrimActivity(pickedUri)
             } catch (e: Exception) {
                 logger.e("MainActivity", "处理视频选择失败", e)
@@ -228,7 +220,7 @@ class MainActivity : AppCompatActivity() {
         estimateExact = estimateCacheExact
     )
 
-    /** 把快照成套写回主页状态（含抽样预估缓存镜像），不触碰 pendingCrop */
+    /** 把快照成套写回主页状态（含抽样预估缓存镜像） */
     private fun applySelectionSnapshot(snapshot: MainSelectionSnapshot) {
         videoUri = snapshot.videoUriString?.let { Uri.parse(it) }
         videoDuration = snapshot.videoDuration
@@ -249,9 +241,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * 编辑器确认：成套提交新视频状态。此刻才清旧预估缓存/抽样副本与
-     * 旧 pendingCrop——但若用户在编辑器内已为新视频设了裁剪
-     * （pendingCrop 归属新 Uri），不得误删，故先判归属再清。
+     * 编辑器确认：成套提交新视频状态（裁剪取回传值）。此刻才清
+     * 旧预估缓存/抽样副本。
      */
     private fun commitEditorResult(data: Intent) {
         val editorUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -262,21 +253,14 @@ class MainActivity : AppCompatActivity() {
         }
         val newUri = editorUri ?: pendingNewVideoUri
         val newDuration = pendingNewVideoDuration
-        val cropExistedAtPick = pendingCropExistedAtPick
         pendingReselectSnapshot = null
         pendingNewVideoUri = null
         pendingNewVideoDuration = 0
-        pendingCropExistedAtPick = false
 
         // 新视频：清除上一次的体积预估，避免串用（推迟到确认提交才清）
         clearEstimateCache()
         deleteEstimateTempVideo()
         estimateGeneration++
-        val editorSetPendingCrop = !cropExistedAtPick && newUri != null &&
-            settingsManager.getPendingCrop(newUri.toString()) != null
-        if (!editorSetPendingCrop) {
-            settingsManager.clearPendingCrop()
-        }
 
         videoUri = newUri
         videoDuration = newDuration
@@ -335,10 +319,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * 编辑器取消/打开失败：完整回滚选片前状态并刷新。
-     * 若用户在编辑器内为新视频设过裁剪，pendingCrop 已被改指向新 Uri，
-     * 旧视频的 pendingCrop 随之丢失；用快照裁剪值恢复一份等价的
-     * pendingCrop（currentConfigs 以 pendingCrop 优先，值与快照一致）。
+     * 编辑器取消/打开失败：完整回滚选片前状态（含快照裁剪值）并刷新。
      * 抽样副本文件未被删除，回滚后仍与旧选片对应，可继续复用。
      */
     private fun rollbackPendingReselect() {
@@ -346,20 +327,11 @@ class MainActivity : AppCompatActivity() {
         pendingReselectSnapshot = null
         pendingNewVideoUri = null
         pendingNewVideoDuration = 0
-        pendingCropExistedAtPick = false
         if (snapshot == null) {
             updateUI()
             return
         }
         applySelectionSnapshot(snapshot)
-        val oldUri = snapshot.videoUriString
-        if (oldUri != null && settingsManager.getPendingCrop(oldUri) == null) {
-            settingsManager.savePendingCrop(
-                oldUri,
-                snapshot.cropLeft, snapshot.cropTop,
-                snapshot.cropRight, snapshot.cropBottom
-            )
-        }
         updateUI()
     }
 
@@ -401,9 +373,6 @@ class MainActivity : AppCompatActivity() {
             writeSnapshotToBundle(outState, PENDING_PREFIX, snapshot)
             outState.putString(KEY_PENDING_NEW_URI, pendingNewVideoUri?.toString())
             outState.putInt(KEY_PENDING_NEW_DURATION, pendingNewVideoDuration)
-            outState.putBoolean(
-                KEY_PENDING_CROP_EXISTED, pendingCropExistedAtPick
-            )
         }
     }
 
@@ -423,8 +392,6 @@ class MainActivity : AppCompatActivity() {
                 savedInstanceState.getString(KEY_PENDING_NEW_URI)?.let { Uri.parse(it) }
             pendingNewVideoDuration =
                 savedInstanceState.getInt(KEY_PENDING_NEW_DURATION, 0)
-            pendingCropExistedAtPick =
-                savedInstanceState.getBoolean(KEY_PENDING_CROP_EXISTED, false)
         }
     }
 

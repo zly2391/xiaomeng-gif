@@ -39,6 +39,10 @@ object FfmpegCommandBuilder {
         textPngPath: String? = null,
         textOverlayUpscale: Float = 1f
     ): List<String> {
+        // 构造层明确守卫（阶段6）：空片段是调用方错误，给可读异常，
+        // 不再靠 segments.first() 抛 NoSuchElementException
+        require(segments.isNotEmpty()) { "片段列表不能为空" }
+        require(segments.all { it.end > it.start }) { "片段起止非法（end 须大于 start）" }
         val hasText = textOverlay != null && textPngPath != null
         // 降采样渲染的文字 PNG 先等比放大回全尺寸再 overlay，
         // 相对坐标定位与全尺寸渲染完全一致；文字输入序号随片段数变化
@@ -67,7 +71,7 @@ object FfmpegCommandBuilder {
             .filterNot { it.startsWith("fps=") }
             .joinToString(",")
 
-        if (segments.size <= 1) {
+        if (segments.size == 1) {
             val segment = segments.first()
             val filterGraph = buildBaseFilters(config, outputWidth).joinToString(",")
             val command = mutableListOf<String>()

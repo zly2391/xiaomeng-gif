@@ -76,10 +76,23 @@ class CommandBuilderTest {
 
     @Test
     fun emptySegmentsThrowsAsPrecondition() {
-        // 特征测试：入口 convertWithPipe 已拦截空片段，构造层以 first() 抛错为前提
-        assertThrows(NoSuchElementException::class.java) {
+        // 阶段6：构造层明确守卫，空片段抛 IllegalArgumentException（不再是
+        // first() 的 NoSuchElementException）；入口 convertWithPipe 仍先拦截
+        val e = assertThrows(IllegalArgumentException::class.java) {
             FfmpegCommandBuilder.buildFrameExtractCommandArray(
                 ffmpeg, input, emptyList(), AppConfig.FFmpegConfig(), outputWidth = 480
+            )
+        }
+        assertEquals("片段列表不能为空", e.message)
+    }
+
+    @Test
+    fun invalidSegmentRangeThrowsAsPrecondition() {
+        // 阶段6 新增：end<=start 的片段同样在构造层明确拒绝
+        assertThrows(IllegalArgumentException::class.java) {
+            FfmpegCommandBuilder.buildFrameExtractCommandArray(
+                ffmpeg, input, listOf(TimeRange(5_000, 5_000)),
+                AppConfig.FFmpegConfig(), outputWidth = 480
             )
         }
     }

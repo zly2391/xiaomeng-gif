@@ -3,8 +3,7 @@ package com.example.gifconverter.editor
 data class VideoSegment(
     val id: Long,
     val startTime: Long,
-    val endTime: Long,
-    var isSelected: Boolean = false
+    val endTime: Long
 ) {
     val duration: Long
         get() = endTime - startTime
