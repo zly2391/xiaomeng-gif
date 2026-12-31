@@ -87,8 +87,22 @@ jobs:
           print('META-INF/services:', services)
           if not notices:
               raise SystemExit('::error::APK 内无 META-INF LICENSE/NOTICE，packaging 排除过宽')
+          # release 包经 R8 混淆后服务文件名会被改名（如 META-INF/services/p3），
+          # 不能按 MainDispatcherFactory 原名断言；只要求 services 非空，
+          # 原名断言在下方 debug 包上做（debug 不混淆）。
+          if not services:
+              raise SystemExit('::error::release APK 内无 META-INF/services，packaging 排除过宽')
+          PY
+          done
+          for apk in app/build/outputs/apk/debug/*.apk; do
+            echo "== $apk"
+            python3 - "$apk" <<'PY'
+          import sys, zipfile
+          z = zipfile.ZipFile(sys.argv[1])
+          services = [n for n in z.namelist() if n.startswith('META-INF/services/')]
+          print('debug META-INF/services:', services)
           if not any('MainDispatcherFactory' in s for s in services):
-              raise SystemExit('::error::APK 内无 coroutines MainDispatcherFactory 服务注册')
+              raise SystemExit('::error::debug APK 内无 coroutines MainDispatcherFactory 服务注册')
           PY
           done
 
