@@ -134,15 +134,16 @@ jobs:
           cp artifact-in/third_party/ffmpeg/LICENSE.md third_party/ffmpeg/LICENSE.md
           rm -rf artifact-in
           git rm -q --ignore-unmatch app/src/main/jniLibs/arm64-v8a/libc++_shared.so || true
-          # 顺带修 gradlew 可执行位（连接器 snapshot 无法设文件模式）
-          git update-index --chmod=+x gradlew || true
           git add app/src/main/jniLibs/arm64-v8a/libffmpeg.so \
                   third_party/ffmpeg/COPYING.LGPLv2.1 \
                   third_party/ffmpeg/COPYING.GPLv2 \
                   third_party/ffmpeg/COPYING.zimg \
                   third_party/ffmpeg/LICENSE.md \
-                  third_party/ffmpeg/BUILD-INFO.txt \
-                  gradlew
+                  third_party/ffmpeg/BUILD-INFO.txt
+          # 顺带修 gradlew 可执行位（连接器 snapshot 无法设文件模式）。
+          # 必须在 git add 之后改 index 模式：先 update-index 再 git add gradlew
+          # 会按工作区文件模式（644）重新暂存，把 +x 冲掉（Build FFmpeg #14 实测）。
+          git update-index --chmod=+x gradlew || true
           if git diff --cached --quiet; then
             echo "产物无变化，跳过提交"
             exit 0
