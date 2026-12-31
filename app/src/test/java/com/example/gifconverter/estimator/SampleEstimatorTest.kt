@@ -418,4 +418,14 @@ class SampleEstimatorTest {
         cache.put("k", 0L, exact = true)
         assertNull(cache.get("k"))
     }
+
+    @Test
+    fun frameCountForSegmentsMatchesPerSegmentRounding() {
+        // 三窗口各 700ms@15fps：逐片段 11*3=33，总时长一次取整为 32
+        val windows = listOf(
+            TimeRange(0, 700), TimeRange(5_000, 5_700), TimeRange(9_000, 9_700)
+        )
+        assertEquals(33L, SampleEstimator.frameCountForSegments(windows, 15))
+        assertEquals(32L, SampleEstimator.frameCount(2_100, 15))
+    }
 }

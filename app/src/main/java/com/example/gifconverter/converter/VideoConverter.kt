@@ -1,13 +1,13 @@
 package com.example.gifconverter.converter
 
 import android.content.Context
-import android.media.MediaMetadataRetriever
 import com.example.gifconverter.BinaryManager
 import com.example.gifconverter.Logger
 import com.example.gifconverter.config.AppConfig
 import com.example.gifconverter.editor.TextOverlayConfig
 import com.example.gifconverter.editor.TimeRange
 import com.example.gifconverter.processor.MediaProcessor
+import com.example.gifconverter.processor.SourceProbe
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -194,12 +194,24 @@ class VideoConverter(appContext: Context) {
             throw ConversionException("输出文件不能与输入文件相同", ConversionStage.VALIDATION)
         }
 
-        val durationMs = readVideoDurationMs(inputPath)
+        var durationMs = SourceProbe.readDurationMs(inputPath, logger)
         if (durationMs <= 0L) {
-            throw ConversionException(
-                "无法读取视频时长，文件可能已损坏或格式不受支持",
-                ConversionStage.VALIDATION
-            )
+            // 时长探测假阴性兜底（阶段2）：已选片段时以最晚片段终点
+            // 作为估算时长继续转换并明确记日志，不再硬失败；
+            // 无片段时无从估算，仍报错。
+            val segmentEnd = segments.maxOfOrNull { it.end } ?: 0L
+            if (segmentEnd > 0L) {
+                durationMs = segmentEnd
+                logger.w(
+                    "VideoConverter",
+                    "无法读取视频时长，按最晚片段终点估算 ${durationMs}ms 继续转换"
+                )
+            } else {
+                throw ConversionException(
+                    "无法读取视频时长，文件可能已损坏或格式不受支持",
+                    ConversionStage.VALIDATION
+                )
+            }
         }
 
         val rawSegments = if (segments.isNotEmpty()) {
@@ -233,21 +245,6 @@ class VideoConverter(appContext: Context) {
             throw ConversionException("没有可转换的片段", ConversionStage.VALIDATION)
         }
         return merged
-    }
-
-    /** 读取视频时长（毫秒）；读不到返回 0，由调用方报错。 */
-    private fun readVideoDurationMs(inputPath: String): Long {
-        val retriever = MediaMetadataRetriever()
-        return try {
-            retriever.setDataSource(inputPath)
-            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                ?.toLongOrNull() ?: 0L
-        } catch (e: Exception) {
-            logger.w("VideoConverter", "读取视频时长失败", e)
-            0L
-        } finally {
-            runCatching { retriever.release() }
-        }
     }
 
     private fun ensureOutputDirectory(outputPath: String) {

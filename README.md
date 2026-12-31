@@ -43,7 +43,7 @@
 | 视频处理 | FFmpeg 9.1 精简版 + libzimg 3.0.6 (arm64-v8a) |
 | GIF 编码 | Gifski 1.34.0 (arm64-v8a) |
 | 架构 | 模块化 (Activity / 自定义 View / 工具类分离) |
-| CI / 测试 | GitHub Actions（assembleDebug + assembleRelease 验证 + 204 个 JVM 单元测试；lint error 拦截 CI，当前 0 error） |
+| CI / 测试 | GitHub Actions（assembleDebug + assembleRelease 验证 + 219 个 JVM 单元测试；lint error 拦截 CI，当前 0 error） |
 
 ## 项目结构
 
@@ -86,7 +86,7 @@ app/src/main/java/com/example/gifconverter/  # 源码包名（内部），应用
 # Release 构建（有 keystore.properties 时用正式签名，否则回退 debug 签名）
 ./gradlew.bat assembleRelease
 
-# 单元测试（204 个 JVM 单元测试）
+# 单元测试（219 个 JVM 单元测试）
 ./gradlew.bat testDebugUnitTest
 
 # 代码规范检查（lint error 拦截 CI，当前 0 error）
@@ -173,6 +173,7 @@ FFmpeg is a trademark of Fabrice Bellard.
 
 ### 未发布
 - 分阶段重构阶段1（测试安全网）：FFmpeg/Gifski 命令构造提为纯函数并加逐字快照单测，AppConfig 持久化往返与抽样预估边界补测，单测 147→204；用户可见行为不变
+- 分阶段重构阶段2（转换管线）：MediaProcessor 拆为命令构造/进程运行/落盘/探测/预算五层；多片段改多输入截取（删掉的空隙不再解码，片段过多自动回退旧通路）；转换预算拦截过大量并提示降档、超时按预算推导+停滞检测；zscale 失败自动回退 swscale 重试；手动帧率封顶源帧率、线程总预算；进度与帧数口径统一、成品帧数回填实际值；单测 204→219
 
 ### v1.0.1 (2026-12-31)
 - CI/供应链/声明加固（补查报告重要 7 + 一般 10 全修）：Actions 钉 commit SHA + 最小权限、FFmpeg 构建与回提交拆 job、加密 keystore 解密口令与签名口令分离（GPG 带完整性校验）、依赖校验元数据 + wrapper 校验和 + 移出阿里云镜像、APK 保留依赖 LICENSE/NOTICE/services、Gifski 补 AGPL 全文与二进制哈希/依赖许可清单、lint error 拦截 CI、Dependabot 每周更新提醒

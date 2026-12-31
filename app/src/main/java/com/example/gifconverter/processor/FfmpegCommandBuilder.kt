@@ -190,7 +190,8 @@ object FfmpegCommandBuilder {
         if (fps <= 0) return 0L
         return segments.sumOf { segment ->
             val durationMs = (segment.end - segment.start).coerceAtLeast(0L)
-            kotlin.math.round(durationMs.toDouble() * fps / 1000.0)
+            // 半值向上取整（不用 round 的半值取偶，700ms@15fps=10.5 应为 11）
+            kotlin.math.floor(durationMs.toDouble() * fps / 1000.0 + 0.5)
                 .toLong().coerceAtLeast(if (durationMs > 0) 1L else 0L)
         }
     }

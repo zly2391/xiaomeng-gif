@@ -75,4 +75,20 @@ object SourceProbe {
             runCatching { retriever.release() }
         }
     }
+
+    /** 读取视频时长（毫秒）；读不到返回 0，由调用方兜底或报错。 */
+    fun readDurationMs(inputPath: String, logger: Logger): Long {
+        val retriever = android.media.MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(inputPath)
+            retriever.extractMetadata(
+                android.media.MediaMetadataRetriever.METADATA_KEY_DURATION
+            )?.toLongOrNull() ?: 0L
+        } catch (e: Exception) {
+            logger.w("MediaProcessor", "读取视频时长失败", e)
+            0L
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
 }

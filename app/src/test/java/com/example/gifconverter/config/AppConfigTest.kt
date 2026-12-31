@@ -208,6 +208,9 @@ class AppConfigTest {
     @Test
     fun divisorFpsRoundsNonDivisibleSources() {
         // 25/2=12.5 四舍五入到 13；50/3≈16.7 取 17
+        // 24.1 略超上限取上限，不再腰斩到 12（阶段2 不连续修复）
+        assertEquals(24, AppConfig.divisorFps(24.1f))
+        assertEquals(24, AppConfig.divisorFps(24.5f))
         assertEquals(13, AppConfig.divisorFps(25f))
         assertEquals(17, AppConfig.divisorFps(50f))
     }

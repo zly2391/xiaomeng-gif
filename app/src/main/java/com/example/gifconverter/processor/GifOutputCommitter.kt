@@ -42,26 +42,45 @@ object GifOutputCommitter {
     }
 
     /**
-     * C-S2：将已校验的临时文件落盘到最终位置。
-     * 同目录优先 rename（同一文件系统内完成，可覆盖已有文件）；
-     * rename 失败时 copy + delete 兜底，复制后核对长度再删临时文件。
+     * C-S2：将已校验的临时文件落盘到最终位置（阶段2 安全复制）：
+     * 同目录优先 rename；rename 失败时先复制到同目录暂存名、校验通过
+     * 再 rename 到最终位置，复制/校验失败只删暂存，不碰已有好文件
+     * （旧版直接 copy 覆盖最终文件，半截复制会毁掉原文件）。
      */
     fun commitTempOutput(tempFile: File, outputFile: File, logger: Logger) {
         if (tempFile.renameTo(outputFile)) {
             return
         }
-        logger.w("MediaProcessor", "临时文件 rename 失败，改用复制落盘: ${tempFile.name}")
+        logger.w("MediaProcessor", "临时文件 rename 失败，改用暂存复制落盘: ${tempFile.name}")
         val expectedLength = tempFile.length()
-        tempFile.inputStream().use { input ->
-            outputFile.outputStream().use { output ->
-                input.copyTo(output)
-            }
+        val parent = outputFile.parentFile
+        val staging = if (parent != null) {
+            File(parent, "${outputFile.name}.commit-${java.util.UUID.randomUUID()}.tmp")
+        } else {
+            File("${outputFile.name}.commit-${java.util.UUID.randomUUID()}.tmp")
         }
-        if (outputFile.length() != expectedLength || !isValidGifFile(outputFile, logger)) {
-            throw VideoConverter.ConversionException(
-                "GIF落盘失败，复制后校验不通过",
-                ConversionStage.GIF_GENERATION
-            )
+        try {
+            tempFile.inputStream().use { input ->
+                staging.outputStream().use { output ->
+                    input.copyTo(output)
+                }
+            }
+            if (staging.length() != expectedLength || !isValidGifFile(staging, logger)) {
+                throw VideoConverter.ConversionException(
+                    "GIF落盘失败，复制后校验不通过",
+                    ConversionStage.GIF_GENERATION
+                )
+            }
+            if (!staging.renameTo(outputFile)) {
+                throw VideoConverter.ConversionException(
+                    "GIF落盘失败，暂存文件无法移入最终位置",
+                    ConversionStage.GIF_GENERATION
+                )
+            }
+        } finally {
+            if (staging.exists() && !staging.delete()) {
+                logger.w("MediaProcessor", "删除落盘暂存文件失败: ${staging.name}")
+            }
         }
         if (!tempFile.delete()) {
             logger.w("MediaProcessor", "删除临时输出文件失败: ${tempFile.name}")

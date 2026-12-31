@@ -141,19 +141,42 @@ class MediaProcessor(
 
             validateInputFile(inputPath)
 
-            // 极致画质：按源帧率整除选取输出帧率，ffmpeg 抽帧与 gifski
-            // 时间轴必须用同一个生效值，故在此统一解析后替换配置
-            val effectiveFfmpegConfig = if (ffmpegConfig.autoFpsFromSource) {
-                val sourceFps = SourceProbe.readSourceFps(inputPath, logger)
+            // 生效帧率统一解析：极致画质按源帧率整除选取；手动帧率
+            // 高于源帧率封顶（复制帧只涨体积，阶段2）。ffmpeg 抽帧与
+            // gifski 时间轴必须用同一个生效值，故在此替换配置。
+            val sourceFps = SourceProbe.readSourceFps(inputPath, logger)
+            val resolvedFps = if (ffmpegConfig.autoFpsFromSource) {
                 val chosen = AppConfig.divisorFps(sourceFps)
                 logger.i(
                     "MediaProcessor",
                     "极致画质帧率: 源帧率=${sourceFps ?: "未知"}, 输出帧率=$chosen"
                 )
-                ffmpegConfig.copy(fps = chosen)
+                chosen
             } else {
-                ffmpegConfig
+                val capped = ConversionBudget.cappedFps(ffmpegConfig.fps, sourceFps)
+                if (capped != ffmpegConfig.fps) {
+                    logger.w(
+                        "MediaProcessor",
+                        "手动帧率 ${ffmpegConfig.fps} 高于源帧率 ${sourceFps}，" +
+                            "封顶为 $capped（避免复制帧）"
+                    )
+                }
+                capped
             }
+            // 线程总预算：滤镜线程不超过核数-1，给 Gifski 留核
+            val cores = Runtime.getRuntime().availableProcessors()
+            val effectiveThreads = ConversionBudget.effectiveThreads(
+                ffmpegConfig.threads, cores
+            )
+            if (effectiveThreads != ffmpegConfig.threads) {
+                logger.i(
+                    "MediaProcessor",
+                    "线程预算: 设置=${ffmpegConfig.threads}, 核数=$cores, 生效=$effectiveThreads"
+                )
+            }
+            var effectiveFfmpegConfig = ffmpegConfig.copy(
+                fps = resolvedFps, threads = effectiveThreads
+            )
             // autoFps 生效帧率已解析：按生效值复检帧率×速度，
             // 超限明确报错（界面可感知），不再在 gifski 命令里静默钳速
             AppConfig.speedValidationError(
@@ -235,6 +258,45 @@ class MediaProcessor(
             }
             val totalDurationMs = normalizedSegments.sumOf { it.end - it.start }
 
+            // 转换预算（重要①）：像素×帧数估算，超硬预算转换前拦截
+            // 并给降档建议；总超时按预算推导，另加停滞检测（见管线等待）。
+            // 抽样预估窗口小不会触发拦截，其短超时不被放宽。
+            val formalConversion = timeoutMs >= TOTAL_TIMEOUT_MS
+            val expectedFrames = FfmpegCommandBuilder.expectedFrameCount(
+                normalizedSegments, effectiveFfmpegConfig.fps
+            )
+            val outputHeight = ConversionBudget.estimatedOutputHeight(
+                widthResolution.effectiveWidth,
+                widthResolution.visibleSourceWidth,
+                widthResolution.visibleSourceHeight
+            )
+            val budget = ConversionBudget.assess(
+                widthResolution.effectiveWidth, outputHeight, expectedFrames
+            )
+            logger.i(
+                "MediaProcessor",
+                "转换预算: 输出=${widthResolution.effectiveWidth}x$outputHeight, " +
+                    "预计帧数=$expectedFrames, 像素帧=${budget.pixelFrames}, " +
+                    "预计约 ${budget.estimatedSeconds} 秒, 判定=${budget.verdict}"
+            )
+            if (formalConversion &&
+                budget.verdict == ConversionBudget.Verdict.OVER
+            ) {
+                throw VideoConverter.ConversionException(
+                    ConversionBudget.overBudgetMessage(
+                        widthResolution.effectiveWidth, outputHeight,
+                        expectedFrames, budget
+                    ),
+                    ConversionStage.VALIDATION
+                )
+            }
+            val effectiveTimeoutMs = ConversionBudget.totalTimeoutMs(
+                timeoutMs, formalConversion, budget
+            )
+            val stallTimeoutMs = ConversionBudget.stallTimeoutMs(
+                formalConversion, effectiveTimeoutMs
+            )
+
             // 剪辑文字：按生效输出宽渲染透明 PNG 作第二输入 overlay 叠加；
             // 无文字时不渲染、不加输入，管线与旧版完全一致（零回归）。
             // 抽样预估走同一入口，文字自动计入样本。
@@ -270,7 +332,7 @@ class MediaProcessor(
             }
 
             // 使用数组构建命令，避免字符串转义问题
-            val ffmpegCommandList = FfmpegCommandBuilder.buildFrameExtractCommandArray(
+            var ffmpegCommandList = FfmpegCommandBuilder.buildFrameExtractCommandArray(
                 ffmpegPath, inputPath, normalizedSegments,
                 effectiveFfmpegConfig, widthResolution.effectiveWidth,
                 activeText, textPngFile?.absolutePath, textOverlayUpscale
@@ -300,134 +362,63 @@ class MediaProcessor(
 
             val nativeLibPath = context.applicationInfo.nativeLibraryDir
 
-            // 启动前再查一次取消，避免登记前取消被漏掉
-            throwIfCancelled(callerJob)
-            val ffmpeg = runner.startProcess(ffmpegCommandList, nativeLibPath)
-            ffmpegProcess = ffmpeg
-            // ffmpeg 已加 -nostdin，且立即关闭其 stdin，双保险防交互等待
-            runner.safeClose(ffmpeg.outputStream)
-            myProcesses = listOf(ffmpeg)
-            activeProcesses = myProcesses
-            throwIfCancelled(callerJob)
-
-            val gifski = runner.startProcess(gifskiCommandList, nativeLibPath)
-            gifskiProcess = gifski
-            myProcesses = listOf(ffmpeg, gifski)
-            activeProcesses = myProcesses
-            throwIfCancelled(callerJob)
-
-            val ffmpegErrorTail = ProcessRunner.TailBuffer(ProcessRunner.MAX_TAIL_CHARS)
-            val gifskiErrorTail = ProcessRunner.TailBuffer(ProcessRunner.MAX_TAIL_CHARS)
-            val gifskiOutputTail = ProcessRunner.TailBuffer(ProcessRunner.MAX_TAIL_CHARS)
-
-            // 管道：FFmpeg stdout（原始帧）-> Gifski stdin
-            val pipeThread = Thread {
-                try {
-                    val buffer = ByteArray(ProcessRunner.BUFFER_SIZE)
-                    var bytesRead: Int
-                    val inputStream = ffmpeg.inputStream
-                    val outputStream = gifski.outputStream
-                    while (inputStream.read(buffer).also { bytesRead = it } != -1) {
-                        outputStream.write(buffer, 0, bytesRead)
-                        outputStream.flush()
-                    }
-                } catch (e: IOException) {
-                    // gifski 先退出/被取消时写管道会 broken pipe，属预期路径
-                    logger.d("MediaProcessor", "管道传输结束: ${e.message}")
-                } finally {
-                    runner.safeClose(gifski.outputStream)
+            // 管线执行 + zscale 回退（重要②）：ffmpeg 非零退出且本轮
+            // 用了 zscale 时，自动以对应 swscale 档重试一次并注明；
+            // HDR/10-bit/无色彩标记源的 zscale 失败由此可恢复，
+            // 不承诺画质与 zscale 一致。取消/超时不重试。
+            var pipelineResult: PipelineResult
+            var attempt = 0
+            while (true) {
+                attempt++
+                pipelineResult = runPipeline(
+                    ffmpegCommandList, gifskiCommandList, nativeLibPath,
+                    totalDurationMs, effectiveTimeoutMs, stallTimeoutMs,
+                    callerJob, onProgress
+                ) { processes ->
+                    myProcesses = processes
+                    activeProcesses = processes
+                    ffmpegProcess = processes.getOrNull(0)
+                    gifskiProcess = processes.getOrNull(1)
                 }
-            }.apply {
-                isDaemon = true
-                name = "ffmpeg-gifski-pipe"
-            }
-            readerThreads.add(pipeThread)
-            pipeThread.start()
-
-            // 读取 FFmpeg stderr（进度 + 错误尾部）
-            // 进度口径统一（阶段2）：onProgress 为整体 0.2~0.9，
-            // 与 VideoConverter 的阶段进度同一标尺，不再双通道各说各话
-            var lastProgress = 0.2f
-            var ffmpegFrameCount = 0L
-            readerThreads.add(
-                runner.startLineReader("ffmpeg-stderr", ffmpeg.errorStream, ffmpegErrorTail) { line ->
-                    // 解析 ffmpeg -progress 输出，FFmpeg 阶段占整体进度的 0~80%
-                    // 只用 out_time_us（微秒）：out_time_ms 在 FFmpeg 6 之前是“微秒误命名”，
-                    // 之后才是真毫秒，同名不同量纲，混用会让进度跳变
-                    if (line.startsWith("frame=")) {
-                        line.substringAfter('=').trim().toLongOrNull()?.let { frames ->
-                            if (frames > ffmpegFrameCount) ffmpegFrameCount = frames
-                        }
-                    }
-                    if (line.startsWith("out_time_us=")) {
-                        val micros = line.substringAfter('=').trim().toLongOrNull()
-                        if (micros != null && totalDurationMs > 0) {
-                            val percent = (0.2 + (micros / 1000.0 / totalDurationMs)
-                                .coerceIn(0.0, 1.0) * 0.7).toFloat()
-                            // 进度只增不减且节流，避免回调风暴/倒退
-                            if (percent - lastProgress >= 0.01f) {
-                                lastProgress = percent
-                                reportProgress(onProgress, percent)
-                            }
-                        }
-                    }
+                readerThreads.addAll(pipelineResult.readerThreads)
+                val fallback = if (pipelineResult.ffmpegExitCode != 0 && attempt == 1) {
+                    FfmpegCommandBuilder.fallbackScaleAlgorithm(
+                        effectiveFfmpegConfig.scaleAlgorithm
+                    )
+                } else {
+                    null
                 }
-            )
-
-            // 读取 Gifski stderr
-            readerThreads.add(
-                runner.startLineReader("gifski-stderr", gifski.errorStream, gifskiErrorTail, null)
-            )
-
-            // C-I1：gifski stdout 也必须 drain，否则其日志填满管道会死锁
-            readerThreads.add(
-                runner.startByteDrain("gifski-stdout", gifski.inputStream, gifskiOutputTail)
-            )
-
-            // C-I5：双进程统一轮询等待、统一总 deadline；
-            // 任一非零退出立即终止另一个，不再干等超时掩盖真实错误
-            val (ffmpegExitCode, gifskiExitCode) = runner.waitForProcesses(
-                ffmpeg, gifski, callerJob, timeoutMs
-            ) {
-                reportProgress(onProgress, 0.9f)
+                if (fallback == null) break
+                throwIfCancelled(callerJob)
+                logger.w(
+                    "MediaProcessor",
+                    "FFmpeg 退出码 ${pipelineResult.ffmpegExitCode}（zscale 档 " +
+                        "${effectiveFfmpegConfig.scaleAlgorithm}），自动回退 " +
+                        "swscale 档 $fallback 重试一次"
+                )
+                effectiveFfmpegConfig =
+                    effectiveFfmpegConfig.copy(scaleAlgorithm = fallback)
+                ffmpegCommandList = FfmpegCommandBuilder.buildFrameExtractCommandArray(
+                    ffmpegPath, inputPath, normalizedSegments,
+                    effectiveFfmpegConfig, widthResolution.effectiveWidth,
+                    activeText, textPngFile?.absolutePath, textOverlayUpscale
+                )
+                logger.d(
+                    "MediaProcessor",
+                    "回退 FFmpeg 命令: ${ffmpegCommandList.joinToString(" ")}"
+                )
+                if (tempFile.exists()) tempFile.delete()
             }
-
-            // 进程已退出，读取线程应随流 EOF 结束；限时 join，尾部缓冲线程安全，
-            // 即使个别线程未结束也可安全读取快照
-            readerThreads.forEach { thread ->
-                try {
-                    thread.join(ProcessRunner.THREAD_JOIN_TIMEOUT_MS)
-                } catch (e: InterruptedException) {
-                    Thread.currentThread().interrupt()
-                }
-            }
-
-            // 等待期间被取消时进程退出码非零，这里先还原为取消语义
-            throwIfCancelled(callerJob)
-
-            // 子进程原始输出可能含容器元数据，只记 DEBUG
-            if (ffmpegErrorTail.isNotEmpty()) {
-                logger.ffmpegOutput(ffmpegErrorTail.snapshot())
-            }
-            if (gifskiErrorTail.isNotEmpty()) {
-                logger.d("MediaProcessor", "Gifski stderr: ${gifskiErrorTail.snapshot()}")
-            }
-            if (gifskiOutputTail.isNotEmpty()) {
-                logger.d("MediaProcessor", "Gifski stdout: ${gifskiOutputTail.snapshot()}")
-            }
-
-            logger.i("MediaProcessor", "FFmpeg 退出码: $ffmpegExitCode")
-            logger.i("MediaProcessor", "Gifski 退出码: $gifskiExitCode")
-
-            if (ffmpegExitCode != 0) {
+            val ffmpegFrameCount = pipelineResult.frameCount
+            if (pipelineResult.ffmpegExitCode != 0) {
                 throw VideoConverter.ConversionException(
-                    "FFmpeg 执行失败，退出码: $ffmpegExitCode",
+                    "FFmpeg 执行失败，退出码: ${pipelineResult.ffmpegExitCode}",
                     ConversionStage.FRAME_EXTRACTION
                 )
             }
-            if (gifskiExitCode != 0) {
+            if (pipelineResult.gifskiExitCode != 0) {
                 throw VideoConverter.ConversionException(
-                    "Gifski 执行失败，退出码: $gifskiExitCode",
+                    "Gifski 执行失败，退出码: ${pipelineResult.gifskiExitCode}",
                     ConversionStage.GIF_GENERATION
                 )
             }
@@ -521,6 +512,154 @@ class MediaProcessor(
             cancelled = false
             conversionMutex.unlock()
         }
+    }
+
+
+    private data class PipelineResult(
+        val ffmpegExitCode: Int,
+        val gifskiExitCode: Int,
+        val frameCount: Long,
+        val readerThreads: List<Thread>
+    )
+
+    /**
+     * 单次管线执行：启动双进程、管道转发、进度解析、统一等待
+     * （总超时+停滞检测）。进程登记经 [onProcesses] 回报编排层，
+     * 供取消操作结束子进程；本函数不落盘、不判定成败语义，
+     * 退出码交编排层（zscale 回退在此之上）。
+     */
+    private fun runPipeline(
+        ffmpegCommandList: List<String>,
+        gifskiCommandList: List<String>,
+        nativeLibPath: String,
+        totalDurationMs: Long,
+        timeoutMs: Long,
+        stallTimeoutMs: Long,
+        callerJob: Job?,
+        onProgress: ((Float) -> Unit)?,
+        onProcesses: (List<Process>) -> Unit
+    ): PipelineResult {
+        val readerThreads = mutableListOf<Thread>()
+        // 停滞检测活动时间：管道有数据或 ffmpeg 有进度输出即刷新
+        val lastActivityNanos =
+            java.util.concurrent.atomic.AtomicLong(System.nanoTime())
+        // 启动前再查一次取消，避免登记前取消被漏掉
+        throwIfCancelled(callerJob)
+        val ffmpeg = runner.startProcess(ffmpegCommandList, nativeLibPath)
+        // ffmpeg 已加 -nostdin，且立即关闭其 stdin，双保险防交互等待
+        runner.safeClose(ffmpeg.outputStream)
+        onProcesses(listOf(ffmpeg))
+        throwIfCancelled(callerJob)
+
+        val gifski = runner.startProcess(gifskiCommandList, nativeLibPath)
+        onProcesses(listOf(ffmpeg, gifski))
+        throwIfCancelled(callerJob)
+
+        val ffmpegErrorTail = ProcessRunner.TailBuffer(ProcessRunner.MAX_TAIL_CHARS)
+        val gifskiErrorTail = ProcessRunner.TailBuffer(ProcessRunner.MAX_TAIL_CHARS)
+        val gifskiOutputTail = ProcessRunner.TailBuffer(ProcessRunner.MAX_TAIL_CHARS)
+
+        // 管道：FFmpeg stdout（原始帧）-> Gifski stdin
+        val pipeThread = Thread {
+            try {
+                val buffer = ByteArray(ProcessRunner.BUFFER_SIZE)
+                var bytesRead: Int
+                val inputStream = ffmpeg.inputStream
+                val outputStream = gifski.outputStream
+                while (inputStream.read(buffer).also { bytesRead = it } != -1) {
+                    lastActivityNanos.set(System.nanoTime())
+                    outputStream.write(buffer, 0, bytesRead)
+                    outputStream.flush()
+                }
+            } catch (e: IOException) {
+                // gifski 先退出/被取消时写管道会 broken pipe，属预期路径
+                logger.d("MediaProcessor", "管道传输结束: ${e.message}")
+            } finally {
+                runner.safeClose(gifski.outputStream)
+            }
+        }.apply {
+            isDaemon = true
+            name = "ffmpeg-gifski-pipe"
+        }
+        readerThreads.add(pipeThread)
+        pipeThread.start()
+
+        // 读取 FFmpeg stderr（进度 + 错误尾部）
+        // 进度口径统一（阶段2）：onProgress 为整体 0.2~0.9，
+        // 与 VideoConverter 的阶段进度同一标尺，不再双通道各说各话
+        var lastProgress = 0.2f
+        var ffmpegFrameCount = 0L
+        readerThreads.add(
+            runner.startLineReader("ffmpeg-stderr", ffmpeg.errorStream, ffmpegErrorTail) { line ->
+                lastActivityNanos.set(System.nanoTime())
+                // 解析 ffmpeg -progress 输出；只用 out_time_us（微秒）：
+                // out_time_ms 在 FFmpeg 6 之前是“微秒误命名”，之后才是
+                // 真毫秒，同名不同量纲，混用会让进度跳变
+                if (line.startsWith("frame=")) {
+                    line.substringAfter('=').trim().toLongOrNull()?.let { frames ->
+                        if (frames > ffmpegFrameCount) ffmpegFrameCount = frames
+                    }
+                }
+                if (line.startsWith("out_time_us=")) {
+                    val micros = line.substringAfter('=').trim().toLongOrNull()
+                    if (micros != null && totalDurationMs > 0) {
+                        val percent = (0.2 + (micros / 1000.0 / totalDurationMs)
+                            .coerceIn(0.0, 1.0) * 0.7).toFloat()
+                        // 进度只增不减且节流，避免回调风暴/倒退
+                        if (percent - lastProgress >= 0.01f) {
+                            lastProgress = percent
+                            reportProgress(onProgress, percent)
+                        }
+                    }
+                }
+            }
+        )
+        readerThreads.add(
+            runner.startLineReader("gifski-stderr", gifski.errorStream, gifskiErrorTail, null)
+        )
+        // C-I1：gifski stdout 也必须 drain，否则其日志填满管道会死锁
+        readerThreads.add(
+            runner.startByteDrain("gifski-stdout", gifski.inputStream, gifskiOutputTail)
+        )
+
+        // C-I5：双进程统一轮询等待、统一总 deadline + 停滞检测；
+        // 任一非零退出立即终止另一个，不再干等超时掩盖真实错误
+        val (ffmpegExitCode, gifskiExitCode) = runner.waitForProcesses(
+            ffmpeg, gifski, callerJob, timeoutMs,
+            stallTimeoutMs = stallTimeoutMs,
+            lastActivityNanos = { lastActivityNanos.get() }
+        ) {
+            reportProgress(onProgress, 0.9f)
+        }
+
+        // 进程已退出，读取线程应随流 EOF 结束；限时 join，尾部缓冲
+        // 线程安全，即使个别线程未结束也可安全读取快照
+        readerThreads.forEach { thread ->
+            try {
+                thread.join(ProcessRunner.THREAD_JOIN_TIMEOUT_MS)
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+        }
+
+        // 等待期间被取消时进程退出码非零，这里先还原为取消语义
+        throwIfCancelled(callerJob)
+
+        // 子进程原始输出可能含容器元数据，只记 DEBUG
+        if (ffmpegErrorTail.isNotEmpty()) {
+            logger.ffmpegOutput(ffmpegErrorTail.snapshot())
+        }
+        if (gifskiErrorTail.isNotEmpty()) {
+            logger.d("MediaProcessor", "Gifski stderr: ${gifskiErrorTail.snapshot()}")
+        }
+        if (gifskiOutputTail.isNotEmpty()) {
+            logger.d("MediaProcessor", "Gifski stdout: ${gifskiOutputTail.snapshot()}")
+        }
+        logger.i("MediaProcessor", "FFmpeg 退出码: $ffmpegExitCode")
+        logger.i("MediaProcessor", "Gifski 退出码: $gifskiExitCode")
+        return PipelineResult(
+            ffmpegExitCode, gifskiExitCode, ffmpegFrameCount, readerThreads
+        )
     }
 
     /** 已取消（标志或协程 Job）时抛 CancellationException。 */
