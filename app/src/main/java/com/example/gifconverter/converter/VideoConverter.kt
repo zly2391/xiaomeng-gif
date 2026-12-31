@@ -90,8 +90,8 @@ class VideoConverter(appContext: Context) {
             if (!currentCoroutineContext().isActive) {
                 throw CancellationException("转换已取消")
             }
-            try {
-                mediaProcessor.convertWithPipe(
+            val actualFrameCount: Long = try {
+                val frames = mediaProcessor.convertWithPipe(
                     inputPath = inputPath,
                     outputPath = outputPath,
                     startTime = startTime,
@@ -104,6 +104,7 @@ class VideoConverter(appContext: Context) {
                     timeoutMs = timeoutMs
                 )
                 logger.i("VideoConverter", "管道化转换成功")
+                frames
             } catch (e: CancellationException) {
                 // 取消不报成转换失败
                 throw e
@@ -112,14 +113,15 @@ class VideoConverter(appContext: Context) {
                 throw e
             }
 
-            emit(ConversionResult.Progress(ConversionStage.GIF_GENERATION, 0.9f, "GIF生成完成"))
-            emit(ConversionResult.Progress(ConversionStage.CLEANUP, 0.9f, "清理临时文件"))
+            emit(ConversionResult.Progress(ConversionStage.GIF_GENERATION, 0.95f, "GIF生成完成"))
+            emit(ConversionResult.Progress(ConversionStage.CLEANUP, 0.98f, "清理临时文件"))
 
             val outputFile = File(outputPath)
             emit(ConversionResult.Success(
                 outputPath = outputPath,
                 fileSize = outputFile.length(),
-                frameCount = -1, // 不适用
+                // 实际帧数（ffmpeg progress frame=，读不到为逐片段预计值）
+                frameCount = actualFrameCount.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt(),
                 duration = duration
             ))
 

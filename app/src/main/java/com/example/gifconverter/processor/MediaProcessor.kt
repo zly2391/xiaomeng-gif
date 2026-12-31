@@ -105,7 +105,7 @@ class MediaProcessor(
         onProgress: ((Float) -> Unit)? = null,
         // 总超时：正式转换默认 5 分钟；抽样预估传更短上限，超时即放弃回退粗估
         timeoutMs: Long = TOTAL_TIMEOUT_MS
-    ) {
+    ): Long {
         val callerJob = currentCoroutineContext()[Job]
         // C-I3：单飞，第二个转换直接报错而不是与第一个互相干扰
         if (!conversionMutex.tryLock()) {
@@ -345,17 +345,25 @@ class MediaProcessor(
             pipeThread.start()
 
             // 读取 FFmpeg stderr（进度 + 错误尾部）
-            var lastProgress = 0f
+            // 进度口径统一（阶段2）：onProgress 为整体 0.2~0.9，
+            // 与 VideoConverter 的阶段进度同一标尺，不再双通道各说各话
+            var lastProgress = 0.2f
+            var ffmpegFrameCount = 0L
             readerThreads.add(
                 runner.startLineReader("ffmpeg-stderr", ffmpeg.errorStream, ffmpegErrorTail) { line ->
                     // 解析 ffmpeg -progress 输出，FFmpeg 阶段占整体进度的 0~80%
                     // 只用 out_time_us（微秒）：out_time_ms 在 FFmpeg 6 之前是“微秒误命名”，
                     // 之后才是真毫秒，同名不同量纲，混用会让进度跳变
+                    if (line.startsWith("frame=")) {
+                        line.substringAfter('=').trim().toLongOrNull()?.let { frames ->
+                            if (frames > ffmpegFrameCount) ffmpegFrameCount = frames
+                        }
+                    }
                     if (line.startsWith("out_time_us=")) {
                         val micros = line.substringAfter('=').trim().toLongOrNull()
                         if (micros != null && totalDurationMs > 0) {
-                            val percent =
-                                ((micros / 1000.0 / totalDurationMs).coerceIn(0.0, 1.0) * 0.8).toFloat()
+                            val percent = (0.2 + (micros / 1000.0 / totalDurationMs)
+                                .coerceIn(0.0, 1.0) * 0.7).toFloat()
                             // 进度只增不减且节流，避免回调风暴/倒退
                             if (percent - lastProgress >= 0.01f) {
                                 lastProgress = percent
@@ -381,7 +389,7 @@ class MediaProcessor(
             val (ffmpegExitCode, gifskiExitCode) = runner.waitForProcesses(
                 ffmpeg, gifski, callerJob, timeoutMs
             ) {
-                reportProgress(onProgress, 0.85f)
+                reportProgress(onProgress, 0.9f)
             }
 
             // 进程已退出，读取线程应随流 EOF 结束；限时 join，尾部缓冲线程安全，
@@ -446,10 +454,21 @@ class MediaProcessor(
                 )
             }
 
+            // 实际帧数以 ffmpeg progress 的 frame= 为准；读不到时用
+            // 逐片段预计帧数兜底，不再恒报 -1
+            val actualFrameCount = if (ffmpegFrameCount > 0) {
+                ffmpegFrameCount
+            } else {
+                FfmpegCommandBuilder.expectedFrameCount(
+                    normalizedSegments, effectiveFfmpegConfig.fps
+                )
+            }
             logger.i(
                 "MediaProcessor",
-                "管道转换成功，输出文件: ${outputFile.name}, 大小: ${outputFile.length()} bytes"
+                "管道转换成功，输出文件: ${outputFile.name}, 大小: ${outputFile.length()} bytes, " +
+                    "帧数: $actualFrameCount"
             )
+            return actualFrameCount
         } catch (e: CancellationException) {
             // 取消不报成转换失败，向上抛由调用方按取消处理
             logger.i("MediaProcessor", "转换已取消")

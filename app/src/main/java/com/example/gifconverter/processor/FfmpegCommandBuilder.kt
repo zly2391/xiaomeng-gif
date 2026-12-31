@@ -15,9 +15,19 @@ object FfmpegCommandBuilder {
     /** GIF 规范允许的最小帧间隔为 1/100 秒 */
     private const val MAX_GIF_FPS = 50f
 
+    /** 多输入截取的片段数上限：超过回退单输入 trim/concat，避免输入过多 */
+    const val MAX_MULTI_INPUT_SEGMENTS = 16
+
     /**
-     * 构建 FFmpeg 命令：
-     * 单片段时直接用 -vf；多片段时先用 trim + concat 拼接，再统一缩放/调色后输出 yuv4mpegpipe
+     * 构建 FFmpeg 命令（阶段2 多输入）：
+     * - 单片段：一组 -ss/-t 输入 + filter_complex，视频流统一显式 [0:v]
+     *   （旧版无文字时走 -vf 隐式选最佳流，与多片段 [0:v] 首流不一致，
+     *   现统一首流，快照已按新形态更新）；
+     * - 多片段（≤[MAX_MULTI_INPUT_SEGMENTS]）：每片段一组 -ss/-t 输入，
+     *   只解码保留片段，删掉的空隙零解码；各片段 setpts+fps 后 concat，
+     *   再统一缩放/调色；
+     * - 多片段超上限：回退旧单输入 trim/concat（空隙仍解码，保底通路）。
+     * 文字 PNG 为最后一个输入，overlay 在全部色彩滤镜之后全程显示。
      */
     internal fun buildFrameExtractCommandArray(
         ffmpegPath: String,
@@ -31,57 +41,109 @@ object FfmpegCommandBuilder {
     ): List<String> {
         val hasText = textOverlay != null && textPngPath != null
         // 降采样渲染的文字 PNG 先等比放大回全尺寸再 overlay，
-        // 相对坐标定位与全尺寸渲染完全一致
-        val textChain = if (hasText && textOverlayUpscale > 1.001f) {
-            val factor = String.format(Locale.US, "%.4f", textOverlayUpscale)
-            "[1:v]scale=iw*$factor:ih*$factor:flags=lanczos[txt];[base][txt]"
-        } else {
-            "[base][1:v]"
-        }
+        // 相对坐标定位与全尺寸渲染完全一致；文字输入序号随片段数变化
+        fun textChain(textIndex: Int): String =
+            if (hasText && textOverlayUpscale > 1.001f) {
+                val factor = String.format(Locale.US, "%.4f", textOverlayUpscale)
+                "[$textIndex:v]scale=iw*$factor:ih*$factor:flags=lanczos[txt];[base][txt]"
+            } else {
+                "[base][$textIndex:v]"
+            }
+        val head = listOf(
+            ffmpegPath,
+            "-nostdin", "-y",
+            "-progress", "pipe:2", "-nostats",
+            // -threads 对 rawvideo 输出基本无效，真正影响滤镜并行的是下面两个参数
+            "-filter_threads", config.threads.toString(),
+            "-filter_complex_threads", config.threads.toString()
+        )
+        val tail = listOf(
+            "-an",
+            "-threads", config.threads.toString(),
+            "-f", "yuv4mpegpipe",
+            "-"
+        )
+        val tailFilters = buildBaseFilters(config, outputWidth)
+            .filterNot { it.startsWith("fps=") }
+            .joinToString(",")
+
         if (segments.size <= 1) {
             val segment = segments.first()
             val filterGraph = buildBaseFilters(config, outputWidth).joinToString(",")
-            val command = mutableListOf(
-                ffmpegPath,
-                "-nostdin", "-y",
-                "-ss", formatSeconds(segment.start),
-                "-t", formatSeconds(segment.end - segment.start),
-                "-progress", "pipe:2", "-nostats",
-                // -threads 对 rawvideo 输出基本无效，真正影响滤镜并行的是下面两个参数
-                "-filter_threads", config.threads.toString(),
-                "-filter_complex_threads", config.threads.toString(),
-                "-i", inputPath
+            val command = mutableListOf<String>()
+            command.addAll(head)
+            command.addAll(
+                listOf(
+                    "-ss", formatSeconds(segment.start),
+                    "-t", formatSeconds(segment.end - segment.start),
+                    "-i", inputPath
+                )
             )
             if (hasText) {
-                // 单帧 PNG 第二输入；overlay 在全部色彩滤镜之后叠加，
-                // 文字颜色不被调色/降噪改变。eof_action=repeat 全程显示。
                 command.addAll(listOf("-i", textPngPath!!))
                 command.addAll(
                     listOf(
-                        "-an",
                         "-filter_complex",
                         "[0:v]$filterGraph[base];" +
-                            "$textChain${textOverlay!!.overlayFilter()}[vout]",
+                            "${textChain(1)}${textOverlay!!.overlayFilter()}[vout]",
                         "-map", "[vout]"
                     )
                 )
             } else {
-                command.addAll(listOf("-an", "-vf", filterGraph))
-            }
-            command.addAll(
-                listOf(
-                    "-threads", config.threads.toString(),
-                    "-f", "yuv4mpegpipe",
-                    "-"
+                command.addAll(
+                    listOf(
+                        "-filter_complex", "[0:v]$filterGraph[vout]",
+                        "-map", "[vout]"
+                    )
                 )
-            )
+            }
+            command.addAll(tail)
             return command
         }
 
-        // 从最早片段开始读取，各片段时间相对于该起点
+        if (segments.size <= MAX_MULTI_INPUT_SEGMENTS) {
+            // 多输入：每片段独立 -ss/-t 只解码保留部分；输入 seek 后
+            // 时间戳归零由 setpts=PTS-STARTPTS 统一，fps 逐片段抽帧后 concat
+            val graph = StringBuilder()
+            segments.forEachIndexed { index, segment ->
+                graph.append("[$index:v]setpts=PTS-STARTPTS,fps=${config.fps}:round=near[v$index];")
+            }
+            segments.indices.forEach { index -> graph.append("[v$index]") }
+            graph.append("concat=n=${segments.size}:v=1:a=0[cat];")
+            if (hasText) {
+                graph.append("[cat]").append(tailFilters).append("[base];")
+                graph.append(textChain(segments.size))
+                    .append(textOverlay!!.overlayFilter()).append("[vout]")
+            } else {
+                graph.append("[cat]").append(tailFilters).append("[vout]")
+            }
+            val command = mutableListOf<String>()
+            command.addAll(head)
+            segments.forEach { segment ->
+                command.addAll(
+                    listOf(
+                        "-ss", formatSeconds(segment.start),
+                        "-t", formatSeconds(segment.end - segment.start),
+                        "-i", inputPath
+                    )
+                )
+            }
+            if (hasText) {
+                command.addAll(listOf("-i", textPngPath!!))
+            }
+            command.addAll(
+                listOf(
+                    "-filter_complex", graph.toString(),
+                    "-map", "[vout]"
+                )
+            )
+            command.addAll(tail)
+            return command
+        }
+
+        // 片段过多回退：单输入从最早片段读起，trim/concat（旧通路保底）
         val earliest = segments.minOf { it.start }
         val latest = segments.maxOf { it.end }
-
         val graph = StringBuilder()
         segments.forEachIndexed { index, segment ->
             val startSec = formatSeconds(segment.start - earliest)
@@ -90,42 +152,71 @@ object FfmpegCommandBuilder {
         }
         segments.indices.forEach { index -> graph.append("[v$index]") }
         graph.append("concat=n=${segments.size}:v=1:a=0[cat];")
-        val tailFilters = buildBaseFilters(config, outputWidth)
-            .filterNot { it.startsWith("fps=") }
-            .joinToString(",")
         if (hasText) {
-            // concat 后统一叠加文字，全程显示；overlay 在色彩滤镜之后
             graph.append("[cat]").append(tailFilters).append("[base];")
-            graph.append(textChain).append(textOverlay!!.overlayFilter())
+            graph.append(textChain(1)).append(textOverlay!!.overlayFilter())
                 .append("[vout]")
         } else {
             graph.append("[cat]").append(tailFilters).append("[vout]")
         }
-
-        val command = mutableListOf(
-            ffmpegPath,
-            "-nostdin", "-y",
-            "-ss", formatSeconds(earliest),
-            "-t", formatSeconds(latest - earliest),
-            "-progress", "pipe:2", "-nostats",
-            "-filter_threads", config.threads.toString(),
-            "-filter_complex_threads", config.threads.toString(),
-            "-i", inputPath
+        val command = mutableListOf<String>()
+        command.addAll(head)
+        command.addAll(
+            listOf(
+                "-ss", formatSeconds(earliest),
+                "-t", formatSeconds(latest - earliest),
+                "-i", inputPath
+            )
         )
         if (hasText) {
             command.addAll(listOf("-i", textPngPath!!))
         }
         command.addAll(
             listOf(
-                "-an",
                 "-filter_complex", graph.toString(),
-                "-map", "[vout]",
-                "-threads", config.threads.toString(),
-                "-f", "yuv4mpegpipe",
-                "-"
+                "-map", "[vout]"
             )
         )
+        command.addAll(tail)
         return command
+    }
+
+    /**
+     * 预计输出帧数（纯函数）：逐片段按 fps 抽帧取整后求和（至少 1 帧/片段），
+     * 与多输入/trim 逐片段 fps 滤镜口径一致；抽样预估与进度共用此口径，
+     * 不再用总时长一次取整（逐窗多算 0~1 帧的偏差来源）。
+     */
+    internal fun expectedFrameCount(segments: List<TimeRange>, fps: Int): Long {
+        if (fps <= 0) return 0L
+        return segments.sumOf { segment ->
+            val durationMs = (segment.end - segment.start).coerceAtLeast(0L)
+            kotlin.math.round(durationMs.toDouble() * fps / 1000.0)
+                .toLong().coerceAtLeast(if (durationMs > 0) 1L else 0L)
+        }
+    }
+
+    /**
+     * zscale 失败回退的对应 swscale 档（纯函数）：同名滤镜优先，
+     * spline36/64 无 swscale 对应档回退 spline，point 回退 neighbor。
+     * 非 zscale 档返回 null（无需回退）。
+     */
+    internal fun fallbackScaleAlgorithm(
+        algorithm: AppConfig.FFmpegConfig.ScaleAlgorithm
+    ): AppConfig.FFmpegConfig.ScaleAlgorithm? = when (algorithm) {
+        AppConfig.FFmpegConfig.ScaleAlgorithm.ZSCALE_SPLINE36,
+        AppConfig.FFmpegConfig.ScaleAlgorithm.ZSCALE_SPLINE64 ->
+            AppConfig.FFmpegConfig.ScaleAlgorithm.SPLINE
+        AppConfig.FFmpegConfig.ScaleAlgorithm.ZSCALE_LANCZOS ->
+            AppConfig.FFmpegConfig.ScaleAlgorithm.LANCZOS
+        AppConfig.FFmpegConfig.ScaleAlgorithm.ZSCALE_SPLINE16 ->
+            AppConfig.FFmpegConfig.ScaleAlgorithm.SPLINE
+        AppConfig.FFmpegConfig.ScaleAlgorithm.ZSCALE_BICUBIC ->
+            AppConfig.FFmpegConfig.ScaleAlgorithm.BICUBIC
+        AppConfig.FFmpegConfig.ScaleAlgorithm.ZSCALE_BILINEAR ->
+            AppConfig.FFmpegConfig.ScaleAlgorithm.BILINEAR
+        AppConfig.FFmpegConfig.ScaleAlgorithm.ZSCALE_POINT ->
+            AppConfig.FFmpegConfig.ScaleAlgorithm.NEAREST
+        else -> null
     }
 
     internal fun formatSeconds(ms: Long): String {
@@ -237,15 +328,15 @@ object FfmpegCommandBuilder {
         // 表达式中的逗号需要转义，否则会被当作滤镜分隔符
         return when (aspectRatio) {
             AppConfig.FFmpegConfig.AspectRatio.RATIO_16_9 ->
-                "crop=w=min(iw\\,ih*16/9):h=min(ih\\,iw*9/16)"
+                "crop=w=max(2\\,min(iw\\,ih*16/9)):h=max(2\\,min(ih\\,iw*9/16))"
             AppConfig.FFmpegConfig.AspectRatio.RATIO_4_3 ->
-                "crop=w=min(iw\\,ih*4/3):h=min(ih\\,iw*3/4)"
+                "crop=w=max(2\\,min(iw\\,ih*4/3)):h=max(2\\,min(ih\\,iw*3/4))"
             AppConfig.FFmpegConfig.AspectRatio.RATIO_1_1 ->
-                "crop=w=min(iw\\,ih):h=min(iw\\,ih)"
+                "crop=w=max(2\\,min(iw\\,ih)):h=max(2\\,min(iw\\,ih))"
             AppConfig.FFmpegConfig.AspectRatio.RATIO_9_16 ->
-                "crop=w=min(iw\\,ih*9/16):h=min(ih\\,iw*16/9)"
+                "crop=w=max(2\\,min(iw\\,ih*9/16)):h=max(2\\,min(ih\\,iw*16/9))"
             AppConfig.FFmpegConfig.AspectRatio.RATIO_3_4 ->
-                "crop=w=min(iw\\,ih*3/4):h=min(ih\\,iw*4/3)"
+                "crop=w=max(2\\,min(iw\\,ih*3/4)):h=max(2\\,min(ih\\,iw*4/3))"
             else -> ""
         }
     }
@@ -270,7 +361,7 @@ object FfmpegCommandBuilder {
         val cropY = String.format(Locale.US, "%.6f", cropTop)
 
         // 宽高按 2 对齐，避免 yuv420p 下奇数列宽导致编码异常（坐标为正值，floor 等价于截断）
-        return "crop=w=floor(iw*$cropWidth/2)*2:h=floor(ih*$cropHeight/2)*2:" +
+        return "crop=w=max(2\\,floor(iw*$cropWidth/2)*2):h=max(2\\,floor(ih*$cropHeight/2)*2):" +
             "x=floor(iw*$cropX):y=floor(ih*$cropY)"
     }
 }

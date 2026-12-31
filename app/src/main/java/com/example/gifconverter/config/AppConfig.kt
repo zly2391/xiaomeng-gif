@@ -479,8 +479,11 @@ data class AppConfig(
             if (sourceFps == null || !sourceFps.isFinite() || sourceFps <= 0f) {
                 return AUTO_FPS_FALLBACK
             }
-            if (sourceFps <= AUTO_FPS_CAP) {
-                return kotlin.math.floor(sourceFps + 0.5f).toInt().coerceAtLeast(1)
+            // 容差半帧：24.1 这类略超上限的源直接取上限，
+            // 不再因 24.0→24、24.1→12 的不连续腰斩帧率
+            if (sourceFps <= AUTO_FPS_CAP + 0.5f) {
+                return kotlin.math.floor(sourceFps + 0.5f).toInt()
+                    .coerceIn(1, AUTO_FPS_CAP)
             }
             for (k in 2..16) {
                 val candidate = sourceFps / k

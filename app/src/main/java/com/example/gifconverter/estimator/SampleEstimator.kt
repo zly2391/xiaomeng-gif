@@ -108,6 +108,14 @@ object SampleEstimator {
     fun effectiveFps(config: AppConfig.FFmpegConfig, sourceFps: Float?): Int =
         if (config.autoFpsFromSource) AppConfig.divisorFps(sourceFps) else config.fps
 
+    /**
+     * 逐片段帧数求和（阶段2 口径统一）：每片段独立按 fps 抽帧取整，
+     * 与命令构造逐片段 fps 滤镜一致；总时长一次取整会逐窗多算 0~1 帧。
+     */
+    fun frameCountForSegments(segments: List<TimeRange>, fps: Int): Long =
+        com.example.gifconverter.processor.FfmpegCommandBuilder
+            .expectedFrameCount(segments, fps)
+
     /** 帧数 = 生效帧率 × 时长，四舍五入至少 1 帧；speed 不参与 */
     fun frameCount(durationMs: Long, fps: Int): Long {
         if (durationMs <= 0L || fps <= 0) return 0L

@@ -878,8 +878,13 @@ class MainActivity : AppCompatActivity() {
                 videoConverter.readSourceFps(videoPath)
             }
             val effectiveFps = SampleEstimator.effectiveFps(ffmpegConfig, sourceFps)
-            val totalFrames = SampleEstimator.frameCount(totalMs, effectiveFps)
-            val sampleFrames = SampleEstimator.frameCount(plan.sampleDurationMs, effectiveFps)
+            // 逐片段帧数口径与正式转换命令一致（阶段2），不再总时长一次取整
+            val totalFrames = SampleEstimator.frameCountForSegments(
+                segmentsSnapshot, effectiveFps
+            )
+            val sampleFrames = SampleEstimator.frameCountForSegments(
+                plan.windows, effectiveFps
+            )
             logger.i(
                 "MainActivity",
                 "抽样预估开始: 窗口=${plan.windows} 整片样本=${plan.exact} " +

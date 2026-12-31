@@ -11,7 +11,7 @@ import org.junit.Test
 
 /**
  * 命令构造快照测试（重构阶段1 安全网）：逐字钉住 FFmpeg/Gifski 命令数组，
- * 阶段2 拆层/切多输入时以此证明「改前=改后」（预期变更须逐条改快照并注明）。
+ * 阶段2 已切多输入+流选择统一，快照按新形态更新（变更理由见各测试注释）。
  * 断言的是当前真实行为（特征测试），现状瑕疵只记录不修。
  */
 class CommandBuilderTest {
@@ -36,12 +36,13 @@ class CommandBuilderTest {
         assertEquals(
             listOf(
                 ffmpeg, "-nostdin", "-y",
-                "-ss", "1.000", "-t", "5.000",
                 "-progress", "pipe:2", "-nostats",
                 "-filter_threads", "4", "-filter_complex_threads", "4",
+                "-ss", "1.000", "-t", "5.000",
                 "-i", input,
-                "-an", "-vf", defaultBaseGraph(),
-                "-threads", "4", "-f", "yuv4mpegpipe", "-"
+                "-filter_complex", "[0:v]${defaultBaseGraph()}[vout]",
+                "-map", "[vout]",
+                "-an", "-threads", "4", "-f", "yuv4mpegpipe", "-"
             ),
             command
         )
@@ -58,8 +59,10 @@ class CommandBuilderTest {
         assertEquals("8", command[command.indexOf("-filter_threads") + 1])
         assertEquals("8", command[command.indexOf("-filter_complex_threads") + 1])
         assertEquals("8", command[command.indexOf("-threads") + 1])
-        assertTrue(command[command.indexOf("-vf") + 1].startsWith("fps=24:round=near,"))
-        assertTrue(command[command.indexOf("-vf") + 1].contains("zscale=w=640:"))
+        // 阶段2：单片段也走 filter_complex 显式 [0:v]，与多片段流选择统一
+        val graph = command[command.indexOf("-filter_complex") + 1]
+        assertTrue(graph.startsWith("[0:v]fps=24:round=near,"))
+        assertTrue(graph.contains("zscale=w=640:"))
     }
 
     @Test
@@ -84,35 +87,36 @@ class CommandBuilderTest {
     // ---- FFmpeg 多片段 ----
 
     @Test
-    fun multiSegmentTrimConcatExactCommand() {
+    fun multiSegmentMultiInputExactCommand() {
         val command = FfmpegCommandBuilder.buildFrameExtractCommandArray(
             ffmpeg, input,
             listOf(TimeRange(10_000, 15_000), TimeRange(20_000, 23_000)),
             AppConfig.FFmpegConfig(), outputWidth = 480
         )
+        // 阶段2 多输入：每片段独立 -ss/-t 输入，空隙零解码，不再 trim
         val expectedGraph =
-            "[0:v]trim=start=0.000:end=5.000,setpts=PTS-STARTPTS,fps=15:round=near[v0];" +
-                "[0:v]trim=start=10.000:end=13.000,setpts=PTS-STARTPTS,fps=15:round=near[v1];" +
+            "[0:v]setpts=PTS-STARTPTS,fps=15:round=near[v0];" +
+                "[1:v]setpts=PTS-STARTPTS,fps=15:round=near[v1];" +
                 "[v0][v1]concat=n=2:v=1:a=0[cat];" +
                 "[cat]zscale=w=480:h=-2:filter=spline36:dither=none:rangein=input:range=input," +
                 "setsar=1:1,gradfun=1.20:10[vout]"
         assertEquals(
             listOf(
                 ffmpeg, "-nostdin", "-y",
-                "-ss", "10.000", "-t", "13.000",
                 "-progress", "pipe:2", "-nostats",
                 "-filter_threads", "4", "-filter_complex_threads", "4",
-                "-i", input,
-                "-an", "-filter_complex", expectedGraph,
+                "-ss", "10.000", "-t", "5.000", "-i", input,
+                "-ss", "20.000", "-t", "3.000", "-i", input,
+                "-filter_complex", expectedGraph,
                 "-map", "[vout]",
-                "-threads", "4", "-f", "yuv4mpegpipe", "-"
+                "-an", "-threads", "4", "-f", "yuv4mpegpipe", "-"
             ),
             command
         )
     }
 
     @Test
-    fun multiSegmentThreeSegmentsConcatCountAndRelativeTimes() {
+    fun multiSegmentThreeSegmentsMultiInputConcat() {
         val command = FfmpegCommandBuilder.buildFrameExtractCommandArray(
             ffmpeg, input,
             listOf(
@@ -122,13 +126,19 @@ class CommandBuilderTest {
             ),
             AppConfig.FFmpegConfig(fps = 10), outputWidth = 320
         )
-        // 输入从最早片段起读、时长覆盖到最晚片段（空隙也解码，阶段2 多输入要改的正是这里）
-        assertEquals("5.000", command[command.indexOf("-ss") + 1])
-        assertEquals("29.500", command[command.indexOf("-t") + 1])
+        // 三组独立输入，各自 -ss/-t 只覆盖保留片段
+        assertEquals(3, command.count { it == "-i" })
+        val seekArgs = command.indices.filter { command[it] == "-ss" }
+            .map { command[it + 1] to command[it + 3] }
+        assertEquals(
+            listOf("5.000" to "2.000", "9.000" to "1.000", "30.000" to "4.500"),
+            seekArgs
+        )
         val graph = command[command.indexOf("-filter_complex") + 1]
-        assertTrue(graph.contains("trim=start=0.000:end=2.000,setpts=PTS-STARTPTS,fps=10:round=near[v0];"))
-        assertTrue(graph.contains("trim=start=4.000:end=5.000,setpts=PTS-STARTPTS,fps=10:round=near[v1];"))
-        assertTrue(graph.contains("trim=start=25.000:end=29.500,setpts=PTS-STARTPTS,fps=10:round=near[v2];"))
+        assertTrue(graph.contains("[0:v]setpts=PTS-STARTPTS,fps=10:round=near[v0];"))
+        assertTrue(graph.contains("[1:v]setpts=PTS-STARTPTS,fps=10:round=near[v1];"))
+        assertTrue(graph.contains("[2:v]setpts=PTS-STARTPTS,fps=10:round=near[v2];"))
+        assertFalse(graph.contains("trim="))
         assertTrue(graph.contains("[v0][v1][v2]concat=n=3:v=1:a=0[cat];"))
         // concat 后尾部滤镜不再重复 fps（每片段已抽帧）
         val tail = graph.substringAfter("[cat]")
@@ -152,13 +162,13 @@ class CommandBuilderTest {
         assertEquals(
             listOf(
                 ffmpeg, "-nostdin", "-y",
-                "-ss", "0.000", "-t", "4.000",
                 "-progress", "pipe:2", "-nostats",
                 "-filter_threads", "4", "-filter_complex_threads", "4",
+                "-ss", "0.000", "-t", "4.000",
                 "-i", input, "-i", "/data/cache/text.png",
-                "-an", "-filter_complex", expectedGraph,
+                "-filter_complex", expectedGraph,
                 "-map", "[vout]",
-                "-threads", "4", "-f", "yuv4mpegpipe", "-"
+                "-an", "-threads", "4", "-f", "yuv4mpegpipe", "-"
             ),
             command
         )
@@ -173,16 +183,14 @@ class CommandBuilderTest {
             AppConfig.FFmpegConfig(), outputWidth = 480,
             textOverlay = text, textPngPath = "/data/cache/text.png"
         )
-        // 第二输入在主输入之后、-an 之前
-        assertEquals(
-            listOf("-i", input, "-i", "/data/cache/text.png", "-an"),
-            command.subList(command.indexOf("-i"), command.indexOf("-an") + 1)
-        )
+        // 两片段输入之后是文字 PNG 输入（序号 2），overlay 引用 [2:v]
+        assertEquals(3, command.count { it == "-i" })
+        assertEquals("/data/cache/text.png", command[command.lastIndexOf("-i") + 1])
         val graph = command[command.indexOf("-filter_complex") + 1]
         assertTrue(graph.contains("concat=n=2:v=1:a=0[cat];"))
         assertTrue(
             graph.endsWith(
-                "[base];[base][1:v]overlay=x='(main_w-overlay_w)*0.0000'" +
+                "[base];[base][2:v]overlay=x='(main_w-overlay_w)*0.0000'" +
                     ":y='(main_h-overlay_h)*0.0000':eof_action=repeat[vout]"
             )
         )
@@ -220,15 +228,18 @@ class CommandBuilderTest {
     }
 
     @Test
-    fun textOverlayWithoutPngPathFallsBackToPlainVf() {
+    fun textOverlayWithoutPngPathFallsBackToPlainGraph() {
         val text = TextOverlayConfig(text = "字")
         val command = FfmpegCommandBuilder.buildFrameExtractCommandArray(
             ffmpeg, input, listOf(TimeRange(0, 4_000)),
             AppConfig.FFmpegConfig(), outputWidth = 480,
             textOverlay = text, textPngPath = null
         )
-        assertTrue(command.contains("-vf"))
-        assertFalse(command.contains("-filter_complex"))
+        assertFalse(command.contains("-vf"))
+        assertTrue(command.contains("-filter_complex"))
+        assertFalse(
+            command[command.indexOf("-filter_complex") + 1].contains("overlay")
+        )
         assertEquals(1, command.count { it == "-i" })
     }
 
@@ -312,15 +323,15 @@ class CommandBuilderTest {
     fun aspectRatioCropFiltersExactStrings() {
         val expected = mapOf(
             AppConfig.FFmpegConfig.AspectRatio.RATIO_16_9 to
-                "crop=w=min(iw\\,ih*16/9):h=min(ih\\,iw*9/16)",
+                "crop=w=max(2\\,min(iw\\,ih*16/9)):h=max(2\\,min(ih\\,iw*9/16))",
             AppConfig.FFmpegConfig.AspectRatio.RATIO_4_3 to
-                "crop=w=min(iw\\,ih*4/3):h=min(ih\\,iw*3/4)",
+                "crop=w=max(2\\,min(iw\\,ih*4/3)):h=max(2\\,min(ih\\,iw*3/4))",
             AppConfig.FFmpegConfig.AspectRatio.RATIO_1_1 to
-                "crop=w=min(iw\\,ih):h=min(iw\\,ih)",
+                "crop=w=max(2\\,min(iw\\,ih)):h=max(2\\,min(iw\\,ih))",
             AppConfig.FFmpegConfig.AspectRatio.RATIO_9_16 to
-                "crop=w=min(iw\\,ih*9/16):h=min(ih\\,iw*16/9)",
+                "crop=w=max(2\\,min(iw\\,ih*9/16)):h=max(2\\,min(ih\\,iw*16/9))",
             AppConfig.FFmpegConfig.AspectRatio.RATIO_3_4 to
-                "crop=w=min(iw\\,ih*3/4):h=min(ih\\,iw*4/3)",
+                "crop=w=max(2\\,min(iw\\,ih*3/4)):h=max(2\\,min(ih\\,iw*4/3))",
             AppConfig.FFmpegConfig.AspectRatio.AUTO to ""
         )
         for ((ratio, filter) in expected) {
@@ -334,7 +345,7 @@ class CommandBuilderTest {
                 aspectRatio = AppConfig.FFmpegConfig.AspectRatio.RATIO_1_1
             ), 480
         )
-        assertEquals("crop=w=min(iw\\,ih):h=min(iw\\,ih)", cropped[0])
+        assertEquals("crop=w=max(2\\,min(iw\\,ih)):h=max(2\\,min(iw\\,ih))", cropped[0])
         assertEquals("fps=15:round=near", cropped[1])
     }
 
@@ -344,7 +355,7 @@ class CommandBuilderTest {
             aspectRatio = AppConfig.FFmpegConfig.AspectRatio.RATIO_16_9,
             cropLeft = 0.1f, cropTop = 0.2f, cropRight = 0.9f, cropBottom = 0.8f
         )
-        val expected = "crop=w=floor(iw*0.800000/2)*2:h=floor(ih*0.600000/2)*2:" +
+        val expected = "crop=w=max(2\\,floor(iw*0.800000/2)*2):h=max(2\\,floor(ih*0.600000/2)*2):" +
             "x=floor(iw*0.100000):y=floor(ih*0.200000)"
         assertEquals(expected, FfmpegCommandBuilder.buildUserCropFilter(config))
         // 用户裁剪框优先，宽高比裁剪不再叠加
@@ -476,8 +487,8 @@ class CommandBuilderTest {
             ),
             outputWidth = 240
         )
-        val vf = ffmpegCommand[ffmpegCommand.indexOf("-vf") + 1]
-        assertTrue(vf.startsWith("fps=10:round=near,"))
+        val vf = ffmpegCommand[ffmpegCommand.indexOf("-filter_complex") + 1]
+        assertTrue(vf.startsWith("[0:v]fps=10:round=near,"))
         assertTrue(vf.contains("zscale=w=240:h=-2:filter=bilinear:dither=none:"))
         assertEquals(
             listOf(
@@ -501,7 +512,7 @@ class CommandBuilderTest {
             AppConfig.GifskiConfig(quality = 90, motionQuality = 100, lossyQuality = 100),
             outputWidth = 480
         )
-        val vf = ffmpegCommand[ffmpegCommand.indexOf("-vf") + 1]
+        val vf = ffmpegCommand[ffmpegCommand.indexOf("-filter_complex") + 1]
         assertTrue(vf.contains("zscale=w=480:h=-2:filter=spline16:dither=none:"))
         assertEquals(
             listOf(
@@ -524,8 +535,8 @@ class CommandBuilderTest {
             AppConfig.GifskiConfig(quality = 100, motionQuality = 100, lossyQuality = 100),
             outputWidth = 720
         )
-        val vf = ffmpegCommand[ffmpegCommand.indexOf("-vf") + 1]
-        assertTrue(vf.startsWith("fps=24:round=near,"))
+        val vf = ffmpegCommand[ffmpegCommand.indexOf("-filter_complex") + 1]
+        assertTrue(vf.startsWith("[0:v]fps=24:round=near,"))
         assertTrue(vf.contains("zscale=w=720:h=-2:filter=spline36:dither=ordered:"))
         assertEquals("24", gifskiCommand[gifskiCommand.indexOf("--fps") + 1])
         assertEquals("720", gifskiCommand[gifskiCommand.indexOf("--width") + 1])
@@ -549,11 +560,11 @@ class CommandBuilderTest {
             AppConfig.GifskiConfig(quality = 100, motionQuality = 100, lossyQuality = 100),
             outputWidth = 640
         )
-        val vf = ffmpegCommand[ffmpegCommand.indexOf("-vf") + 1]
+        val vf = ffmpegCommand[ffmpegCommand.indexOf("-filter_complex") + 1]
         assertEquals(
-            "fps=24:round=near," +
+            "[0:v]fps=24:round=near," +
                 "zscale=w=640:h=-2:filter=spline36:dither=error_diffusion" +
-                ":rangein=input:range=input,setsar=1:1,gradfun=1.20:10",
+                ":rangein=input:range=input,setsar=1:1,gradfun=1.20:10[vout]",
             vf
         )
         assertEquals(
@@ -646,5 +657,57 @@ class CommandBuilderTest {
             AppConfig.GifskiConfig(), AppConfig.FFmpegConfig(), 4096
         )
         assertEquals("4096", command[command.indexOf("--width") + 1])
+    }
+
+    // ---- 阶段2 新增：多输入回退/帧数口径/zscale 回退映射 ----
+
+    @Test
+    fun manySegmentsBeyondLimitFallBackToTrimConcat() {
+        val segments = (0 until 17).map { i ->
+            TimeRange(i * 10_000L, i * 10_000L + 2_000L)
+        }
+        val command = FfmpegCommandBuilder.buildFrameExtractCommandArray(
+            ffmpeg, input, segments, AppConfig.FFmpegConfig(), outputWidth = 480
+        )
+        // 超上限回退单输入 trim/concat 保底通路
+        assertEquals(1, command.count { it == "-i" })
+        val graph = command[command.indexOf("-filter_complex") + 1]
+        assertTrue(graph.contains("[0:v]trim=start=0.000:end=2.000"))
+        assertTrue(graph.contains("concat=n=17:v=1:a=0"))
+    }
+
+    @Test
+    fun expectedFrameCountSumsPerSegmentRounding() {
+        // 每片段 700ms@15fps=10.5→11 帧，三片段 33；总时长一次取整为 32
+        val windows = listOf(
+            TimeRange(0, 700), TimeRange(5_000, 5_700), TimeRange(9_000, 9_700)
+        )
+        assertEquals(33L, FfmpegCommandBuilder.expectedFrameCount(windows, 15))
+        assertEquals(75L, FfmpegCommandBuilder.expectedFrameCount(
+            listOf(TimeRange(0, 5_000)), 15))
+        assertEquals(1L, FfmpegCommandBuilder.expectedFrameCount(
+            listOf(TimeRange(0, 10)), 15))
+        assertEquals(0L, FfmpegCommandBuilder.expectedFrameCount(windows, 0))
+    }
+
+    @Test
+    fun fallbackScaleAlgorithmMapsEveryZscaleTier() {
+        val map = AppConfig.FFmpegConfig.ScaleAlgorithm.entries
+            .associateWith { FfmpegCommandBuilder.fallbackScaleAlgorithm(it) }
+        assertEquals(AppConfig.FFmpegConfig.ScaleAlgorithm.SPLINE,
+            map[AppConfig.FFmpegConfig.ScaleAlgorithm.ZSCALE_SPLINE36])
+        assertEquals(AppConfig.FFmpegConfig.ScaleAlgorithm.SPLINE,
+            map[AppConfig.FFmpegConfig.ScaleAlgorithm.ZSCALE_SPLINE64])
+        assertEquals(AppConfig.FFmpegConfig.ScaleAlgorithm.LANCZOS,
+            map[AppConfig.FFmpegConfig.ScaleAlgorithm.ZSCALE_LANCZOS])
+        assertEquals(AppConfig.FFmpegConfig.ScaleAlgorithm.BICUBIC,
+            map[AppConfig.FFmpegConfig.ScaleAlgorithm.ZSCALE_BICUBIC])
+        assertEquals(AppConfig.FFmpegConfig.ScaleAlgorithm.BILINEAR,
+            map[AppConfig.FFmpegConfig.ScaleAlgorithm.ZSCALE_BILINEAR])
+        assertEquals(AppConfig.FFmpegConfig.ScaleAlgorithm.NEAREST,
+            map[AppConfig.FFmpegConfig.ScaleAlgorithm.ZSCALE_POINT])
+        // swscale 档无需回退
+        assertEquals(null, map[AppConfig.FFmpegConfig.ScaleAlgorithm.LANCZOS])
+        assertEquals(null, map[AppConfig.FFmpegConfig.ScaleAlgorithm.NEAREST])
     }
 }
