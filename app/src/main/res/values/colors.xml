@@ -49,9 +49,18 @@
     <color name="color_background">#F8F9FA</color>
     <color name="color_surface">#FFFFFF</color>
     <color name="color_text_primary">#212529</color>
-    <color name="color_text_secondary">#6C757D</color>
+    <color name="color_text_secondary">#646C74</color>
     <color name="color_divider">#E9ECEF</color>
     <color name="color_accent">#FF6B6B</color>
+    <!-- 浅色对比度达 AA 的语义色（阶段4）：品牌红 #FF6B6B 白底仅 2.78，
+         文字用加深近似色 #B94A48（白底 5.08）；品牌青 #4ECDC4 白底仅 1.93，
+         文字用 #2E7B75（白底 4.99）；hint #ADB5BD 白底仅 2.07，
+         用 #6B7178（白底 4.93）。按钮底色两模式同值保证白字达 AA。 -->
+    <color name="color_accent_text">#B94A48</color>
+    <color name="color_accent2_text">#2E7B75</color>
+    <color name="color_text_hint">#6B7178</color>
+    <color name="color_button_primary">#B94A48</color>
+    <color name="color_button_accent">#2E7B75</color>
 
     <!-- 固定配色：编辑/裁剪界面始终为深色底，不随深色模式变化 -->
     <color name="editor_background">#0D0D0D</color>

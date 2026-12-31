@@ -7,4 +7,10 @@
     <color name="color_text_secondary">#A8B0B8</color>
     <color name="color_divider">#2C2C2C</color>
     <color name="color_accent">#FF8A8A</color>
+    <!-- 深色底上品牌色本身已达 AA，文字语义色取亮色；按钮底色保持加深值保白字 -->
+    <color name="color_accent_text">#FF8A8A</color>
+    <color name="color_accent2_text">#4ECDC4</color>
+    <color name="color_text_hint">#9AA3AB</color>
+    <color name="color_button_primary">#B94A48</color>
+    <color name="color_button_accent">#2E7B75</color>
 </resources>

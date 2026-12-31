@@ -17,6 +17,12 @@ class SettingsManager(appContext: Context) {
         context.getSharedPreferences("settings", Context.MODE_PRIVATE)
     }
 
+    /**
+     * 安全读字符串（阶段4）：从 getAll 快照转型，异类型旧值回退 null，
+     * 不走裸 getString 抛 ClassCastException。
+     */
+    private fun safeString(key: String): String? = prefs.all[key] as? String
+
     companion object {
         private const val KEY_EXPORT_PATH = "export_path"
         // SAF 授权目录（Android 10+ 分区存储下只有它能真正写入用户选择的目录）
@@ -50,8 +56,8 @@ class SettingsManager(appContext: Context) {
      * 读取指定视频的待生效裁剪区域；没有或不是同一视频时返回 null
      */
     fun getPendingCrop(videoUri: String): FloatArray? {
-        if (prefs.getString(KEY_PENDING_CROP_URI, null) != videoUri) return null
-        val rect = prefs.getString(KEY_PENDING_CROP_RECT, null) ?: return null
+        if (safeString(KEY_PENDING_CROP_URI) != videoUri) return null
+        val rect = safeString(KEY_PENDING_CROP_RECT) ?: return null
         val parts = rect.split(",")
         if (parts.size != 4) return null
         val values = parts.map { it.toFloatOrNull() ?: return null }
@@ -76,7 +82,7 @@ class SettingsManager(appContext: Context) {
      * 仍返回 URI 本身，因为同进程内的临时授权可能依然可用，写入时会再验证。
      */
     fun getExportTreeUri(): Uri? {
-        val value = prefs.getString(KEY_EXPORT_TREE_URI, null)
+        val value = safeString(KEY_EXPORT_TREE_URI)
         if (value.isNullOrEmpty()) return null
         val uri = Uri.parse(value)
         if (!hasPersistedWritePermission(uri)) {
@@ -90,7 +96,7 @@ class SettingsManager(appContext: Context) {
 
     /** 自定义导出目录的持久化写授权是否仍有效（供写入前检查）。 */
     fun hasPersistedExportPermission(): Boolean {
-        val value = prefs.getString(KEY_EXPORT_TREE_URI, null)
+        val value = safeString(KEY_EXPORT_TREE_URI)
         if (value.isNullOrEmpty()) return false
         return hasPersistedWritePermission(Uri.parse(value))
     }
@@ -114,7 +120,7 @@ class SettingsManager(appContext: Context) {
      * 获取用于界面展示的导出目录（可能是 content:// 或文件路径）
      */
     fun getExportDisplayPath(): String {
-        return prefs.getString(KEY_EXPORT_PATH, null) ?: ""
+        return safeString(KEY_EXPORT_PATH) ?: ""
     }
 
     /**
@@ -128,7 +134,7 @@ class SettingsManager(appContext: Context) {
      * @throws IllegalStateException 自定义导出路径为 content:// 时
      */
     fun getExportPath(): String {
-        val exportPath = prefs.getString(KEY_EXPORT_PATH, null)
+        val exportPath = safeString(KEY_EXPORT_PATH)
         if (!exportPath.isNullOrEmpty()) {
             if (exportPath.startsWith("content://")) {
                 logger.e(
@@ -143,12 +149,14 @@ class SettingsManager(appContext: Context) {
             return exportPath
         }
 
-        // 默认导出路径（应用外部目录）
-        val defaultPath = context.getExternalFilesDir("exports")?.absolutePath
-            ?: context.filesDir.absolutePath
+        val defaultPath = defaultExportDir().absolutePath
         ensureWritableDir(File(defaultPath))
         return defaultPath
     }
+
+    /** 默认导出目录（应用外部目录）。 */
+    private fun defaultExportDir(): File =
+        context.getExternalFilesDir("exports") ?: context.filesDir
 
     /** 确保目录存在且可写；不可写时明确记日志（调用方写入时会得到失败结果）。 */
     private fun ensureWritableDir(dir: File) {
@@ -168,7 +176,7 @@ class SettingsManager(appContext: Context) {
      */
     fun hasCustomExportPath(): Boolean {
         if (getExportTreeUri() != null) return true
-        val exportPath = prefs.getString(KEY_EXPORT_PATH, null)
+        val exportPath = safeString(KEY_EXPORT_PATH)
         return !exportPath.isNullOrEmpty()
     }
 
@@ -187,41 +195,79 @@ class SettingsManager(appContext: Context) {
     }
 
     /**
-     * 保存应用配置
+     * 保存应用配置：commit 同步落盘并返回结果，调用方据此报成功/失败，
+     * 不再 apply 异步却报「已保存」（阶段4）。
      */
-    fun saveAppConfig(config: AppConfig) {
+    fun saveAppConfig(config: AppConfig): Boolean {
         val editor = prefs.edit()
         config.toPrefs(editor)
-        editor.apply()
+        return editor.commit()
     }
 
     /**
-     * 重置为默认配置
+     * 保存应用配置与导出目录选择（同一 editor 一次 commit，口径统一为
+     * 待保存：设置页改导出目录后点保存才落盘）。[exportTreeUri] 为 null
+     * 表示使用默认导出路径。
      */
-    fun resetToDefaults() {
+    fun saveSettingsAndExport(
+        config: AppConfig,
+        exportTreeUri: Uri?,
+        exportDisplayPath: String
+    ): Boolean {
         val editor = prefs.edit()
-        editor.clear()
-        editor.apply()
+        config.toPrefs(editor)
+        editor.putString(KEY_EXPORT_TREE_URI, exportTreeUri?.toString() ?: "")
+        editor.putString(KEY_EXPORT_PATH, exportDisplayPath)
+        return editor.commit()
+    }
+
+    /**
+     * 重置为默认配置：只删 AppConfig 参数键，保留导出目录选择与 SAF
+     * 授权（旧版 editor.clear() 会把导出树 URI 一并清掉、授权成孤儿）。
+     * commit 同步落盘并返回结果。
+     */
+    fun resetToDefaults(): Boolean {
+        val editor = prefs.edit()
+        AppConfig.removeFromPrefs(editor)
+        return editor.commit()
     }
 
     /**
      * 验证导出路径：目录必须存在（或可创建）、是目录且可写。
      * 自定义 SAF 目录则验证树 URI 与持久化写授权。
      */
-    fun validateExportPath(): Boolean {
-        if (getExportTreeUri() != null) {
-            return hasPersistedExportPermission()
-        }
-        return try {
-            val dir = File(getExportPath())
-            if (!dir.exists() && !dir.mkdirs()) {
+    fun validateExportPath(): Boolean = validateExportSelection(
+        getExportTreeUri(), hasCustomExportPath(), getExportDisplayPath()
+    )
+
+    /**
+     * 验证一份（可能尚未落盘的）导出目录选择：未启用自定义目录时验证
+     * 默认导出目录可写；启用时必须已选目录且持久化写授权仍在。
+     * 设置页保存前真正调用（阶段4，此前 validateExportPath 零调用）。
+     */
+    fun validateExportSelection(
+        treeUri: Uri?,
+        customEnabled: Boolean,
+        displayPath: String = ""
+    ): Boolean {
+        if (!customEnabled) {
+            val dir = defaultExportDir()
+            return if (!dir.exists() && !dir.mkdirs()) {
                 false
             } else {
                 dir.isDirectory && dir.canWrite()
             }
-        } catch (e: IllegalStateException) {
-            logger.e("SettingsManager", "导出路径验证失败: ${e.message}")
-            false
         }
+        if (treeUri != null) return hasPersistedWritePermission(treeUri)
+        // 旧版文件路径形式的自定义目录（无 SAF 树 URI）：目录可写即有效
+        if (displayPath.isNotEmpty() && !displayPath.startsWith("content://")) {
+            val dir = File(displayPath)
+            return if (!dir.exists() && !dir.mkdirs()) {
+                false
+            } else {
+                dir.isDirectory && dir.canWrite()
+            }
+        }
+        return false
     }
 }
