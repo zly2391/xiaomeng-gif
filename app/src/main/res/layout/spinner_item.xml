@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Spinner 选中项：语义文字色 + 48dp 触摸目标（阶段4） -->
+<TextView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:minHeight="48dp"
+    android:gravity="center_vertical"
+    android:paddingHorizontal="12dp"
+    android:textSize="@dimen/text_body"
+    android:textColor="@color/color_text_primary"
+    android:ellipsize="end"
+    android:maxLines="1"/>

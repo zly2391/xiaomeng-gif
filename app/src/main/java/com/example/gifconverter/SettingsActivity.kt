@@ -426,10 +426,10 @@ class SettingsActivity : AppCompatActivity() {
     ) {
         try {
             val adapter = ArrayAdapter.createFromResource(
-                this, arrayRes, android.R.layout.simple_spinner_item
+                this, arrayRes, R.layout.spinner_item
             )
             adapter.setDropDownViewResource(
-                android.R.layout.simple_spinner_dropdown_item
+                R.layout.spinner_dropdown_item
             )
             spinner.adapter = adapter
         } catch (e: Exception) {

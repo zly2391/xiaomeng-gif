@@ -38,6 +38,7 @@
     <string name="settings_preset_standard">标准</string>
     <string name="settings_preset_high">高画质</string>
     <string name="settings_preset_ultimate">极致画质</string>
+    <string name="settings_preset_note">预设仅调整帧率、最大输出宽度、质量与缩放算法，不含滤镜、播放速度、循环次数等参数；高亮为当前匹配的预设</string>
     <string name="settings_original_resolution">使用原视频分辨率</string>
     <string name="settings_ffmpeg_section">FFmpeg 设置</string>
     <string name="settings_ffmpeg_section_desc">影响视频帧提取质量和速度</string>
@@ -78,6 +79,7 @@
     <string name="settings_custom_export_path">使用自定义导出路径</string>
     <string name="settings_default_export_path">使用默认路径</string>
     <string name="btn_select_export_folder">选择导出文件夹</string>
+    <string name="settings_export_save_note">导出目录与其它设置一样，点击保存后生效</string>
     <string name="settings_gifski_section">Gifski 设置</string>
     <string name="settings_gifski_section_desc">影响GIF生成质量和文件大小</string>
     <string name="settings_fast_mode">快速模式</string>
