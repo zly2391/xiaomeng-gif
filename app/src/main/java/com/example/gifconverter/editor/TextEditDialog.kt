@@ -42,6 +42,26 @@ object TextEditDialog {
         val density = context.resources.displayMetrics.density
         fun dp(value: Int): Int = (value * density).roundToInt()
 
+        // 色板圆圈背景：未选中统一中性灰描边（白圈在白底、黑圈在深底都可见）；
+        // 选中加粗描边按色块明度取黑/白——旧版选中一律白描边，
+        // 选中白色时白填充+白描边在白底对话框上整圈消失
+        fun swatchBackground(color: Int, selected: Boolean): GradientDrawable {
+            val luminance = 0.299 * Color.red(color) +
+                0.587 * Color.green(color) + 0.114 * Color.blue(color)
+            return GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(color)
+                setStroke(
+                    if (selected) dp(3) else dp(1),
+                    when {
+                        !selected -> 0xFF9E9E9E.toInt()
+                        luminance > 160 -> Color.BLACK
+                        else -> Color.WHITE
+                    }
+                )
+            }
+        }
+
         fun emit() {
             if (!updatingUi) onLiveChange(cfg)
         }
@@ -109,7 +129,7 @@ object TextEditDialog {
         val hexLabel = TextView(context).apply { textSize = 13f }
         root.addView(hexLabel)
 
-        // ---- 预设色板（每行 8 色，选中色描白边+外圈） ----
+        // ---- 预设色板（每行 8 色，选中色加粗描边，颜色按明度取黑/白） ----
         val paletteViews = mutableListOf<Pair<Int, View>>()
         val paletteContainer = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -142,7 +162,7 @@ object TextEditDialog {
         }
         root.addView(paletteContainer)
         // 色板适配对话框宽度：8 个圆圈+间距恰好填满容器，
-        // 任何屏幕宽/字体缩放下首尾色与选中白圈都完整可见不裁切
+        // 任何屏幕宽/字体缩放下首尾色与选中圈都完整可见不裁切
         paletteContainer.post {
             val available = paletteContainer.width
             if (available > 0) {
@@ -222,14 +242,7 @@ object TextEditDialog {
                 TextOverlayConfig.hexOf(target)
             paletteViews.forEach { (color, view) ->
                 val selected = color == target
-                view.background = GradientDrawable().apply {
-                    shape = GradientDrawable.OVAL
-                    setColor(color)
-                    setStroke(
-                        if (selected) dp(3) else dp(1),
-                        if (selected) Color.WHITE else 0xFF888888.toInt()
-                    )
-                }
+                view.background = swatchBackground(color, selected)
                 view.contentDescription = TextOverlayConfig.hexOf(color)
             }
             val hsv = TextOverlayConfig.argbToHsv(target)
@@ -267,14 +280,7 @@ object TextEditDialog {
                         TextOverlayConfig.hexOf(target)
                     paletteViews.forEach { (c, view) ->
                         val selected = c == target
-                        view.background = GradientDrawable().apply {
-                            shape = GradientDrawable.OVAL
-                            setColor(c)
-                            setStroke(
-                                if (selected) dp(3) else dp(1),
-                                if (selected) Color.WHITE else 0xFF888888.toInt()
-                            )
-                        }
+                        view.background = swatchBackground(c, selected)
                     }
                     emit()
                 }
