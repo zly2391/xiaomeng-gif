@@ -18,13 +18,19 @@
 - 大小：1,319,992 B
 - SHA-256：`2af094551744b60b7d3463e43aa0bca2f2f438aec6415a4a612cd129240140a9`
 - 来源：仓库早期引入的预编译产物，原始构建环境未记录（未核实项）；
-  版本自报 1.34.0 与上游 1.34.0 对应。后续重编须在此记录构建
-  环境、命令与新哈希，并同步对应源码。
+  版本自报 1.34.0 与上游 1.34.0 对应。上游 1.34.0 发布无 Android
+  arm64 预编译资产（仅桌面 CLI 包与源码），该 .so 必然为自建产物；
+  后续重编须在此记录构建环境、命令（建议
+  `--no-default-features --features gifsicle`，避免 CLI 依赖进包）
+  与新哈希，并同步对应源码。
 
 ## 对应源码（Corresponding Source）
 
 - 上游发布页：https://github.com/ImageOptim/gifski/releases/tag/1.34.0
 - 源码包：https://github.com/ImageOptim/gifski/archive/refs/tags/1.34.0.tar.gz
+- 上游源码 tarball：`gifski-1.34.0.tar.xz`，SHA-256
+  `b9b6591aa163123d737353d9c8581efdf3234d28eeaa45329b31da905cd5a996`
+  （上游 Release 资产，2026-12-31 核实）
 - 依赖清单：上游仓库 `Cargo.toml` / `Cargo.lock`（tag 1.34.0）
 
 AGPL-3.0 要求分发二进制时同时提供对应源码或获取对应源码的方式，
