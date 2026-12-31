@@ -926,6 +926,10 @@ class VideoEditorActivity : AppCompatActivity() {
         updateTimeDisplay(force = true)
         // 不在此 seek：分割后 rebuildMediaItems 会按 currentPositionMs 定位
 
+        if (clipManager.getSegments().size >= VideoClipManager.MAX_SEGMENTS) {
+            showToast("片段数已达上限（${VideoClipManager.MAX_SEGMENTS} 段），无法继续分割")
+            return
+        }
         val success = clipManager.splitAtComposition(currentPositionMs)
         if (success) {
             playerController.rebuildMediaItems(videoUri)

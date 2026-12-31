@@ -259,4 +259,113 @@ class VideoClipManagerTest {
         assertTrue(m.splitVideo(3_000L))
         assertEquals(listOf(0L to 3_000L, 3_000L to 10_000L), times(m))
     }
+
+    @Test
+    fun undoStackCappedAtMaxStepsDroppingOldest() {
+        val m = manager(1_000_000L)
+        // 反复分割首段：55 次分割后撤销栈只保留最近 50 步
+        var splitAt = 900_000L
+        repeat(55) {
+            assertTrue(m.splitAtComposition(splitAt))
+            splitAt -= 1_000L
+        }
+        var undone = 0
+        while (m.undo()) undone++
+        assertEquals(VideoClipManager.MAX_UNDO_STEPS, undone)
+        assertFalse(m.canUndo())
+    }
+
+    @Test
+    fun segmentCountCappedAtMaxSegments() {
+        val m = manager(10_000_000L)
+        var splitAt = 9_000_000L
+        repeat(VideoClipManager.MAX_SEGMENTS - 1) {
+            assertTrue(m.splitAtComposition(splitAt))
+            splitAt -= 1_000L
+        }
+        assertEquals(VideoClipManager.MAX_SEGMENTS, m.getSegments().size)
+        // 已达上限：再分割被拒绝，片段数不变
+        assertFalse(m.splitAtComposition(splitAt))
+        assertEquals(VideoClipManager.MAX_SEGMENTS, m.getSegments().size)
+    }
+
+    @Test
+    fun undoSplitRejectsMismatchedSegmentIdentity() {
+        // 恢复出一条与当前片段对不上的 Split 撤销动作（段2 末端不符）
+        val undoData = longArrayOf(
+            1L, 0L, 0L, 4_000L, 4_000L, 9_000L, 0L, 0L, 0L, 0L
+        )
+        val m = VideoClipManager()
+        assertTrue(
+            m.restoreState(
+                fakeUri(), 10_000L, longArrayOf(0L, 4_000L, 4_000L, 10_000L),
+                selectedIndex = 0, trimStartMs = 0L, trimEndMs = 10_000L,
+                undoData = undoData, redoData = null
+            )
+        )
+        assertFalse(m.undo())
+        assertEquals(listOf(0L to 4_000L, 4_000L to 10_000L), times(m))
+        assertFalse(m.canRedo())
+    }
+
+    @Test
+    fun undoDeleteRejectsAlreadyPresentSegment() {
+        // 被删片段其实还在原位：重复插入会产生重叠片段，必须拒绝
+        val undoData = longArrayOf(
+            0L, 0L, 0L, 4_000L, 0L, 0L, 0L, 10_000L, 0L, 10_000L
+        )
+        val m = VideoClipManager()
+        assertTrue(
+            m.restoreState(
+                fakeUri(), 10_000L, longArrayOf(0L, 4_000L, 4_000L, 10_000L),
+                selectedIndex = 0, trimStartMs = 0L, trimEndMs = 10_000L,
+                undoData = undoData, redoData = null
+            )
+        )
+        assertFalse(m.undo())
+        assertEquals(2, m.getSegments().size)
+    }
+
+    @Test
+    fun redoDeleteRejectsMismatchedSegmentIdentity() {
+        val redoData = longArrayOf(
+            0L, 0L, 0L, 3_000L, 0L, 0L, 0L, 10_000L, 0L, 10_000L
+        )
+        val m = VideoClipManager()
+        assertTrue(
+            m.restoreState(
+                fakeUri(), 10_000L, longArrayOf(0L, 4_000L, 4_000L, 10_000L),
+                selectedIndex = 0, trimStartMs = 0L, trimEndMs = 10_000L,
+                undoData = null, redoData = redoData
+            )
+        )
+        assertFalse(m.redo())
+        assertEquals(listOf(0L to 4_000L, 4_000L to 10_000L), times(m))
+    }
+
+    @Test
+    fun restoredUndoStackCapped() {
+        // 60 条 Split 动作恢复后只保留最近 50 条（编码上限同步）
+        val undoData = LongArray(60 * 10) { index ->
+            when (index % 10) {
+                0 -> 1L
+                2 -> 0L
+                3 -> 4_000L
+                4 -> 4_000L
+                5 -> 10_000L
+                else -> 0L
+            }
+        }
+        val m = VideoClipManager()
+        assertTrue(
+            m.restoreState(
+                fakeUri(), 10_000L, longArrayOf(0L, 4_000L, 4_000L, 10_000L),
+                selectedIndex = 0, trimStartMs = 0L, trimEndMs = 10_000L,
+                undoData = undoData, redoData = null
+            )
+        )
+        assertEquals(
+            VideoClipManager.MAX_UNDO_STEPS * 10, m.encodeUndoStack().size
+        )
+    }
 }

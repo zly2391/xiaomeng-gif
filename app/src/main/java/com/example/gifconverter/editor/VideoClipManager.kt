@@ -150,6 +150,8 @@ class VideoClipManager {
                 }
             }
         }
+        // 恢复的栈同样钳制上限，只保留最近的动作
+        while (result.size > MAX_UNDO_STEPS) result.removeFirst()
         return result
     }
 
@@ -295,6 +297,7 @@ class VideoClipManager {
     }
 
     private fun splitSegmentAt(index: Int, sourceMs: Long): Boolean {
+        if (segments.size >= MAX_SEGMENTS) return false
         if (index !in segments.indices) return false
         val segment = segments[index]
         if (sourceMs <= segment.startTime || sourceMs >= segment.endTime) return false
@@ -306,8 +309,7 @@ class VideoClipManager {
         segments.add(index, newSegment2)
         segments.add(index, newSegment1)
 
-        undoStack.add(UndoAction.Split(newSegment1, newSegment2, index))
-        redoStack.clear()
+        pushUndo(UndoAction.Split(newSegment1, newSegment2, index))
 
         selectedSegmentIndex = index
         return true
@@ -331,14 +333,13 @@ class VideoClipManager {
         selectedSegmentIndex = deletedPosition.coerceAtMost(segments.size - 1)
 
         updatePlayRangeAfterDelete()
-        undoStack.add(
+        pushUndo(
             UndoAction.Delete(
                 deletedSegment, deletedPosition,
                 oldTrimStart = oldTrimStart, oldTrimEnd = oldTrimEnd,
                 newTrimStart = videoStartTimeMs, newTrimEnd = videoEndTimeMs
             )
         )
-        redoStack.clear()
         return true
     }
     
@@ -381,8 +382,7 @@ class VideoClipManager {
             clip!!.trimRange = TimeRange(videoStartTimeMs, videoEndTimeMs)
         }
         
-        undoStack.add(UndoAction.Crop(oldStartTime, oldEndTime, videoStartTimeMs, videoEndTimeMs))
-        redoStack.clear()
+        pushUndo(UndoAction.Crop(oldStartTime, oldEndTime, videoStartTimeMs, videoEndTimeMs))
         
         return true
     }
@@ -412,7 +412,13 @@ class VideoClipManager {
         // 不越界崩溃、也不把坏动作塞进 redo 栈
         val applied = when (action) {
             is UndoAction.Delete -> {
-                if (action.position !in 0..segments.size ||
+                // 身份校验：被删片段不应已存在于插入点两侧，
+                // 否则是恢复的旧栈/错位动作，丢弃不重复插入
+                val alreadyPresent =
+                    segments.getOrNull(action.position)?.sameRangeAs(action.segment) == true ||
+                        segments.getOrNull(action.position - 1)
+                            ?.sameRangeAs(action.segment) == true
+                if (action.position !in 0..segments.size || alreadyPresent ||
                     !isValidRange(action.segment.startTime, action.segment.endTime)
                 ) {
                     false
@@ -424,8 +430,11 @@ class VideoClipManager {
                 }
             }
             is UndoAction.Split -> {
+                // 身份校验：当前位置两段必须正是当初分割出的两段
                 if (action.position !in segments.indices ||
                     action.position + 1 !in segments.indices ||
+                    !segments[action.position].sameRangeAs(action.segment1) ||
+                    !segments[action.position + 1].sameRangeAs(action.segment2) ||
                     !isValidRange(action.segment1.startTime, action.segment2.endTime)
                 ) {
                     false
@@ -441,7 +450,10 @@ class VideoClipManager {
                 }
             }
             is UndoAction.Crop -> {
-                if (!isValidRange(action.oldStartTime, action.oldEndTime)) {
+                if (videoStartTimeMs != action.newStartTime ||
+                    videoEndTimeMs != action.newEndTime ||
+                    !isValidRange(action.oldStartTime, action.oldEndTime)
+                ) {
                     false
                 } else {
                     applyTrimRange(action.oldStartTime, action.oldEndTime)
@@ -451,7 +463,7 @@ class VideoClipManager {
         }
         if (!applied) return false
         clampSelectedIndex()
-        redoStack.add(action)
+        pushRedo(action)
         return true
     }
 
@@ -460,7 +472,9 @@ class VideoClipManager {
 
         val applied = when (action) {
             is UndoAction.Delete -> {
-                if (action.position !in segments.indices) {
+                if (action.position !in segments.indices ||
+                    !segments[action.position].sameRangeAs(action.segment)
+                ) {
                     false
                 } else {
                     segments.removeAt(action.position)
@@ -470,6 +484,8 @@ class VideoClipManager {
             }
             is UndoAction.Split -> {
                 if (action.position !in segments.indices ||
+                    segments[action.position].startTime != action.segment1.startTime ||
+                    segments[action.position].endTime != action.segment2.endTime ||
                     !isValidRange(action.segment1.startTime, action.segment1.endTime) ||
                     !isValidRange(action.segment2.startTime, action.segment2.endTime)
                 ) {
@@ -483,7 +499,10 @@ class VideoClipManager {
                 }
             }
             is UndoAction.Crop -> {
-                if (!isValidRange(action.newStartTime, action.newEndTime)) {
+                if (videoStartTimeMs != action.oldStartTime ||
+                    videoEndTimeMs != action.oldEndTime ||
+                    !isValidRange(action.newStartTime, action.newEndTime)
+                ) {
                     false
                 } else {
                     applyTrimRange(action.newStartTime, action.newEndTime)
@@ -493,7 +512,7 @@ class VideoClipManager {
         }
         if (!applied) return false
         clampSelectedIndex()
-        undoStack.add(action)
+        pushUndo(action, clearRedo = false)
         return true
     }
 
@@ -516,13 +535,34 @@ class VideoClipManager {
         clip?.trimRange = TimeRange(start, end)
     }
 
-    private companion object {
-        const val ACTION_STRIDE = 10
-        const val ACTION_DELETE = 0L
-        const val ACTION_SPLIT = 1L
-        const val ACTION_CROP = 2L
-        const val MAX_SAVED_ACTIONS = 100
+    companion object {
+        /** 撤销/重做栈上限：超限丢最旧，避免长会话栈无限增长进 Bundle。 */
+        const val MAX_UNDO_STEPS = 50
+
+        /** 片段数上限：超限拒绝再分割（播放列表/转换多输入规模有界）。 */
+        const val MAX_SEGMENTS = 64
+
+        private const val ACTION_STRIDE = 10
+        private const val ACTION_DELETE = 0L
+        private const val ACTION_SPLIT = 1L
+        private const val ACTION_CROP = 2L
+        private const val MAX_SAVED_ACTIONS = MAX_UNDO_STEPS
     }
+
+    /** 入撤销栈并钳制上限（丢最旧）；新操作同时清空重做栈。 */
+    private fun pushUndo(action: UndoAction, clearRedo: Boolean = true) {
+        undoStack.add(action)
+        while (undoStack.size > MAX_UNDO_STEPS) undoStack.removeFirst()
+        if (clearRedo) redoStack.clear()
+    }
+
+    private fun pushRedo(action: UndoAction) {
+        redoStack.add(action)
+        while (redoStack.size > MAX_UNDO_STEPS) redoStack.removeFirst()
+    }
+
+    private fun VideoSegment.sameRangeAs(other: VideoSegment): Boolean =
+        startTime == other.startTime && endTime == other.endTime
 
     sealed class UndoAction {
         // Delete 同时记录删除前/后的 trimRange，undo/redo 时一并恢复（E-I6）
