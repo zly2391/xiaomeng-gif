@@ -126,7 +126,9 @@ object ConversionBudget {
             // 源尺寸未知时按 1:1 保守估算（只影响预算判定，不影响实际输出）
             return outputWidth
         }
-        val height = (outputWidth.toLong() * visibleHeight / visibleWidth).toInt()
+        val height = kotlin.math.round(
+            outputWidth.toDouble() * visibleHeight / visibleWidth
+        ).toInt()
         return (height and 1.inv()).coerceAtLeast(2)
     }
 }
