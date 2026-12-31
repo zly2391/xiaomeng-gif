@@ -36,17 +36,19 @@ class TimelineView @JvmOverloads constructor(
     private var videoUri: Uri? = null
     private var videoDurationMs: Long = 0L
 
-    private var pixelsPerMs = DEFAULT_PIXELS_PER_MS
+    // 触摸状态机：手势状态/阈值/位置与缩放数学全在纯逻辑层，
+    // 本 View 只做 MotionEvent 翻译、意图执行与绘制（阶段5）
+    private val touchMachine = TimelineTouchStateMachine(
+        longPressSlopPx = 10f,
+        dragMovedThresholdPx = 3f
+    )
+
+    private val pixelsPerMs: Float get() = touchMachine.pixelsPerMs
 
     /** 当前时间线缩放（像素/毫秒），供 scrubbing 容差计算。 */
     val currentPixelsPerMs: Float get() = pixelsPerMs
-    private val minPixelsPerMs = 0.005f
-    private val maxPixelsPerMs = 2.0f
     private val playheadWidth = 3f
     private val playheadHandleSize = 20f
-
-    private var lastTouchDistance = 0f
-    private var isPinching = false
 
     private val backgroundPaint = Paint().apply {
         color = 0xFF1A1A1A.toInt()
@@ -104,36 +106,18 @@ class TimelineView @JvmOverloads constructor(
     // 预分配RectF对象，避免在onDraw中重复创建（性能优化）
     private val segmentRectF = RectF()
 
-    private var currentPositionMs: Float = 0f
-    private var isDraggingTimeline = false
-    private var draggingMoved = false
-    private var lastTouchX = 0f
-    private var lastTouchPositionMs = 0f
+    private val currentPositionMs: Float get() = touchMachine.currentPositionMs
+    private val isDraggingTimeline: Boolean get() = touchMachine.isDragging
+    private val draggingMoved: Boolean get() = touchMachine.draggingMoved
     private val playheadRect = RectF()
-    
-    // 上次已上报的拖动位置（毫秒取整）：位置没变不重复上报，
-    // 频繁 seek 的合并交给 ExoPlayer scrubbing mode，不再本地防抖
-    private var lastEmittedDragMs = Long.MIN_VALUE
 
     private val segments = mutableListOf<VideoSegment>()
     private var selectedSegmentId: Long = -1
     
-    // 长按检测相关
+    // 长按计时仍在 View（Handler），到期通知状态机判定是否仍待定
     private val handler = Handler(Looper.getMainLooper())
-    private var pendingLongPressSegment: VideoSegment? = null
-    private var isLongPressDetected = false
-    private val longPressTimeoutMs = 300L
-    private var longPressInitialX = 0f
-    private var longPressInitialY = 0f
-    private val longPressSlop = 10f
-    
     private val longPressRunnable = Runnable {
-        pendingLongPressSegment?.let { segment ->
-            isLongPressDetected = true
-            selectedSegmentId = segment.id
-            invalidate()
-            listener?.onSegmentClick(segment)
-        }
+        executeIntents(touchMachine.onLongPressFired())
     }
 
     // 缩略图加载/解码/缓存：独立 ThumbnailLoader，本 View 只持有引用绘制
@@ -185,6 +169,10 @@ class TimelineView @JvmOverloads constructor(
     // 吸附阈值用像素制：按当前缩放换算成毫秒，各缩放档手感一致
     private val snapThresholdPx = 24f * resources.displayMetrics.density
 
+    init {
+        touchMachine.snapper = { snapToSegmentBoundary(it) }
+    }
+
     // 片段按顺序拼接后的总时长（缓存，setSegments 时重算）
     private val compositionDurationMs: Long
         get() = cachedCompositionDurationMs.takeIf { it > 0L } ?: videoDurationMs
@@ -198,6 +186,7 @@ class TimelineView @JvmOverloads constructor(
             segments.map { SegmentSpan(it.startTime, it.endTime) }
         )
         cachedCompositionDurationMs = segmentPrefix.lastOrNull() ?: 0L
+        touchMachine.compositionDurationMs = compositionDurationMs
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -395,178 +384,88 @@ class TimelineView @JvmOverloads constructor(
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        when (event.action and MotionEvent.ACTION_MASK) {
-            MotionEvent.ACTION_DOWN -> {
-                if (!isPinching) {
-                    val clickedSegment = findSegmentAtPosition(event.x, event.y)
-                    if (clickedSegment != null) {
-                        // 开始长按检测
-                        pendingLongPressSegment = clickedSegment
-                        longPressInitialX = event.x
-                        longPressInitialY = event.y
-                        isLongPressDetected = false
-                        handler.postDelayed(longPressRunnable, longPressTimeoutMs)
-                        return true
-                    }
-
-                    if (event.x >= 0 && event.x < width) {
-                        isDraggingTimeline = true
-                        draggingMoved = false
-                        lastTouchX = event.x
-                        lastTouchPositionMs = currentPositionMs
-                        parent.requestDisallowInterceptTouchEvent(true)
-                        lastEmittedDragMs = Long.MIN_VALUE
-                        listener?.onDraggingStart()
-                        return true
-                    }
-                }
-            }
-
-            MotionEvent.ACTION_POINTER_DOWN -> {
-                if (event.pointerCount == 2) {
-                    isPinching = true
-                    isDraggingTimeline = false
-                    cancelPendingLongPress()
-                    listener?.onDraggingEnd()
-                    lastTouchDistance = getTouchDistance(event)
-                }
-            }
-
-            MotionEvent.ACTION_MOVE -> {
-                // 检查是否移动超过了长按判定距离
-                if (pendingLongPressSegment != null && !isLongPressDetected) {
-                    val dx = event.x - longPressInitialX
-                    val dy = event.y - longPressInitialY
-                    if (abs(dx) > longPressSlop || abs(dy) > longPressSlop) {
-                        cancelPendingLongPress()
-                        // 取消长按后，切换到拖动模式
-                        isDraggingTimeline = true
-                        lastTouchX = event.x
-                        lastTouchPositionMs = currentPositionMs
-                        parent.requestDisallowInterceptTouchEvent(true)
-                        lastEmittedDragMs = Long.MIN_VALUE
-                        listener?.onDraggingStart()
-                    }
-                }
-                
-                if (isDraggingTimeline) {
-                    // 记录是否真的拖动过，用于区分“轻点定位”和“拖动滚动”
-                    if (abs(event.x - lastTouchX) > 3f) {
-                        draggingMoved = true
-                    }
-                    val deltaX = event.x - lastTouchX
-                    var targetMs = (lastTouchPositionMs - deltaX / pixelsPerMs).toLong()
-                        .coerceIn(0L, compositionDurationMs)
-                    
-                    targetMs = snapToSegmentBoundary(targetMs)
-                    
-                    currentPositionMs = targetMs.toFloat()
-
-                    // 每次移动直接上报（官方 scrubbing 用法：移动中频繁 seekTo，
-                    // 播放器内部合并过时 seek）；仅位置毫秒未变时跳过
-                    if (targetMs != lastEmittedDragMs) {
-                        lastEmittedDragMs = targetMs
-                        listener?.onTimelineScroll(currentPositionMs)
-                    }
-                    invalidate()
-                    return true
-                }
-
-                if (isPinching && event.pointerCount == 2) {
-                    val currentDistance = getTouchDistance(event)
-                    // 指距为 0/非有限（双指重合）时保持缩放并等待重锚，
-                    // 避免 Infinity/NaN 污染 pixelsPerMs 使时间线报废
-                    pixelsPerMs = scaledPixelsPerMs(
-                        pixelsPerMs, lastTouchDistance, currentDistance,
-                        minPixelsPerMs, maxPixelsPerMs
-                    )
-                    if (currentDistance.isFinite() && currentDistance > 0f) {
-                        lastTouchDistance = currentDistance
-                    }
-                    invalidate()
-                    return true
-                }
-            }
-
+        val intents = when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> touchMachine.onDown(
+                x = event.x,
+                y = event.y,
+                hitSegmentId = findSegmentAtPosition(event.x, event.y)?.id,
+                withinWidth = event.x >= 0 && event.x < width
+            )
+            MotionEvent.ACTION_POINTER_DOWN -> touchMachine.onPointerDown(
+                pointerCount = event.pointerCount,
+                distancePx = if (event.pointerCount >= 2) getTouchDistance(event) else 0f
+            )
+            MotionEvent.ACTION_MOVE -> touchMachine.onMove(
+                x = event.x,
+                y = event.y,
+                pointerCount = event.pointerCount,
+                pinchDistancePx = if (event.pointerCount >= 2) getTouchDistance(event) else 0f
+            )
             MotionEvent.ACTION_POINTER_UP -> {
-                // pointerCount 含正在抬起的手指，须按剩余手指判定捏合是否结束
-                // （旧写法 pointerCount < 2 永假，换档不触发、剩余手指变死指）
+                // pointerCount 含正在抬起的手指；剩余恰一指时传其 x 供接续重锚
                 val remaining = remainingPointerCountAfterUp(event.pointerCount)
-                if (isPinching && remaining < 2) {
-                    isPinching = false
-                    lastTouchDistance = 0f
-                    // 缩放跨档才重载缩略图（同档命中缓存不重解，跨档旧档保留缓存）
+                val remainingX = if (remaining == 1) {
+                    val remainingIndex = (0 until event.pointerCount)
+                        .firstOrNull { it != event.actionIndex } ?: 0
+                    event.getX(remainingIndex)
+                } else {
+                    null
+                }
+                touchMachine.onPointerUp(event.pointerCount, remainingX)
+            }
+            MotionEvent.ACTION_UP -> touchMachine.onUp(event.x, width.toFloat())
+            MotionEvent.ACTION_CANCEL -> touchMachine.onCancel()
+            else -> return super.onTouchEvent(event)
+        }
+        if (intents.isEmpty() &&
+            touchMachine.state == TimelineTouchStateMachine.State.IDLE
+        ) {
+            return super.onTouchEvent(event)
+        }
+        executeIntents(intents)
+        return true
+    }
+
+    /** 执行状态机意图：回调、长按计时、拦截开关、缩略图换档、重绘。 */
+    private fun executeIntents(intents: List<TimelineTouchStateMachine.Intent>) {
+        for (intent in intents) {
+            when (intent) {
+                TimelineTouchStateMachine.Intent.ScheduleLongPress ->
+                    handler.postDelayed(
+                        longPressRunnable,
+                        TimelineTouchStateMachine.LONG_PRESS_TIMEOUT_MS
+                    )
+                TimelineTouchStateMachine.Intent.CancelLongPress ->
+                    handler.removeCallbacks(longPressRunnable)
+                is TimelineTouchStateMachine.Intent.LongPressSegment -> {
+                    selectedSegmentId = intent.segmentId
+                    segments.firstOrNull { it.id == intent.segmentId }?.let {
+                        listener?.onSegmentClick(it)
+                    }
+                }
+                TimelineTouchStateMachine.Intent.DragStart -> listener?.onDraggingStart()
+                TimelineTouchStateMachine.Intent.DragEnd -> listener?.onDraggingEnd()
+                is TimelineTouchStateMachine.Intent.ScrollTo ->
+                    listener?.onTimelineScroll(intent.positionMs)
+                is TimelineTouchStateMachine.Intent.SegmentTap ->
+                    segments.firstOrNull { it.id == intent.segmentId }?.let {
+                        listener?.onSegmentClick(it)
+                    }
+                is TimelineTouchStateMachine.Intent.EmptyTap ->
+                    listener?.onEmptyAreaClick(intent.positionMs)
+                TimelineTouchStateMachine.Intent.PinchEnded -> {
+                    // 缩放跨档才重载缩略图（同档命中缓存不重解）
                     if (currentIntervalMs() != thumbnailLoader.currentTierIntervalMs) {
                         loadThumbnails()
                     }
-                    if (remaining == 1) {
-                        // 剩余手指无缝接续拖动：以当前播放头位置重锚，不跳位
-                        val remainingIndex = (0 until event.pointerCount)
-                            .firstOrNull { it != event.actionIndex } ?: 0
-                        isDraggingTimeline = true
-                        draggingMoved = true
-                        lastTouchX = event.getX(remainingIndex)
-                        lastTouchPositionMs = currentPositionMs
-                        lastEmittedDragMs = currentPositionMs.toLong()
-                        parent.requestDisallowInterceptTouchEvent(true)
-                        listener?.onDraggingStart()
-                    }
-                    return true
                 }
-                if (isPinching) {
-                    // 三指以上松开一指仍在捏合：指距基准作废，下个 MOVE 重锚
-                    lastTouchDistance = 0f
-                }
-            }
-
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                // 先取走长按状态：轻点（未触发长按）也要能选中片段
-                val clickedSegment = pendingLongPressSegment
-                val wasLongPress = isLongPressDetected
-                cancelPendingLongPress()
-                isLongPressDetected = false
-
-                if (!isDraggingTimeline && clickedSegment != null && !wasLongPress &&
-                    event.action == MotionEvent.ACTION_UP
-                ) {
-                    // 轻点片段：定位到点击位置并回调选中
-                    val tapMs = (currentPositionMs + (event.x - width / 2) / pixelsPerMs)
-                        .coerceIn(0f, compositionDurationMs.toFloat())
-                    currentPositionMs = tapMs
-                    invalidate()
-                    listener?.onTimelineScroll(tapMs)
-                    listener?.onSegmentClick(clickedSegment)
-                } else if (isDraggingTimeline) {
-                    if (!draggingMoved) {
-                        // 空白区域轻点：定位到点击位置
-                        val tapMs = (currentPositionMs + (event.x - width / 2) / pixelsPerMs)
-                            .coerceIn(0f, compositionDurationMs.toFloat())
-                        currentPositionMs = tapMs
-                        invalidate()
-                        listener?.onTimelineScroll(tapMs)
-                        listener?.onEmptyAreaClick(tapMs)
-                    }
-                    listener?.onDraggingEnd()
-                }
-                if (isPinching && currentIntervalMs() != thumbnailLoader.currentTierIntervalMs) {
-                    loadThumbnails()
-                }
-                isDraggingTimeline = false
-                isPinching = false
-                lastTouchDistance = 0f
-                draggingMoved = false
-                parent.requestDisallowInterceptTouchEvent(false)
-                return true
+                is TimelineTouchStateMachine.Intent.DisallowIntercept ->
+                    parent?.requestDisallowInterceptTouchEvent(intent.disallow)
+                TimelineTouchStateMachine.Intent.Invalidate -> invalidate()
             }
         }
-        return super.onTouchEvent(event)
     }
-    
-    private fun cancelPendingLongPress() {
-        handler.removeCallbacks(longPressRunnable)
-        pendingLongPressSegment = null
-    }
-    
+
     private fun snapToSegmentBoundary(positionMs: Long): Long {
         var best = positionMs
         val thresholdMs = (snapThresholdPx / pixelsPerMs).toLong().coerceAtLeast(1L)
@@ -645,7 +544,8 @@ class TimelineView @JvmOverloads constructor(
         }
         videoUri = uri
         videoDurationMs = durationMs
-        currentPositionMs = initialPositionMs.toFloat()
+        touchMachine.setPositionMs(initialPositionMs.toFloat())
+        touchMachine.compositionDurationMs = compositionDurationMs
         lastDrawnPositionMs = Float.NaN
         loadThumbnails(initialCenterSourceMs)
         invalidate()
@@ -653,8 +553,7 @@ class TimelineView @JvmOverloads constructor(
 
     /** 恢复缩放（旋转后）：钳制到合法范围，跨档触发缩略图档位切换。 */
     fun setPixelsPerMs(value: Float) {
-        if (!value.isFinite() || value <= 0f) return
-        pixelsPerMs = value.coerceIn(minPixelsPerMs, maxPixelsPerMs)
+        if (!touchMachine.setPixelsPerMs(value)) return
         if (videoUri != null && currentIntervalMs() != thumbnailLoader.currentTierIntervalMs) {
             loadThumbnails()
         }
@@ -708,7 +607,7 @@ class TimelineView @JvmOverloads constructor(
      * 显式定位（拖动结束/步进/暂停等）传 force=true 立即重绘。
      */
     fun setCurrentPosition(positionMs: Long, forceRedraw: Boolean = false) {
-        currentPositionMs = positionMs.toFloat()
+        touchMachine.setPositionMs(positionMs.toFloat())
         // 进入缓存淘汰后的无图远区时补解（判定在 ThumbnailLoader）
         if (segments.isNotEmpty()) {
             thumbnailLoader.maybeRefill(compositionToSourceMs(positionMs))
@@ -743,6 +642,7 @@ class TimelineView @JvmOverloads constructor(
         super.onDetachedFromWindow()
         thumbnailLoader.detach()
         handler.removeCallbacks(longPressRunnable)
+        touchMachine.reset()
     }
 
 }
