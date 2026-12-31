@@ -43,13 +43,14 @@
 | 视频处理 | FFmpeg 9.1 精简版 + libzimg 3.0.6 (arm64-v8a) |
 | GIF 编码 | Gifski 1.34.0 (arm64-v8a) |
 | 架构 | 模块化 (Activity / 自定义 View / 工具类分离) |
-| CI / 测试 | GitHub Actions（assembleDebug + assembleRelease 验证 + 316 个 JVM 单元测试；lint error 拦截 CI，当前 0 error） |
+| CI / 测试 | GitHub Actions（assembleDebug + assembleRelease 验证 + 328 个 JVM 单元测试；lint error 拦截 CI，当前 0 error） |
 
 ## 项目结构
 
 ```
 app/src/main/java/com/example/gifconverter/  # 源码包名（内部），应用包名 applicationId 为 com.zly2391.xiaomenggif
 ├── MainActivity.kt          # 主界面（选择视频、转换入口）
+├── MainDialogs.kt / MainSelectionState.kt  # 选片对话框与选片快照
 ├── SettingsActivity.kt      # 参数设置界面
 ├── BinaryManager.kt         # 二进制文件管理（FFmpeg/Gifski 提取）
 ├── Logger.kt / CrashHandler.kt / MyApplication.kt
@@ -60,7 +61,13 @@ app/src/main/java/com/example/gifconverter/  # 源码包名（内部），应用
 │   └── SettingsParams.kt     # 29 参数表与预设
 ├── converter/
 │   ├── VideoConverter.kt    # 转换流程编排
+│   ├── ConversionHolder.kt  # application 作用域转换持有者
 │   └── SettingsManager.kt   # 设置持久化
+├── export/
+│   └── GifExporter.kt       # 导出落盘（相册/自定义目录/应用目录）
+├── estimator/
+│   ├── SampleEstimator.kt / RoughEstimator.kt  # 抽样规划与粗估公式
+│   └── SampleEstimateController.kt             # 预估编排
 ├── editor/
 │   ├── VideoEditorActivity.kt   # 视频剪辑界面
 │   ├── TimelineView.kt          # 时间线自定义 View
@@ -68,7 +75,9 @@ app/src/main/java/com/example/gifconverter/  # 源码包名（内部），应用
 │   ├── CropActivity.kt / CropView.kt  # 裁剪功能
 │   └── Clip.kt / VideoSegment.kt
 └── processor/
-    └── MediaProcessor.kt    # FFmpeg/Gifski 命令构建与执行
+    ├── MediaProcessor.kt    # 转换编排（校验→探测→命令→管道→落盘）
+    ├── FfmpegCommandBuilder.kt / ProcessRunner.kt
+    ├── GifOutputCommitter.kt / SourceProbe.kt / ConversionBudget.kt
 ```
 
 ## 构建说明
@@ -89,7 +98,7 @@ app/src/main/java/com/example/gifconverter/  # 源码包名（内部），应用
 # Release 构建（有 keystore.properties 时用正式签名，否则回退 debug 签名）
 ./gradlew.bat assembleRelease
 
-# 单元测试（316 个 JVM 单元测试）
+# 单元测试（328 个 JVM 单元测试）
 ./gradlew.bat testDebugUnitTest
 
 # 代码规范检查（lint error 拦截 CI，当前 0 error）
@@ -181,6 +190,7 @@ FFmpeg is a trademark of Fabrice Bellard.
 - 分阶段重构阶段4（设置页）：29 个参数改表驱动绑定（范围/步长/格式化/校验单源，SettingsActivity 2053→935 行），滑杆非触摸调整即时进配置，速度/渐变修复补数字输入；持久化模型统一待保存（导出目录点保存才落盘、选择器取消回滚、套预设不打回导出开关、保存 commit 查结果、保存前真校验导出目录）；重置加确认且只清参数不清导出目录授权；prefs 异类型值安全读取不再崩溃；预设高亮+未覆盖项说明、未保存离开确认；设置页无障碍（labelFor/contentDescription、触摸目标 48dp）与浅色对比度达 AA（品牌红/青文字与按钮加深近似色、hint/Spinner 语义色）；单测 246→269
 - 分阶段重构阶段5（触摸状态机）：TimelineView/CropView 触摸抽为纯状态机（TimelineTouchStateMachine/CropTouchStateMachine，View 只做事件翻译与绘制）；修触摸三串扰（第二指仅拖动中结束拖动、CANCEL 不再轻点定位、长按后可转拖动）与裁剪多指跳变（pointerId 跟踪、剩余手指重锚接续）；onDraw 分配清理（参考缩略图缓存、aspect-fill/合成定位 holder 复用）；时间线/裁剪裸像素改 dp/sp（刻度字号 12sp、轨道与描边按 dp）；自定义 View 无障碍（可聚焦、状态描述、performClick）与进度/预估 liveRegion 播报；单测 269→314
 - 分阶段重构阶段6上半（收尾清扫第一批）：死代码清理（Clip 只留 trimRange、VideoSegment.isSelected、splitVideo/cropToSelectedSegment/clearHistory 及连带 Crop 撤销动作、Logger 未用方法、AppException.NetworkException、VideoConverter 死临时目录，另 grep 全仓零引用方法一并删）；pendingCrop 旁路整套删除（裁剪只认编辑页确认回传，旧 prefs 残留键启动清理）；空/非法片段在命令构造层明确抛 IllegalArgumentException；Logger 旧 .bak 按日期清理、轮转查返回值失败停轮转、写队列有界丢弃计数；CrashHandler 防重入/init 幂等、崩溃日志改落内部存储、日志统一走 Logger（裁剪页/缩略图不再直用 Log）；MyApplication 独立文件；许可页 Material 版本修正 1.14.0 且 URL 可点；单测 314→316
+- 分阶段重构阶段6下半（收尾清扫第二批，小问题销账清零或书面接受）：MainActivity 拆分（ConversionHolder 迁 converter/、导出迁 export/GifExporter、粗估与抽样编排迁 estimator/、选片快照与对话框独立文件，主文件 1829→约 940 行）；导出残件清理与字节校验（MediaStore pending/SAF 文档/目录暂存 rename，失败不留半截）、成功弹窗显示保存位置；Uri 授权只保留当前选片/目录（GET_CONTENT 不再强取持久化授权）；抽样缓存键加源文件大小+mtime 指纹；错误模型收敛为单一 AppException 层级+ConversionResult，release 失败日志带脱敏 stderr 尾部；裁剪 x/y 钳制、捕获帧率慢动作误判、恢复片段上限、文字块高上限自动缩字号且字号严格按比例；起止/时长全程毫秒（不再整秒截断）、编辑器回传参数入口清洗、选片校验 MIME/可读/时长；API≤28 存储权限等结果再转换、被拒明示回退应用目录；抽样中禁进设置且完成重算键防过期、取消中断阻塞复制并清半截、设置防连点 singleTop、转换/抽样中返回确认、主线程清理移 IO；重复探测合并为一次 SourceProbe；管道去逐块 flush；BinaryManager ELF machine 预检；粗估明确标注未计滤镜/文字影响；主界面显示已选视频时长/分辨率/片段数、删无实现拖放文案、常亮仅转换/抽样/播放期间；单测 316→328。接受不修（书面）：API 23–26 缩略图全分辨率解码（平台无缩放帧 API，OOM 跳帧不崩）、SAR 变形像素（需真机样本）、硬编码中文不入 strings（中文单语应用）、内部包名不改、lint warning 不设 baseline（error 拦截保持）
 - 修复文字对话框色板选中白色时白填充+白描边在白底上整圈看不见：未选中统一中性灰描边，选中加粗描边按色块明度取黑/白，浅色与深色底都可见
 
 ### v1.0.1 (2026-12-31)

@@ -275,7 +275,7 @@ fun handleException(context: Context, exception: AppException) {
 }
 ```
 
-**位置**: `app/src/main/java/com/example/gifconverter/exception/AppException.kt`（阶段6 已删零构造点的 `NetworkException`；错误模型三套并存的收敛留阶段6下半）
+**位置**: `app/src/main/java/com/example/gifconverter/exception/AppException.kt`（阶段6 已删零构造点的 `NetworkException`；阶段6下半错误模型收敛为单一 AppException 层级，VideoConverter.ConversionException 继承之并携带阶段，对外结果统一 ConversionResult）
 
 ## 8. 性能优化
 
