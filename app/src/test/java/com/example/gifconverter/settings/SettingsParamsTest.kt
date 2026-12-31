@@ -60,9 +60,14 @@ class SettingsParamsTest {
         for (spec in specs) {
             assertEquals(spec.key, spec.min, spec.align(spec.min - 1000f), 0.0001f)
             assertEquals(spec.key, spec.max, spec.align(spec.max + 1000f), 0.0001f)
+            // 非有限值一律回退默认值（sanitized 旧口径），不钳到端点
             assertEquals(spec.key, spec.defaultValue, spec.align(Float.NaN), 0.0001f)
-            assertEquals(spec.key, spec.max, spec.align(Float.POSITIVE_INFINITY), 0.0001f)
-            assertEquals(spec.key, spec.min, spec.align(Float.NEGATIVE_INFINITY), 0.0001f)
+            assertEquals(
+                spec.key, spec.defaultValue, spec.align(Float.POSITIVE_INFINITY), 0.0001f
+            )
+            assertEquals(
+                spec.key, spec.defaultValue, spec.align(Float.NEGATIVE_INFINITY), 0.0001f
+            )
         }
     }
 
