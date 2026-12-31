@@ -106,7 +106,13 @@ object SampleEstimator {
 
     /** 生效帧率：autoFps 时按源帧率整除选取（与转换入口一致），否则用设置帧率 */
     fun effectiveFps(config: AppConfig.FFmpegConfig, sourceFps: Float?): Int =
-        if (config.autoFpsFromSource) AppConfig.divisorFps(sourceFps) else config.fps
+        if (config.autoFpsFromSource) {
+            AppConfig.divisorFps(sourceFps)
+        } else {
+            // 与转换入口一致：手动帧率封顶源帧率，预估帧数不虚高
+            com.example.gifconverter.processor.ConversionBudget
+                .cappedFps(config.fps, sourceFps)
+        }
 
     /**
      * 逐片段帧数求和（阶段2 口径统一）：每片段独立按 fps 抽帧取整，

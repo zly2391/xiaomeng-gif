@@ -1446,7 +1446,8 @@ internal fun estimateGifSizeBlocking(
         AppConfig.FFmpegConfig.AspectRatio.RATIO_3_4 -> 3f / 4f
     }
     val outHeight = (outWidth / ratio).toInt().coerceAtLeast(1)
-    val sourceFps = if (ffmpegConfig.autoFpsFromSource) readSourceFps(context, logger, uri) else null
+    // 手动帧率也要封顶源帧率（与转换入口一致），故无条件读源帧率
+    val sourceFps = readSourceFps(context, logger, uri)
     val effectiveFps = SampleEstimator.effectiveFps(ffmpegConfig, sourceFps)
     val frameCount = SampleEstimator.frameCount(durationMs, effectiveFps)
     return SampleEstimator.roughEstimateBytes(outWidth, outHeight, frameCount, gifskiConfig)

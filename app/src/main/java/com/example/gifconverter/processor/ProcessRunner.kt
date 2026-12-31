@@ -138,18 +138,6 @@ class ProcessRunner(
                 throw CancellationException("转换已取消")
             }
             val now = System.nanoTime()
-            // 只在 ffmpeg 存活期判停滞：ffmpeg 结束后 gifski 收尾编码
-            // 可能长时间无输出，此时靠总超时兜底，避免误杀正常长转换
-            if (ffmpegExit == null && stallTimeoutMs != Long.MAX_VALUE &&
-                now - lastActivityNanos() >
-                TimeUnit.MILLISECONDS.toNanos(stallTimeoutMs)
-            ) {
-                destroyAllAndWait(listOf(ffmpegProcess, gifskiProcess))
-                throw VideoConverter.ConversionException(
-                    "转换长时间无进展（${stallTimeoutMs / 1000}秒无数据），已终止",
-                    ConversionStage.GIF_GENERATION
-                )
-            }
             if (now >= deadlineNanos) {
                 destroyAllAndWait(listOf(ffmpegProcess, gifskiProcess))
                 throw VideoConverter.ConversionException(
@@ -184,6 +172,19 @@ class ProcessRunner(
             }
             if (ffmpegExit != null && gifskiExit != null) {
                 break
+            }
+
+            // 只在 ffmpeg 存活期判停滞：ffmpeg 结束后 gifski 收尾编码
+            // 可能长时间无输出，此时靠总超时兜底，避免误杀正常长转换
+            if (ffmpegExit == null && stallTimeoutMs != Long.MAX_VALUE &&
+                now - lastActivityNanos() >
+                TimeUnit.MILLISECONDS.toNanos(stallTimeoutMs)
+            ) {
+                destroyAllAndWait(listOf(ffmpegProcess, gifskiProcess))
+                throw VideoConverter.ConversionException(
+                    "转换长时间无进展（${stallTimeoutMs / 1000}秒无数据），已终止",
+                    ConversionStage.GIF_GENERATION
+                )
             }
 
             val survivorDeadline = survivorDeadlineNanos

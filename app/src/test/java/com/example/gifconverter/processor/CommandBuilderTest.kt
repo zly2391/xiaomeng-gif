@@ -39,8 +39,8 @@ class CommandBuilderTest {
                 "-progress", "pipe:2", "-nostats",
                 "-filter_threads", "4", "-filter_complex_threads", "4",
                 "-ss", "1.000", "-t", "5.000",
-                "-i", input,
-                "-filter_complex", "[0:v]${defaultBaseGraph()}[vout]",
+                "-threads", "4", "-i", input,
+                "-filter_complex", "[0:V]${defaultBaseGraph()}[vout]",
                 "-map", "[vout]",
                 "-an", "-threads", "4", "-f", "yuv4mpegpipe", "-"
             ),
@@ -59,9 +59,9 @@ class CommandBuilderTest {
         assertEquals("8", command[command.indexOf("-filter_threads") + 1])
         assertEquals("8", command[command.indexOf("-filter_complex_threads") + 1])
         assertEquals("8", command[command.indexOf("-threads") + 1])
-        // 阶段2：单片段也走 filter_complex 显式 [0:v]，与多片段流选择统一
+        // 阶段2：单片段也走 filter_complex 显式 [0:V]，与多片段流选择统一
         val graph = command[command.indexOf("-filter_complex") + 1]
-        assertTrue(graph.startsWith("[0:v]fps=24:round=near,"))
+        assertTrue(graph.startsWith("[0:V]fps=24:round=near,"))
         assertTrue(graph.contains("zscale=w=640:"))
     }
 
@@ -95,8 +95,8 @@ class CommandBuilderTest {
         )
         // 阶段2 多输入：每片段独立 -ss/-t 输入，空隙零解码，不再 trim
         val expectedGraph =
-            "[0:v]setpts=PTS-STARTPTS,fps=15:round=near[v0];" +
-                "[1:v]setpts=PTS-STARTPTS,fps=15:round=near[v1];" +
+            "[0:V]setpts=PTS-STARTPTS,fps=15:round=near[v0];" +
+                "[1:V]setpts=PTS-STARTPTS,fps=15:round=near[v1];" +
                 "[v0][v1]concat=n=2:v=1:a=0[cat];" +
                 "[cat]zscale=w=480:h=-2:filter=spline36:dither=none:rangein=input:range=input," +
                 "setsar=1:1,gradfun=1.20:10[vout]"
@@ -105,8 +105,8 @@ class CommandBuilderTest {
                 ffmpeg, "-nostdin", "-y",
                 "-progress", "pipe:2", "-nostats",
                 "-filter_threads", "4", "-filter_complex_threads", "4",
-                "-ss", "10.000", "-t", "5.000", "-i", input,
-                "-ss", "20.000", "-t", "3.000", "-i", input,
+                "-ss", "10.000", "-t", "5.000", "-threads", "2", "-i", input,
+                "-ss", "20.000", "-t", "3.000", "-threads", "2", "-i", input,
                 "-filter_complex", expectedGraph,
                 "-map", "[vout]",
                 "-an", "-threads", "4", "-f", "yuv4mpegpipe", "-"
@@ -135,9 +135,9 @@ class CommandBuilderTest {
             seekArgs
         )
         val graph = command[command.indexOf("-filter_complex") + 1]
-        assertTrue(graph.contains("[0:v]setpts=PTS-STARTPTS,fps=10:round=near[v0];"))
-        assertTrue(graph.contains("[1:v]setpts=PTS-STARTPTS,fps=10:round=near[v1];"))
-        assertTrue(graph.contains("[2:v]setpts=PTS-STARTPTS,fps=10:round=near[v2];"))
+        assertTrue(graph.contains("[0:V]setpts=PTS-STARTPTS,fps=10:round=near[v0];"))
+        assertTrue(graph.contains("[1:V]setpts=PTS-STARTPTS,fps=10:round=near[v1];"))
+        assertTrue(graph.contains("[2:V]setpts=PTS-STARTPTS,fps=10:round=near[v2];"))
         assertFalse(graph.contains("trim="))
         assertTrue(graph.contains("[v0][v1][v2]concat=n=3:v=1:a=0[cat];"))
         // concat 后尾部滤镜不再重复 fps（每片段已抽帧）
@@ -156,7 +156,7 @@ class CommandBuilderTest {
             AppConfig.FFmpegConfig(), outputWidth = 480,
             textOverlay = text, textPngPath = "/data/cache/text.png"
         )
-        val expectedGraph = "[0:v]${defaultBaseGraph()}[base];" +
+        val expectedGraph = "[0:V]${defaultBaseGraph()}[base];" +
             "[base][1:v]overlay=x='(main_w-overlay_w)*0.5000'" +
             ":y='(main_h-overlay_h)*0.9200':eof_action=repeat[vout]"
         assertEquals(
@@ -165,7 +165,7 @@ class CommandBuilderTest {
                 "-progress", "pipe:2", "-nostats",
                 "-filter_threads", "4", "-filter_complex_threads", "4",
                 "-ss", "0.000", "-t", "4.000",
-                "-i", input, "-i", "/data/cache/text.png",
+                "-threads", "4", "-i", input, "-i", "/data/cache/text.png",
                 "-filter_complex", expectedGraph,
                 "-map", "[vout]",
                 "-an", "-threads", "4", "-f", "yuv4mpegpipe", "-"
@@ -488,7 +488,7 @@ class CommandBuilderTest {
             outputWidth = 240
         )
         val vf = ffmpegCommand[ffmpegCommand.indexOf("-filter_complex") + 1]
-        assertTrue(vf.startsWith("[0:v]fps=10:round=near,"))
+        assertTrue(vf.startsWith("[0:V]fps=10:round=near,"))
         assertTrue(vf.contains("zscale=w=240:h=-2:filter=bilinear:dither=none:"))
         assertEquals(
             listOf(
@@ -536,7 +536,7 @@ class CommandBuilderTest {
             outputWidth = 720
         )
         val vf = ffmpegCommand[ffmpegCommand.indexOf("-filter_complex") + 1]
-        assertTrue(vf.startsWith("[0:v]fps=24:round=near,"))
+        assertTrue(vf.startsWith("[0:V]fps=24:round=near,"))
         assertTrue(vf.contains("zscale=w=720:h=-2:filter=spline36:dither=ordered:"))
         assertEquals("24", gifskiCommand[gifskiCommand.indexOf("--fps") + 1])
         assertEquals("720", gifskiCommand[gifskiCommand.indexOf("--width") + 1])
@@ -562,7 +562,7 @@ class CommandBuilderTest {
         )
         val vf = ffmpegCommand[ffmpegCommand.indexOf("-filter_complex") + 1]
         assertEquals(
-            "[0:v]fps=24:round=near," +
+            "[0:V]fps=24:round=near," +
                 "zscale=w=640:h=-2:filter=spline36:dither=error_diffusion" +
                 ":rangein=input:range=input,setsar=1:1,gradfun=1.20:10[vout]",
             vf
@@ -672,7 +672,7 @@ class CommandBuilderTest {
         // 超上限回退单输入 trim/concat 保底通路
         assertEquals(1, command.count { it == "-i" })
         val graph = command[command.indexOf("-filter_complex") + 1]
-        assertTrue(graph.contains("[0:v]trim=start=0.000:end=2.000"))
+        assertTrue(graph.contains("[0:V]trim=start=0.000:end=2.000"))
         assertTrue(graph.contains("concat=n=17:v=1:a=0"))
     }
 
@@ -700,6 +700,8 @@ class CommandBuilderTest {
             map[AppConfig.FFmpegConfig.ScaleAlgorithm.ZSCALE_SPLINE64])
         assertEquals(AppConfig.FFmpegConfig.ScaleAlgorithm.LANCZOS,
             map[AppConfig.FFmpegConfig.ScaleAlgorithm.ZSCALE_LANCZOS])
+        assertEquals(AppConfig.FFmpegConfig.ScaleAlgorithm.SPLINE,
+            map[AppConfig.FFmpegConfig.ScaleAlgorithm.ZSCALE_SPLINE16])
         assertEquals(AppConfig.FFmpegConfig.ScaleAlgorithm.BICUBIC,
             map[AppConfig.FFmpegConfig.ScaleAlgorithm.ZSCALE_BICUBIC])
         assertEquals(AppConfig.FFmpegConfig.ScaleAlgorithm.BILINEAR,
@@ -709,5 +711,19 @@ class CommandBuilderTest {
         // swscale 档无需回退
         assertEquals(null, map[AppConfig.FFmpegConfig.ScaleAlgorithm.LANCZOS])
         assertEquals(null, map[AppConfig.FFmpegConfig.ScaleAlgorithm.NEAREST])
+    }
+
+    @Test
+    fun sixteenSegmentsStillUseMultiInput() {
+        val segments = (0 until 16).map { i ->
+            TimeRange(i * 10_000L, i * 10_000L + 2_000L)
+        }
+        val command = FfmpegCommandBuilder.buildFrameExtractCommandArray(
+            ffmpeg, input, segments, AppConfig.FFmpegConfig(), outputWidth = 480
+        )
+        assertEquals(16, command.count { it == "-i" })
+        val graph = command[command.indexOf("-filter_complex") + 1]
+        assertTrue(graph.contains("[15:V]setpts=PTS-STARTPTS"))
+        assertFalse(graph.contains("trim="))
     }
 }

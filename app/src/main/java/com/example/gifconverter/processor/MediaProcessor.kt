@@ -368,15 +368,21 @@ class MediaProcessor(
             // 不承诺画质与 zscale 一致。取消/超时不重试。
             var pipelineResult: PipelineResult
             var attempt = 0
+            // 重试共享同一总 deadline，不重置超时（复核修复）
+            val pipelineDeadlineNanos = System.nanoTime() +
+                effectiveTimeoutMs * 1_000_000L
             while (true) {
                 attempt++
+                val remainingMs = ((pipelineDeadlineNanos - System.nanoTime())
+                    / 1_000_000L).coerceAtLeast(1_000L)
                 pipelineResult = runPipeline(
                     ffmpegCommandList, gifskiCommandList, nativeLibPath,
-                    totalDurationMs, effectiveTimeoutMs, stallTimeoutMs,
+                    totalDurationMs, remainingMs, stallTimeoutMs,
                     callerJob, onProgress
                 ) { processes ->
-                    myProcesses = processes
-                    activeProcesses = processes
+                    // 登记累积不覆盖：上一轮强杀未退的进程仍可被取消清理
+                    myProcesses = (myProcesses + processes).distinct()
+                    activeProcesses = myProcesses
                     ffmpegProcess = processes.getOrNull(0)
                     gifskiProcess = processes.getOrNull(1)
                 }

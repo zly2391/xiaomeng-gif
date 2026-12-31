@@ -82,7 +82,8 @@ object ConversionBudget {
         assessment: Assessment
     ): Long {
         if (!formal) return callerTimeoutMs
-        val derived = assessment.estimatedSeconds * 1000L + 120_000L
+        // 余量比例式：模型不计源解码/滤镜/gifski 质量档，取预计×1.5+2 分钟
+        val derived = assessment.estimatedSeconds * 1500L + 120_000L
         return maxOf(callerTimeoutMs, derived).coerceAtMost(MAX_TOTAL_TIMEOUT_MS)
     }
 

@@ -20,8 +20,8 @@ object FfmpegCommandBuilder {
 
     /**
      * 构建 FFmpeg 命令（阶段2 多输入）：
-     * - 单片段：一组 -ss/-t 输入 + filter_complex，视频流统一显式 [0:v]
-     *   （旧版无文字时走 -vf 隐式选最佳流，与多片段 [0:v] 首流不一致，
+     * - 单片段：一组 -ss/-t 输入 + filter_complex，视频流统一显式 [0:V]
+     *   （旧版无文字时走 -vf 隐式选最佳流，与多片段 [0:V] 首流不一致，
      *   现统一首流，快照已按新形态更新）；
      * - 多片段（≤[MAX_MULTI_INPUT_SEGMENTS]）：每片段一组 -ss/-t 输入，
      *   只解码保留片段，删掉的空隙零解码；各片段 setpts+fps 后 concat，
@@ -76,6 +76,9 @@ object FfmpegCommandBuilder {
                 listOf(
                     "-ss", formatSeconds(segment.start),
                     "-t", formatSeconds(segment.end - segment.start),
+                    // 解码线程封顶（复核修复）：不设时解码器 auto 线程，
+                    // 多输入下帧线程池倍增抢核/占内存
+                    "-threads", config.threads.toString(),
                     "-i", inputPath
                 )
             )
@@ -84,7 +87,7 @@ object FfmpegCommandBuilder {
                 command.addAll(
                     listOf(
                         "-filter_complex",
-                        "[0:v]$filterGraph[base];" +
+                        "[0:V]$filterGraph[base];" +
                             "${textChain(1)}${textOverlay!!.overlayFilter()}[vout]",
                         "-map", "[vout]"
                     )
@@ -92,7 +95,7 @@ object FfmpegCommandBuilder {
             } else {
                 command.addAll(
                     listOf(
-                        "-filter_complex", "[0:v]$filterGraph[vout]",
+                        "-filter_complex", "[0:V]$filterGraph[vout]",
                         "-map", "[vout]"
                     )
                 )
@@ -106,7 +109,7 @@ object FfmpegCommandBuilder {
             // 时间戳归零由 setpts=PTS-STARTPTS 统一，fps 逐片段抽帧后 concat
             val graph = StringBuilder()
             segments.forEachIndexed { index, segment ->
-                graph.append("[$index:v]setpts=PTS-STARTPTS,fps=${config.fps}:round=near[v$index];")
+                graph.append("[$index:V]setpts=PTS-STARTPTS,fps=${config.fps}:round=near[v$index];")
             }
             segments.indices.forEach { index -> graph.append("[v$index]") }
             graph.append("concat=n=${segments.size}:v=1:a=0[cat];")
@@ -119,11 +122,14 @@ object FfmpegCommandBuilder {
             }
             val command = mutableListOf<String>()
             command.addAll(head)
+            // 解码线程按片段数分摊：片段已并行解码，每路封顶避免倍增
+            val decodeThreads = maxOf(1, config.threads / segments.size)
             segments.forEach { segment ->
                 command.addAll(
                     listOf(
                         "-ss", formatSeconds(segment.start),
                         "-t", formatSeconds(segment.end - segment.start),
+                        "-threads", decodeThreads.toString(),
                         "-i", inputPath
                     )
                 )
@@ -148,7 +154,7 @@ object FfmpegCommandBuilder {
         segments.forEachIndexed { index, segment ->
             val startSec = formatSeconds(segment.start - earliest)
             val endSec = formatSeconds(segment.end - earliest)
-            graph.append("[0:v]trim=start=$startSec:end=$endSec,setpts=PTS-STARTPTS,fps=${config.fps}:round=near[v$index];")
+            graph.append("[0:V]trim=start=$startSec:end=$endSec,setpts=PTS-STARTPTS,fps=${config.fps}:round=near[v$index];")
         }
         segments.indices.forEach { index -> graph.append("[v$index]") }
         graph.append("concat=n=${segments.size}:v=1:a=0[cat];")
