@@ -618,3 +618,26 @@ fun remapCompositionPosition(
     }
     return acc
 }
+
+/**
+ * 缩略图补解判定（缓存淘汰后远区不补解的修复）：最近一张图距
+ * 可见区中心超过一个采样间隔（或完全无图）、且当前无加载任务、
+ * 且中心已离开上次补解尝试点超过一个间隔时才补解。
+ * 最后一项防止解码恒失败的区域在播放中被反复触发。
+ */
+fun shouldRefillThumbnails(
+    nearestDistanceMs: Long?,
+    intervalMs: Long,
+    jobActive: Boolean,
+    centerMs: Long,
+    lastAttemptCenterMs: Long
+): Boolean {
+    if (intervalMs <= 0L || jobActive) return false
+    if (nearestDistanceMs != null && nearestDistanceMs <= intervalMs) return false
+    if (lastAttemptCenterMs != Long.MIN_VALUE &&
+        abs(centerMs - lastAttemptCenterMs) <= intervalMs
+    ) {
+        return false
+    }
+    return true
+}

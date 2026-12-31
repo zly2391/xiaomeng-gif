@@ -5,27 +5,12 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
-import android.media.MediaMetadataRetriever
 import android.net.Uri
-import android.os.Build
 import android.os.Handler
-import android.os.SystemClock
 import android.os.Looper
 import android.util.AttributeSet
-import android.util.Log
 import android.view.MotionEvent
 import android.view.View
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
 class TimelineView @JvmOverloads constructor(
@@ -151,34 +136,10 @@ class TimelineView @JvmOverloads constructor(
         }
     }
 
-    // 显示列表：引用缓存中的 Bitmap（不拥有所有权，绝不直接 recycle），按 timeMs 升序
-    private val thumbnails = mutableListOf<ThumbnailInfo>()
+    // 缩略图加载/解码/缓存：独立 ThumbnailLoader，本 View 只持有引用绘制
+    private val thumbnailLoader = ThumbnailLoader(context, handler) { invalidate() }
+    private val thumbnails: List<ThumbnailInfo> get() = thumbnailLoader.thumbnails
 
-    /**
-     * 缩略图分档缓存：Bitmap 的唯一所有者。淘汰/清空时经 onEvict 回收；
-     * 显示列表只引用当前档条目。高清图每张约 230KB，总量按
-     * [THUMBNAIL_CACHE_BUDGET_BYTES] 字节预算有界（条目上限为第二道闸）。
-     */
-    private val thumbnailCache = ThumbnailTierCache<Bitmap>(
-        maxTotalEntries = 800,
-        maxTotalBytes = THUMBNAIL_CACHE_BUDGET_BYTES,
-        sizeOf = { bitmap ->
-            runCatching { bitmap.allocationByteCount.toLong() }
-                .getOrDefault(bitmap.width.toLong() * bitmap.height * 4L)
-        }
-    ) { bitmap ->
-        runCatching { if (!bitmap.isRecycled) bitmap.recycle() }
-    }
-    private var currentTierIntervalMs = 0L
-    // 当前解码目标盒（像素）：布局尺寸变化导致换盒时清缓存重解，
-    // 避免旧小图与新大图混排、清晰度不一致
-    private var currentTargetBoxPx = 0
-    // 加载轮次：新一轮/换视频/detach 时递增，过期批次发布时直接回收不入缓存
-    private var thumbnailGeneration = 0
-    // 串行化解码：同一时刻至多一个 Retriever 在解码（避免双 Retriever 并发），
-    // 上一轮在帧边界检查轮次后退出，新一轮至多等一帧解码时间
-    private val thumbnailDecodeMutex = Mutex()
-    // thumbnails 按 timeMs 升序（加载时顺序解码），查找用二分最近邻
     private val selectedOverlayPaint = Paint().apply {
         color = 0x405DADE2
         style = Paint.Style.FILL
@@ -203,12 +164,6 @@ class TimelineView @JvmOverloads constructor(
     private val previewBubbleRect = RectF()
     private val previewDstRect = RectF()
 
-    private data class ThumbnailInfo(val timeMs: Long, val bitmap: Bitmap)
-
-    private var thumbnailLoadingJob: Job? = null
-    // detach 时取消、attach 时重建（见 onAttachedToWindow），故为 var
-    private var thumbnailScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-
     // 刻度标签缓存：同一时刻标签不变，避免每帧 String.format
     private val timeLabelCache = HashMap<Long, String>()
 
@@ -229,11 +184,6 @@ class TimelineView @JvmOverloads constructor(
     
     // 吸附阈值用像素制：按当前缩放换算成毫秒，各缩放档手感一致
     private val snapThresholdPx = 24f * resources.displayMetrics.density
-
-    private companion object {
-        const val THUMBNAIL_BATCH_SIZE = 8
-        const val THUMBNAIL_BATCH_INTERVAL_MS = 100L
-    }
 
     // 片段按顺序拼接后的总时长（缓存，setSegments 时重算）
     private val compositionDurationMs: Long
@@ -314,7 +264,7 @@ class TimelineView @JvmOverloads constructor(
     /** 拖动过程中在右下角显示播放头附近的缩略图，弥补 seek 跟手性不足 */
     private fun drawDragPreview(canvas: Canvas, viewWidth: Float, viewHeight: Float) {
         val sourceMs = compositionToSourceMs(currentPositionMs.toLong())
-        val thumbnail = findThumbnail(sourceMs) ?: return
+        val thumbnail = thumbnailLoader.findThumbnail(sourceMs) ?: return
         val bitmap = thumbnail.bitmap
         if (bitmap.isRecycled) return
 
@@ -379,7 +329,7 @@ class TimelineView @JvmOverloads constructor(
 
         for (i in firstVisible..lastVisible) {
             val thumbnailTime = segment.startTime + (segmentDuration * i / thumbnailCount)
-            val thumbnail = findThumbnail(thumbnailTime)
+            val thumbnail = thumbnailLoader.findThumbnail(thumbnailTime)
 
             if (thumbnail != null && !thumbnail.bitmap.isRecycled) {
                 val thumbLeft = left + (right - left) * i / thumbnailCount
@@ -426,7 +376,8 @@ class TimelineView @JvmOverloads constructor(
                 if (currentMs % stepMs == 0L) {
                     canvas.drawLine(x, trackTop - 15, x, trackTop, borderPaint)
                     val timeStr = formatTime(currentMs)
-                    canvas.drawText(timeStr, x - 15, trackTop - 20, timeTextPaint)
+                    // 基线在轨道上方留字高：旧 y=trackTop-20=0，标签上半被裁掉
+                    canvas.drawText(timeStr, x - 15, trackTop - 6, timeTextPaint)
                 } else if (pixelsPerMs > 0.05f) {
                     canvas.drawLine(x, trackTop - 8, x, trackTop, minorTickPaint)
                 }
@@ -545,7 +496,7 @@ class TimelineView @JvmOverloads constructor(
                     isPinching = false
                     lastTouchDistance = 0f
                     // 缩放跨档才重载缩略图（同档命中缓存不重解，跨档旧档保留缓存）
-                    if (currentIntervalMs() != currentTierIntervalMs) {
+                    if (currentIntervalMs() != thumbnailLoader.currentTierIntervalMs) {
                         loadThumbnails()
                     }
                     if (remaining == 1) {
@@ -597,7 +548,7 @@ class TimelineView @JvmOverloads constructor(
                     }
                     listener?.onDraggingEnd()
                 }
-                if (isPinching && currentIntervalMs() != currentTierIntervalMs) {
+                if (isPinching && currentIntervalMs() != thumbnailLoader.currentTierIntervalMs) {
                     loadThumbnails()
                 }
                 isDraggingTimeline = false
@@ -677,20 +628,26 @@ class TimelineView @JvmOverloads constructor(
         return null
     }
 
-    fun setVideoUri(uri: Uri, durationMs: Long) {
+    /**
+     * 设置视频并加载缩略图。[initialPositionMs] 为恢复的合成位置、
+     * [initialCenterSourceMs] 为其对应源时间：首轮可见区优先以此
+     * 为中心（旧写法先把位置清零再加载，中心恒为 0，恢复到后段
+     * 时首屏缩略图最后才解）。
+     */
+    fun setVideoUri(
+        uri: Uri,
+        durationMs: Long,
+        initialPositionMs: Long = 0L,
+        initialCenterSourceMs: Long = 0L
+    ) {
         if (uri != videoUri) {
-            // 换视频：缓存全部失效回收，过期解码批次靠轮次作废
-            thumbnailGeneration++
-            thumbnailLoadingJob?.cancel()
-            thumbnailCache.clear()
-            thumbnails.clear()
-            currentTierIntervalMs = 0L
+            thumbnailLoader.onVideoChanged()
         }
         videoUri = uri
         videoDurationMs = durationMs
-        currentPositionMs = 0f
+        currentPositionMs = initialPositionMs.toFloat()
         lastDrawnPositionMs = Float.NaN
-        loadThumbnails()
+        loadThumbnails(initialCenterSourceMs)
         invalidate()
     }
 
@@ -698,7 +655,7 @@ class TimelineView @JvmOverloads constructor(
     fun setPixelsPerMs(value: Float) {
         if (!value.isFinite() || value <= 0f) return
         pixelsPerMs = value.coerceIn(minPixelsPerMs, maxPixelsPerMs)
-        if (videoUri != null && currentIntervalMs() != currentTierIntervalMs) {
+        if (videoUri != null && currentIntervalMs() != thumbnailLoader.currentTierIntervalMs) {
             loadThumbnails()
         }
         invalidate()
@@ -707,234 +664,43 @@ class TimelineView @JvmOverloads constructor(
     /** 片段轨道像素高（与 onDraw 的 segmentTop/Bottom 同口径）。 */
     private fun segmentHeightPx(): Float = height - 55f
 
-    /** 当前布局下缩略图解码目标盒（按轨道高取档，见 thumbnailTargetBoxPx）。 */
-    private fun targetBoxPx(): Int = thumbnailTargetBoxPx(
-        segmentHeightPx(), resources.displayMetrics.density
-    )
-
     /** 当前缩放档采样间隔（张数上限随目标盒/字节预算变化）。 */
-    private fun currentIntervalMs(): Long = thumbnailIntervalMs(
-        pixelsPerMs, videoDurationMs, thumbnailMaxCount(targetBoxPx())
+    private fun currentIntervalMs(): Long = thumbnailLoader.currentIntervalMs(
+        pixelsPerMs, videoDurationMs, segmentHeightPx(),
+        resources.displayMetrics.density
     )
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         // 布局后轨道高变化（首帧布局/旋转）使目标盒换档时，
         // 旧尺寸缩略图全部作废重解，保证整条时间线清晰度一致
-        if (videoUri != null && currentTargetBoxPx != 0 &&
-            targetBoxPx() != currentTargetBoxPx
+        if (videoUri != null && thumbnailLoader.onTargetBoxChanged(
+                segmentHeightPx(), resources.displayMetrics.density
+            )
         ) {
-            thumbnailCache.clear()
-            thumbnails.clear()
-            currentTierIntervalMs = 0L
             loadThumbnails()
         }
     }
 
-    /**
-     * 缩略图加载：分档缓存命中立即显示，缺失部分可见区优先解码、
-     * 每 8 张或 100ms 增量发布一批，打开编辑页不再空白等待。
-     *
-     * 所有权：解码批次经 handler 投递到主线程，轮次仍有效才入缓存
-     * （缓存为唯一所有者），过期批次直接回收；显示列表只引用不回收。
-     * 解码串行化：Mutex 保证至多一个 Retriever，上一轮在帧边界
-     * 检查轮次退出，新一轮至多等一帧；缓存部分不等解码立即显示。
-     */
-    private fun loadThumbnails() {
+    /** 以当前播放头（或指定源时间）为可见区中心加载缩略图。 */
+    private fun loadThumbnails(
+        centerSourceMs: Long = compositionToSourceMs(currentPositionMs.toLong())
+    ) {
         val uri = videoUri ?: return
-        if (!thumbnailScope.isActive) {
-            thumbnailScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-        }
-        val generation = ++thumbnailGeneration
-        val targetBoxPx = targetBoxPx()
-        currentTargetBoxPx = targetBoxPx
-        val maxCount = thumbnailMaxCount(targetBoxPx)
-        val interval = thumbnailIntervalMs(pixelsPerMs, videoDurationMs, maxCount)
-        currentTierIntervalMs = interval
-        thumbnailCache.touchTier(interval)
-
-        // 缓存命中立即发布（跨档切回/重复打开零等待）
-        publishDisplayList(interval)
-
-        val allTimes = thumbnailSampleTimes(videoDurationMs, interval)
-        val missing = allTimes.filter { !thumbnailCache.contains(interval, it) }
-        val hitCount = allTimes.size - missing.size
-        Log.i(
-            "TimelineView",
-            "缩略图加载: 档位=${interval}ms 总=${allTimes.size} 缓存命中=$hitCount 待解=${missing.size} " +
-                "目标盒=${targetBoxPx}px 张数上限=$maxCount " +
-                "缓存=${thumbnailCache.totalEntries}张/${thumbnailCache.totalBytes / 1024}KB" +
-                "（预算=${THUMBNAIL_CACHE_BUDGET_BYTES / 1024 / 1024}MB）"
-        )
-        if (missing.isEmpty()) return
-
-        // 可见区优先：当前播放头附近先解（合成→源时间近似映射）
         val halfWindowMs = if (width > 0 && pixelsPerMs > 0f) {
             (width / 2f / pixelsPerMs).toLong()
         } else {
             5_000L
         }
-        val centerSourceMs = compositionToSourceMs(currentPositionMs.toLong())
-        val ordered = visibleFirstOrder(
-            missing, centerSourceMs - halfWindowMs, centerSourceMs + halfWindowMs
+        thumbnailLoader.load(
+            uri = uri,
+            videoDurationMs = videoDurationMs,
+            pixelsPerMs = pixelsPerMs,
+            segmentHeightPx = segmentHeightPx(),
+            density = resources.displayMetrics.density,
+            centerSourceMs = centerSourceMs,
+            halfWindowMs = halfWindowMs
         )
-        val loadStartElapsed = SystemClock.elapsedRealtime()
-
-        thumbnailLoadingJob?.cancel()
-        thumbnailLoadingJob = thumbnailScope.launch {
-            try {
-                thumbnailDecodeMutex.withLock {
-                    if (generation != thumbnailGeneration) return@withLock
-                    withContext(Dispatchers.IO) {
-                        decodeThumbnails(uri, interval, ordered, generation, loadStartElapsed, targetBoxPx)
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.e("TimelineView", "缩略图加载失败", e)
-            }
-        }
-    }
-
-    /** IO 线程解码循环：批次投递主线程发布，轮次过期在帧边界退出。 */
-    private fun decodeThumbnails(
-        uri: Uri,
-        interval: Long,
-        orderedTimes: List<Long>,
-        generation: Int,
-        loadStartElapsed: Long,
-        targetBoxPx: Int
-    ) {
-        val retriever = MediaMetadataRetriever()
-        val batch = mutableListOf<Pair<Long, Bitmap>>()
-        var batchStartElapsed = SystemClock.elapsedRealtime()
-        var decoded = 0
-        var firstBatchLogged = false
-        try {
-            retriever.setDataSource(context, uri)
-            val rotation = retriever.extractMetadata(
-                MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION
-            )
-            for (timeMs in orderedTimes) {
-                if (generation != thumbnailGeneration) break
-                val bitmap = decodeThumbnailFrame(retriever, timeMs, targetBoxPx)
-                if (bitmap != null) {
-                    if (decoded == 0) {
-                        Log.i(
-                            "TimelineView",
-                            "缩略图首帧: ${bitmap.width}x${bitmap.height} 旋转元数据=$rotation " +
-                                "scaled=${Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1}"
-                        )
-                    }
-                    batch.add(timeMs to bitmap)
-                    decoded++
-                }
-                val now = SystemClock.elapsedRealtime()
-                if (batch.size >= THUMBNAIL_BATCH_SIZE ||
-                    (batch.isNotEmpty() && now - batchStartElapsed >= THUMBNAIL_BATCH_INTERVAL_MS)
-                ) {
-                    postThumbnailBatch(interval, batch.toList(), generation)
-                    batch.clear()
-                    batchStartElapsed = now
-                    if (!firstBatchLogged) {
-                        firstBatchLogged = true
-                        Log.i(
-                            "TimelineView",
-                            "缩略图首批发布: 距加载开始 ${now - loadStartElapsed}ms"
-                        )
-                    }
-                }
-            }
-            if (batch.isNotEmpty()) {
-                postThumbnailBatch(interval, batch.toList(), generation)
-                batch.clear()
-            }
-            Log.i(
-                "TimelineView",
-                "缩略图加载完成: 解码=$decoded 张 耗时=${SystemClock.elapsedRealtime() - loadStartElapsed}ms " +
-                    "轮次有效=${generation == thumbnailGeneration}"
-            )
-        } catch (e: Exception) {
-            // 异常时未投递批次直接回收，避免泄漏
-            batch.forEach { runCatching { if (!it.second.isRecycled) it.second.recycle() } }
-            batch.clear()
-            throw e
-        } finally {
-            runCatching { retriever.release() }
-        }
-    }
-
-    /** 批次投递主线程：轮次有效入缓存并刷新显示，过期直接回收。 */
-    private fun postThumbnailBatch(
-        interval: Long,
-        batch: List<Pair<Long, Bitmap>>,
-        generation: Int
-    ) {
-        handler.post {
-            if (generation != thumbnailGeneration) {
-                batch.forEach {
-                    runCatching { if (!it.second.isRecycled) it.second.recycle() }
-                }
-                return@post
-            }
-            for ((timeMs, bitmap) in batch) {
-                thumbnailCache.put(interval, timeMs, bitmap)
-            }
-            Log.i(
-                "TimelineView",
-                "缩略图批次入缓存: +${batch.size}张 缓存=${thumbnailCache.totalEntries}张/" +
-                    "${thumbnailCache.totalBytes / 1024}KB"
-            )
-            if (interval == currentTierIntervalMs) {
-                publishDisplayList(interval)
-            }
-        }
-    }
-
-    /** 显示列表 = 当前档缓存条目（时刻升序），只引用不拥有。 */
-    private fun publishDisplayList(interval: Long) {
-        thumbnails.clear()
-        for ((timeMs, bitmap) in thumbnailCache.entries(interval)) {
-            thumbnails.add(ThumbnailInfo(timeMs, bitmap))
-        }
-        invalidate()
-    }
-
-    /**
-     * 单帧解码：API 27+ getScaledFrameAtTime 直接解目标盒大小
-     * （fit 保宽高比，框架按旋转元数据返回显示方向，与旧
-     * getFrameAtTime 一致）；低版本回退全分辨率解码再缩放。
-     * 目标盒按轨道高取档（约 320px），与槽位显示尺寸 1:1，
-     * 不再像旧 64 盒那样放大数倍发糊。
-     */
-    private fun decodeThumbnailFrame(
-        retriever: MediaMetadataRetriever,
-        timeMs: Long,
-        targetBoxPx: Int
-    ): Bitmap? {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-            retriever.getScaledFrameAtTime(
-                timeMs * 1000,
-                MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
-                targetBoxPx,
-                targetBoxPx
-            )
-        } else {
-            val bitmap = retriever.getFrameAtTime(
-                timeMs * 1000,
-                MediaMetadataRetriever.OPTION_CLOSEST_SYNC
-            ) ?: return null
-            // 目标盒内保宽高比 fit（与 getScaledFrameAtTime 一致）
-            val (targetWidth, targetHeight) = scaledThumbnailSize(
-                bitmap.width, bitmap.height, targetBoxPx
-            )
-            val scaled = Bitmap.createScaledBitmap(
-                bitmap, targetWidth, targetHeight, true
-            )
-            if (scaled !== bitmap) bitmap.recycle()
-            scaled
-        }
     }
 
     /**
@@ -943,6 +709,10 @@ class TimelineView @JvmOverloads constructor(
      */
     fun setCurrentPosition(positionMs: Long, forceRedraw: Boolean = false) {
         currentPositionMs = positionMs.toFloat()
+        // 进入缓存淘汰后的无图远区时补解（判定在 ThumbnailLoader）
+        if (segments.isNotEmpty()) {
+            thumbnailLoader.maybeRefill(compositionToSourceMs(positionMs))
+        }
         if (forceRedraw || lastDrawnPositionMs.isNaN() ||
             shouldRedrawForPosition(lastDrawnPositionMs, currentPositionMs, pixelsPerMs)
         ) {
@@ -962,9 +732,7 @@ class TimelineView @JvmOverloads constructor(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        if (!thumbnailScope.isActive) {
-            thumbnailScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-        }
+        thumbnailLoader.attach()
         // detach 时已清缓存，重新 attach 后补加载
         if (videoUri != null && thumbnails.isEmpty()) {
             loadThumbnails()
@@ -973,42 +741,8 @@ class TimelineView @JvmOverloads constructor(
 
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
-        // 轮次作废：已投递未执行的批次在主线程回收，不入缓存；
-        // 缓存内 Bitmap 全部回收，显示列表只清引用
-        thumbnailGeneration++
-        thumbnailLoadingJob?.cancel()
-        thumbnailLoadingJob = null
-        thumbnailCache.clear()
-        thumbnails.clear()
-        currentTierIntervalMs = 0L
-        thumbnailScope.cancel()
+        thumbnailLoader.detach()
         handler.removeCallbacks(longPressRunnable)
     }
 
-    /**
-     * 最近邻查找：采样间隔最长可达数秒，固定 ±500ms 容差会让多数槽位空白；
-     * thumbnails 按 timeMs 升序，二分找插入点后比较相邻两张取更近者。
-     */
-    private fun findThumbnail(timeMs: Long): ThumbnailInfo? {
-        if (thumbnails.isEmpty()) return null
-        var lo = 0
-        var hi = thumbnails.lastIndex
-        while (lo <= hi) {
-            val mid = (lo + hi) ushr 1
-            val midTime = thumbnails[mid].timeMs
-            when {
-                midTime < timeMs -> lo = mid + 1
-                midTime > timeMs -> hi = mid - 1
-                else -> return thumbnails[mid]
-            }
-        }
-        val after = thumbnails.getOrNull(lo)
-        val before = thumbnails.getOrNull(lo - 1)
-        return when {
-            before == null -> after
-            after == null -> before
-            timeMs - before.timeMs <= after.timeMs - timeMs -> before
-            else -> after
-        }
-    }
 }
