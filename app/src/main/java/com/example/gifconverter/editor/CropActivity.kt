@@ -16,7 +16,6 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import com.example.gifconverter.R
-import com.example.gifconverter.converter.SettingsManager
 
 /**
  * 自定义裁剪Activity - 使用轻量级实现
@@ -552,11 +551,9 @@ class CropActivity : AppCompatActivity() {
             return
         }
 
-        // 立即持久化：即使编辑页没点保存、或用返回键退出，转换时也能取到裁剪区域
-        videoUri?.let {
-            SettingsManager(this).savePendingCrop(it.toString(), left, top, right, bottom)
-        }
-
+        // 裁剪只经结果回传编辑页确认后生效（阶段3 口径统一）：
+        // 不再旁路持久化 pendingCrop，避免文字预览（编辑页确认值）
+        // 与导出（旁路值）口径不一致；编辑页返回键同样保存回传。
         val resultIntent = Intent().apply {
             putExtra(EXTRA_CROP_LEFT, left)
             putExtra(EXTRA_CROP_TOP, top)

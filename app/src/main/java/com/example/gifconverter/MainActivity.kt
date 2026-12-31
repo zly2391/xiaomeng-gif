@@ -731,11 +731,14 @@ class MainActivity : AppCompatActivity() {
     private fun totalDurationMs(): Long =
         effectiveSegments().sumOf { it.end - it.start }
 
-    /** 当前生效配置：裁剪区域以裁剪页保存值优先（与正式转换同一口径） */
+    /**
+     * 当前生效配置：裁剪只认编辑页确认回传值（阶段3 口径统一），
+     * 与文字预览同一口径；旧 pendingCrop 旁路持久化不再参与，
+     * 避免重开编辑时预览全幅、导出却被旧裁剪的口径漂移。
+     */
     private fun currentConfigs(): Pair<AppConfig.FFmpegConfig, AppConfig.GifskiConfig> {
         val appConfig = settingsManager.getAppConfig()
-        val pendingCrop = videoUri?.let { settingsManager.getPendingCrop(it.toString()) }
-        val effectiveCrop = pendingCrop ?: floatArrayOf(cropLeft, cropTop, cropRight, cropBottom)
+        val effectiveCrop = floatArrayOf(cropLeft, cropTop, cropRight, cropBottom)
         val ffmpegConfig = appConfig.ffmpeg.copy(
             cropLeft = effectiveCrop[0],
             cropTop = effectiveCrop[1],

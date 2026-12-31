@@ -68,6 +68,11 @@ class VideoEditorActivity : AppCompatActivity() {
         private const val STATE_PENDING_END = "state_pending_end"
         private const val STATE_IS_FULLSCREEN = "state_is_fullscreen"
         private const val STATE_TIMELINE_ZOOM = "state_timeline_zoom"
+        // 文字对话框打开中旋转：保存打开前配置，恢复后重开对话框，
+        // 取消仍恢复打开前值（旧代码旋转后对话框消失、实时改动
+        // 已生效且取消语义丢失）
+        private const val STATE_TEXT_DIALOG_OPEN = "state_text_dialog_open"
+        private const val STATE_TEXT_BEFORE_PREFIX = "state_text_before_"
 
         fun newIntent(
             context: Context,
@@ -135,6 +140,8 @@ class VideoEditorActivity : AppCompatActivity() {
 
     // 剪辑文字叠加配置（预览实时叠加，保存随结果回传主页烧进 GIF）
     private var textConfig = TextOverlayConfig()
+    // 文字对话框打开前的配置（对话框打开期间非空，取消时恢复）
+    private var textDialogBefore: TextOverlayConfig? = null
     // 源视频显示尺寸（旋转换算后），文字预览可见区映射用
     private var videoDisplayWidth = 0
     private var videoDisplayHeight = 0
@@ -276,7 +283,27 @@ class VideoEditorActivity : AppCompatActivity() {
         outState.putFloat(EXTRA_CROP_RIGHT, cropRight)
         outState.putFloat(EXTRA_CROP_BOTTOM, cropBottom)
         outState.putBoolean(STATE_IS_FULLSCREEN, isFullscreen)
-        outState.putString(EXTRA_TEXT, textConfig.text)
+        outState.putString(EXTRA_TEXT, textConfig.sanitized().text)
+        textDialogBefore?.let { before ->
+            outState.putBoolean(STATE_TEXT_DIALOG_OPEN, true)
+            outState.putString(STATE_TEXT_BEFORE_PREFIX + "text", before.text)
+            outState.putInt(STATE_TEXT_BEFORE_PREFIX + "color", before.colorArgb)
+            outState.putBoolean(
+                STATE_TEXT_BEFORE_PREFIX + "stroke", before.strokeEnabled
+            )
+            outState.putInt(
+                STATE_TEXT_BEFORE_PREFIX + "stroke_color", before.strokeColorArgb
+            )
+            outState.putBoolean(STATE_TEXT_BEFORE_PREFIX + "bold", before.bold)
+            outState.putFloat(
+                STATE_TEXT_BEFORE_PREFIX + "size", before.sizePercent
+            )
+            outState.putFloat(STATE_TEXT_BEFORE_PREFIX + "x", before.posX)
+            outState.putFloat(STATE_TEXT_BEFORE_PREFIX + "y", before.posY)
+            outState.putFloat(
+                STATE_TEXT_BEFORE_PREFIX + "opacity", before.opacity
+            )
+        }
         outState.putInt(EXTRA_TEXT_COLOR, textConfig.colorArgb)
         outState.putBoolean(EXTRA_TEXT_STROKE_ENABLED, textConfig.strokeEnabled)
         outState.putInt(EXTRA_TEXT_STROKE_COLOR, textConfig.strokeColorArgb)
@@ -334,6 +361,42 @@ class VideoEditorActivity : AppCompatActivity() {
         ).sanitized()
         if (::textOverlayView.isInitialized) {
             textOverlayView.setConfig(textConfig)
+        }
+        if (savedInstanceState.getBoolean(STATE_TEXT_DIALOG_OPEN, false)) {
+            val before = TextOverlayConfig(
+                text = savedInstanceState.getString(
+                    STATE_TEXT_BEFORE_PREFIX + "text"
+                ) ?: "",
+                colorArgb = savedInstanceState.getInt(
+                    STATE_TEXT_BEFORE_PREFIX + "color",
+                    TextOverlayConfig().colorArgb
+                ),
+                strokeEnabled = savedInstanceState.getBoolean(
+                    STATE_TEXT_BEFORE_PREFIX + "stroke", true
+                ),
+                strokeColorArgb = savedInstanceState.getInt(
+                    STATE_TEXT_BEFORE_PREFIX + "stroke_color",
+                    TextOverlayConfig().strokeColorArgb
+                ),
+                bold = savedInstanceState.getBoolean(
+                    STATE_TEXT_BEFORE_PREFIX + "bold", true
+                ),
+                sizePercent = savedInstanceState.getFloat(
+                    STATE_TEXT_BEFORE_PREFIX + "size",
+                    TextOverlayConfig.DEFAULT_SIZE_PERCENT
+                ),
+                posX = savedInstanceState.getFloat(
+                    STATE_TEXT_BEFORE_PREFIX + "x", 0.5f
+                ),
+                posY = savedInstanceState.getFloat(
+                    STATE_TEXT_BEFORE_PREFIX + "y", 0.92f
+                ),
+                opacity = savedInstanceState.getFloat(
+                    STATE_TEXT_BEFORE_PREFIX + "opacity", 1f
+                )
+            ).sanitized()
+            // 恢复后重开对话框继续编辑，取消仍恢复打开前配置
+            textOverlayView.post { openTextEditor(before) }
         }
         if (savedInstanceState.getBoolean(STATE_IS_FULLSCREEN, false)) {
             isFullscreen = true
@@ -810,8 +873,9 @@ class VideoEditorActivity : AppCompatActivity() {
     }
 
     /** 打开文字编辑对话框：改动实时预览，取消恢复打开前配置 */
-    private fun openTextEditor() {
-        val before = textConfig
+    private fun openTextEditor(beforeOverride: TextOverlayConfig? = null) {
+        val before = beforeOverride ?: textConfig
+        textDialogBefore = before
         TextEditDialog.show(
             context = this,
             initial = before,
@@ -821,6 +885,7 @@ class VideoEditorActivity : AppCompatActivity() {
                 updateTextOverlayFrame()
             },
             onConfirm = { confirmed ->
+                textDialogBefore = null
                 textConfig = confirmed
                 textOverlayView.setConfig(confirmed)
                 if (confirmed.isActive) {
@@ -828,6 +893,7 @@ class VideoEditorActivity : AppCompatActivity() {
                 }
             },
             onCancel = {
+                textDialogBefore = null
                 textConfig = before
                 textOverlayView.setConfig(before)
             }

@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.text.Editable
+import android.text.InputFilter
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
@@ -63,6 +64,11 @@ object TextEditDialog {
 
         // ---- 文本输入（多行） ----
         val editText = EditText(context).apply {
+            // 文本长度上限与 sanitized 同口径：输入阶段就钳制，
+            // 不让超长文本进预览渲染与 savedState Bundle
+            filters = arrayOf(
+                InputFilter.LengthFilter(TextOverlayConfig.MAX_TEXT_LENGTH)
+            )
             hint = "输入要叠加的文字（可多行，清空则无文字）"
             setText(cfg.text)
             setSelection(cfg.text.length)
@@ -75,7 +81,10 @@ object TextEditDialog {
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
             override fun afterTextChanged(s: Editable?) {
-                cfg = cfg.copy(text = s?.toString() ?: "")
+                cfg = cfg.copy(
+                    text = (s?.toString() ?: "")
+                        .take(TextOverlayConfig.MAX_TEXT_LENGTH)
+                )
                 emit()
             }
         })
