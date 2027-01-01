@@ -46,6 +46,18 @@ class ConversionBudgetTest {
         val msg = ConversionBudget.overBudgetMessage(1080, 2400, 1800, a)
         assertTrue(msg.contains("1080x2400"))
         assertTrue(msg.contains("降低最大输出宽度或帧率"))
+        assertTrue(msg.contains("关闭原分辨率"))
+        assertTrue(msg.contains("降低 Gifski 质量"))
+    }
+
+    @Test
+    fun warnMessagePromptsWithoutBlocking() {
+        val a = ConversionBudget.assess(720, 1280, 1440)
+        assertEquals(ConversionBudget.Verdict.WARN, a.verdict)
+        val msg = ConversionBudget.warnMessage(720, 1280, 1440, a)
+        assertTrue(msg.contains("转换量较大"))
+        assertTrue(msg.contains("可能较慢"))
+        assertTrue(msg.contains("720x1280"))
     }
 
     @Test
@@ -111,7 +123,17 @@ class ConversionBudgetTest {
     @Test
     fun estimatedOutputHeightScalesByVisibleAspect() {
         assertEquals(1138, ConversionBudget.estimatedOutputHeight(640, 720, 1280))
-        assertEquals(480, ConversionBudget.estimatedOutputHeight(480, null, null))
+        // 源尺寸未知 AUTO 按竖屏 9:16 保守估（480*16/9=853→偶数 852），
+        // 不再 1:1 漏拦竖屏；显式宽高比按该比例估
+        assertEquals(852, ConversionBudget.estimatedOutputHeight(480, null, null))
+        assertEquals(
+            270,
+            ConversionBudget.estimatedOutputHeight(
+                480, null, null,
+                com.example.gifconverter.config.AppConfig.FFmpegConfig
+                    .AspectRatio.RATIO_16_9
+            )
+        )
         assertEquals(2, ConversionBudget.estimatedOutputHeight(2, 4096, 16))
         assertEquals(0, ConversionBudget.estimatedOutputHeight(0, 720, 1280))
     }

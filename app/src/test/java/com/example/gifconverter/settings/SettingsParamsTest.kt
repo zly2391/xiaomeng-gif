@@ -81,7 +81,7 @@ class SettingsParamsTest {
         val sharpen = SettingsParams.spec("sharpenLumaSizeX")
         assertEquals(11f, sharpen.align(10f), 0f)
         assertEquals(11f, sharpen.align(11f), 0f)
-        assertEquals(60f, SettingsParams.spec("lossyQuality").align(55f), 0f)
+        assertEquals(55f, SettingsParams.spec("lossyQuality").align(57f), 0f)
         assertEquals(280f, SettingsParams.spec("resolution").align(270f), 0f)
     }
 
@@ -356,5 +356,118 @@ class SettingsParamsTest {
         assertEquals(3, specs.count { it.group == ParamGroup.DEBAND })
         assertEquals(6, specs.count { it.group == ParamGroup.COLOR_ADJUST })
         assertEquals(2, specs.count { it.group == ParamGroup.GRADFUN })
+    }
+    @Test
+    fun numberInputDetailedReportsClampAndStep() {
+        val speed = SettingsParams.spec("speed")
+        assertEquals("范围 0.5-3，步长 0.1", speed.rangeHint())
+        val over = speed.parseInputDetailed("99")!!
+        assertEquals(3f, over.value, 0f)
+        assertTrue(over.outOfRange)
+        assertTrue(speed.clampedNotice(over)!!.contains("已调整为 3.0x"))
+        val under = speed.parseInputDetailed("-5")!!
+        assertEquals(0.5f, under.value, 0f)
+        assertTrue(under.outOfRange)
+        val stepped = speed.parseInputDetailed("1.26")!!
+        assertTrue(stepped.stepAdjusted)
+        assertTrue(speed.clampedNotice(stepped)!!.contains("按步长"))
+        val exact = speed.parseInputDetailed("1.5")!!
+        assertFalse(exact.outOfRange)
+        assertFalse(exact.stepAdjusted)
+        assertNull(speed.clampedNotice(exact))
+        assertNull(speed.parseInputDetailed("abc"))
+    }
+
+    @Test
+    fun qualityFloorAndLossyStepRefined() {
+        val quality = SettingsParams.spec("quality")
+        assertEquals(30f, quality.min, 0f)
+        assertEquals(30f, quality.align(10f), 0f)
+        val lossy = SettingsParams.spec("lossyQuality")
+        assertEquals(5f, lossy.step, 0f)
+        assertEquals(55f, lossy.align(55f), 0f)
+        // 小体积预设不随下限下探
+        assertEquals(
+            70, SettingsParams.presets.first { it.key == "small" }.quality
+        )
+    }
+
+    @Test
+    fun defaultConfigMatchesStandardPreset() {
+        val standard = SettingsParams.presets.first { it.key == "standard" }
+        assertTrue(standard.matches(AppConfig()))
+        assertEquals(
+            AppConfig.FFmpegConfig.ScaleAlgorithm.ZSCALE_SPLINE36,
+            standard.scaleAlgorithm
+        )
+    }
+
+    @Test
+    fun presetApplyExactSnapshotAllPresets() {
+        // applyTo 绑定快照：改预设表数值此处即漂移报警
+        data class Expected(
+            val fps: Int, val res: Int, val q: Int, val motion: Int,
+            val lossy: Int, val fast: Boolean,
+            val algo: AppConfig.FFmpegConfig.ScaleAlgorithm,
+            val dither: AppConfig.FFmpegConfig.ZscaleDither,
+            val autoFps: Boolean
+        )
+        val expected = mapOf(
+            "small" to Expected(
+                10, 240, 70, 70, 70, true,
+                AppConfig.FFmpegConfig.ScaleAlgorithm.ZSCALE_BILINEAR,
+                AppConfig.FFmpegConfig.ZscaleDither.NONE, false
+            ),
+            "standard" to Expected(
+                15, 480, 90, 100, 100, false,
+                AppConfig.FFmpegConfig.ScaleAlgorithm.ZSCALE_SPLINE36,
+                AppConfig.FFmpegConfig.ZscaleDither.NONE, false
+            ),
+            "high" to Expected(
+                24, 720, 100, 100, 100, false,
+                AppConfig.FFmpegConfig.ScaleAlgorithm.ZSCALE_SPLINE36,
+                AppConfig.FFmpegConfig.ZscaleDither.ORDERED, false
+            ),
+            "ultimate" to Expected(
+                15, 640, 100, 100, 100, false,
+                AppConfig.FFmpegConfig.ScaleAlgorithm.ZSCALE_SPLINE36,
+                AppConfig.FFmpegConfig.ZscaleDither.ERROR_DIFFUSION, true
+            )
+        )
+        assertEquals(expected.keys, SettingsParams.presets.map { it.key }.toSet())
+        for (preset in SettingsParams.presets) {
+            val e = expected.getValue(preset.key)
+            // 从原分辨率开的配置套用：应关原分辨率且高亮对上
+            val applied = preset.applyTo(
+                AppConfig(
+                    ffmpeg = AppConfig.FFmpegConfig(
+                        useOriginalResolution = true
+                    )
+                )
+            )
+            assertEquals(preset.key, e.fps, applied.ffmpeg.fps)
+            assertEquals(preset.key, e.res, applied.ffmpeg.resolution)
+            assertFalse(preset.key, applied.ffmpeg.useOriginalResolution)
+            assertEquals(preset.key, e.algo, applied.ffmpeg.scaleAlgorithm)
+            assertEquals(preset.key, e.dither, applied.ffmpeg.zscaleDither)
+            assertEquals(preset.key, e.autoFps, applied.ffmpeg.autoFpsFromSource)
+            assertEquals(preset.key, e.q, applied.gifski.quality)
+            assertEquals(preset.key, e.motion, applied.gifski.motionQuality)
+            assertEquals(preset.key, e.lossy, applied.gifski.lossyQuality)
+            assertEquals(preset.key, e.fast, applied.gifski.fastMode)
+            assertTrue(preset.key, preset.matches(applied))
+        }
+    }
+
+    @Test
+    fun presetHighlightExtinguishesOnOriginalResolution() {
+        for (preset in SettingsParams.presets) {
+            val applied = preset.applyTo(AppConfig())
+            assertTrue(preset.key, preset.matches(applied))
+            val original = applied.copy(
+                ffmpeg = applied.ffmpeg.copy(useOriginalResolution = true)
+            )
+            assertFalse(preset.key, preset.matches(original))
+        }
     }
 }

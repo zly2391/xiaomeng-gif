@@ -39,6 +39,12 @@ class MediaProcessor(
     fun readSourceFps(inputPath: String): Float? =
         SourceProbe.readSourceFps(inputPath, logger)
 
+    /** 转换结果：实际帧数 + 用户可见提示（WARN 预算/zscale 回退）。 */
+    data class PipeResult(
+        val frameCount: Long,
+        val notices: List<String> = emptyList()
+    )
+
     companion object {
         // 双进程统一总超时（不再管道/ffmpeg/gifski 各等 5 分钟叠加到约 15 分钟）
         private const val TOTAL_TIMEOUT_MS = 5 * 60 * 1000L
@@ -105,9 +111,12 @@ class MediaProcessor(
         segments: List<TimeRange> = emptyList(),
         textOverlay: TextOverlayConfig? = null,
         onProgress: ((Float) -> Unit)? = null,
+        // 用户可见提示（预算 WARN/zscale 回退），发生时即回调、
+        // 成功结果里也带回，不只记日志
+        onNotice: ((String) -> Unit)? = null,
         // 总超时：正式转换默认 5 分钟；抽样预估传更短上限，超时即放弃回退粗估
         timeoutMs: Long = TOTAL_TIMEOUT_MS
-    ): Long {
+    ): PipeResult {
         val callerJob = currentCoroutineContext()[Job]
         // C-I3：单飞，第二个转换直接报错而不是与第一个互相干扰
         if (!conversionMutex.tryLock()) {
@@ -127,6 +136,11 @@ class MediaProcessor(
         var gifskiProcess: Process? = null
         var myProcesses: List<Process> = emptyList()
         val readerThreads = mutableListOf<Thread>()
+        val notices = mutableListOf<String>()
+        fun notifyUser(message: String) {
+            if (message !in notices) notices.add(message)
+            onNotice?.invoke(message)
+        }
 
         try {
             throwIfCancelled(callerJob)
@@ -275,7 +289,8 @@ class MediaProcessor(
             val outputHeight = ConversionBudget.estimatedOutputHeight(
                 widthResolution.effectiveWidth,
                 widthResolution.visibleSourceWidth,
-                widthResolution.visibleSourceHeight
+                widthResolution.visibleSourceHeight,
+                effectiveFfmpegConfig.aspectRatio
             )
             val budget = ConversionBudget.assess(
                 widthResolution.effectiveWidth, outputHeight, expectedFrames
@@ -286,6 +301,17 @@ class MediaProcessor(
                     "预计帧数=$expectedFrames, 像素帧=${budget.pixelFrames}, " +
                     "预计约 ${budget.estimatedSeconds} 秒, 判定=${budget.verdict}"
             )
+            if (formalConversion &&
+                budget.verdict == ConversionBudget.Verdict.WARN
+            ) {
+                // WARN 不阻断：转换前提示用户可能较慢（进度区+结果）
+                notifyUser(
+                    ConversionBudget.warnMessage(
+                        widthResolution.effectiveWidth, outputHeight,
+                        expectedFrames, budget
+                    )
+                )
+            }
             if (formalConversion &&
                 budget.verdict == ConversionBudget.Verdict.OVER
             ) {
@@ -410,6 +436,17 @@ class MediaProcessor(
                         "${effectiveFfmpegConfig.scaleAlgorithm}），自动回退 " +
                         "swscale 档 $fallback 重试一次"
                 )
+                // 回退提示用户：抖动随 zscale 一并丢失不静默
+                notifyUser(
+                    if (effectiveFfmpegConfig.zscaleDither !=
+                        AppConfig.FFmpegConfig.ZscaleDither.NONE
+                    ) {
+                        "zscale 缩放失败，已自动回退 swscale 重试" +
+                            "（zscale 抖动不生效）"
+                    } else {
+                        "zscale 缩放失败，已自动回退 swscale 重试"
+                    }
+                )
                 effectiveFfmpegConfig =
                     effectiveFfmpegConfig.copy(scaleAlgorithm = fallback)
                 ffmpegCommandList = FfmpegCommandBuilder.buildFrameExtractCommandArray(
@@ -473,7 +510,7 @@ class MediaProcessor(
                 "管道转换成功，输出文件: ${outputFile.name}, 大小: ${outputFile.length()} bytes, " +
                     "帧数: $actualFrameCount"
             )
-            return actualFrameCount
+            return PipeResult(actualFrameCount, notices.toList())
         } catch (e: CancellationException) {
             // 取消不报成转换失败，向上抛由调用方按取消处理
             logger.i("MediaProcessor", "转换已取消")

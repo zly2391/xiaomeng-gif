@@ -78,7 +78,9 @@ internal object ConversionHolder {
         data class Success(
             val gifUri: Uri,
             val fileSize: Long,
-            val locationLabel: String = ""
+            val locationLabel: String = "",
+            // 转换提示（预算 WARN/zscale 回退），成功弹窗一并显示
+            val notice: String = ""
         ) : Outcome {
             override val kind = ConversionOutcomeKind.SUCCESS
         }
@@ -257,6 +259,7 @@ internal object ConversionHolder {
                 logger.d("MainActivity", "文件复制完成: ${tempFile.name}")
                 tempFile.absolutePath
             }
+            var conversionNotice = ""
             videoConverter.convert(
                 inputPath = videoPath,
                 outputPath = tempGif.absolutePath,
@@ -269,9 +272,18 @@ internal object ConversionHolder {
                 onProgress = { progress ->
                     val percent = (progress * 100).toInt().coerceIn(0, 100)
                     updateRunning(
-                        detail = "正在生成 GIF... $percent%",
+                        detail = if (conversionNotice.isEmpty()) {
+                            "正在生成 GIF... $percent%"
+                        } else {
+                            "$conversionNotice（$percent%）"
+                        },
                         percent = percent
                     )
+                },
+                onNotice = { message ->
+                    // WARN/回退提示进进度区，不只记日志、不阻断
+                    conversionNotice = message
+                    updateRunning(title = "提示", detail = message)
                 }
             ).collect { result ->
                 when (result) {
@@ -308,7 +320,8 @@ internal object ConversionHolder {
                             finishOnce(
                                 Outcome.Success(
                                     exported.uri, result.fileSize,
-                                    exported.locationLabel
+                                    exported.locationLabel,
+                                    result.notices.joinToString("\n")
                                 )
                             )
                         } else {

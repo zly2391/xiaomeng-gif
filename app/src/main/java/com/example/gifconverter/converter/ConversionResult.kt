@@ -5,7 +5,9 @@ sealed class ConversionResult {
         val outputPath: String,
         val fileSize: Long,
         val frameCount: Int,
-        val durationMs: Long
+        val durationMs: Long,
+        // 用户可见提示（预算 WARN/zscale 回退抖动丢失等）
+        val notices: List<String> = emptyList()
     ) : ConversionResult()
 
     data class Error(

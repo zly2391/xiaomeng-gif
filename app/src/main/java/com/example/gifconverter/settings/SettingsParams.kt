@@ -38,18 +38,20 @@ object SettingsParams {
             write = { c, v -> c.copy(ffmpeg = c.ffmpeg.copy(resolution = v.toInt())) }
         ),
         ParamSpec(
-            key = "threads", title = "输入线程数",
+            key = "threads", title = "输入处理线程数", label = "处理线程数",
             sliderId = R.id.slider_threads, valueId = R.id.tv_threads_value,
             min = 1f, max = 8f, step = 1f, decimals = 0, isInteger = true,
-            defaultValue = 4f, errorMessage = "线程数必须在 1-8 之间",
+            defaultValue = 4f, errorMessage = "处理线程数必须在 1-8 之间",
             read = { it.ffmpeg.threads.toFloat() },
             write = { c, v -> c.copy(ffmpeg = c.ffmpeg.copy(threads = v.toInt())) }
         ),
         ParamSpec(
             key = "quality", title = "输入质量", label = "Gifski 质量",
             sliderId = R.id.slider_gifski_quality, valueId = R.id.tv_gifski_quality_value,
-            min = 50f, max = 100f, step = 5f, decimals = 0, isInteger = true,
-            defaultValue = 90f, errorMessage = "Gifski 质量必须在 50-100 之间",
+            // 下限放开到 30：小体积可更极致，低档画质明显崩坏
+            // （设置页注脚提示）；小体积预设仍 70，不跟随下探
+            min = 30f, max = 100f, step = 5f, decimals = 0, isInteger = true,
+            defaultValue = 90f, errorMessage = "Gifski 质量必须在 30-100 之间",
             read = { it.gifski.quality.toFloat() },
             write = { c, v -> c.copy(gifski = c.gifski.copy(quality = v.toInt())) }
         ),
@@ -74,7 +76,9 @@ object SettingsParams {
             key = "lossyQuality", title = "输入有损压缩质量（越低体积越小）",
             label = "有损压缩质量",
             sliderId = R.id.slider_lossy, valueId = R.id.tv_lossy_value,
-            min = 0f, max = 100f, step = 10f, decimals = 0, isInteger = true,
+            // 步长 10 细化到 5：体积/画质可更细调（旧值均为 10 的
+            // 倍数，仍在新步长格点上，无迁移问题）
+            min = 0f, max = 100f, step = 5f, decimals = 0, isInteger = true,
             defaultValue = 100f, errorMessage = "有损压缩质量必须在 0-100 之间",
             read = { it.gifski.lossyQuality.toFloat() },
             write = { c, v -> c.copy(gifski = c.gifski.copy(lossyQuality = v.toInt())) }
@@ -90,7 +94,7 @@ object SettingsParams {
         ),
         // gradfun 参数常驻配置；validate 仅在开启时校验（旧口径）
         ParamSpec(
-            key = "gradfunStrength", title = "渐变修复强度",
+            key = "gradfunStrength", title = "渐变修复·强度",
             sliderId = R.id.slider_gradfun_strength, valueId = R.id.tv_gradfun_strength_value,
             min = 0.6f, max = 16f, step = 0.1f, decimals = 1, isInteger = false,
             defaultValue = 1.2f, errorMessage = "渐变修复强度必须在 0.6-16 之间",
@@ -100,7 +104,7 @@ object SettingsParams {
             write = { c, v -> c.withFilters { it.copy(gradfunStrength = v) } }
         ),
         ParamSpec(
-            key = "gradfunRadius", title = "渐变修复半径",
+            key = "gradfunRadius", title = "渐变修复·半径",
             sliderId = R.id.slider_gradfun_radius, valueId = R.id.tv_gradfun_radius_value,
             min = 8f, max = 32f, step = 1f, decimals = 0, isInteger = true,
             defaultValue = 10f, errorMessage = "渐变修复半径必须在 8-32 之间",
@@ -114,7 +118,7 @@ object SettingsParams {
         // 见 AppConfig.fromPrefs。0 表示该通道近乎关闭（命令层映射
         // 0.01，避开 hqdn3d 把 0 当默认推导的语义）
         ParamSpec(
-            key = "denoiseLumaSpatial", title = "亮度空间强度",
+            key = "denoiseLumaSpatial", title = "降噪·亮度空间强度",
             sliderId = R.id.slider_denoise_luma_spatial,
             valueId = R.id.tv_denoise_luma_spatial_value,
             min = 0f, max = 10f, step = 0.5f, decimals = 1, isInteger = false,
@@ -129,7 +133,7 @@ object SettingsParams {
             }
         ),
         ParamSpec(
-            key = "denoiseChromaSpatial", title = "色度空间强度",
+            key = "denoiseChromaSpatial", title = "降噪·色度空间强度",
             sliderId = R.id.slider_denoise_chroma_spatial,
             valueId = R.id.tv_denoise_chroma_spatial_value,
             min = 0f, max = 10f, step = 0.5f, decimals = 1, isInteger = false,
@@ -144,7 +148,7 @@ object SettingsParams {
             }
         ),
         ParamSpec(
-            key = "denoiseLumaTemporal", title = "亮度时域强度",
+            key = "denoiseLumaTemporal", title = "降噪·亮度时域强度",
             sliderId = R.id.slider_denoise_luma_temporal,
             valueId = R.id.tv_denoise_luma_temporal_value,
             min = 0f, max = 15f, step = 0.5f, decimals = 1, isInteger = false,
@@ -159,7 +163,7 @@ object SettingsParams {
             }
         ),
         ParamSpec(
-            key = "denoiseChromaTemporal", title = "色度时域强度",
+            key = "denoiseChromaTemporal", title = "降噪·色度时域强度",
             sliderId = R.id.slider_denoise_chroma_temporal,
             valueId = R.id.tv_denoise_chroma_temporal_value,
             min = 0f, max = 15f, step = 0.5f, decimals = 1, isInteger = false,
@@ -175,7 +179,7 @@ object SettingsParams {
         ),
         // 锐化：尺寸 3-11 奇数（步长 2），强度 0-2
         ParamSpec(
-            key = "sharpenLumaSizeX", title = "亮度矩阵大小X",
+            key = "sharpenLumaSizeX", title = "锐化·亮度矩阵大小X",
             sliderId = R.id.slider_sharpen_luma_size_x,
             valueId = R.id.tv_sharpen_luma_size_x_value,
             min = 3f, max = 11f, step = 2f, decimals = 0, isInteger = true,
@@ -192,7 +196,7 @@ object SettingsParams {
             }
         ),
         ParamSpec(
-            key = "sharpenLumaSizeY", title = "亮度矩阵大小Y",
+            key = "sharpenLumaSizeY", title = "锐化·亮度矩阵大小Y",
             sliderId = R.id.slider_sharpen_luma_size_y,
             valueId = R.id.tv_sharpen_luma_size_y_value,
             min = 3f, max = 11f, step = 2f, decimals = 0, isInteger = true,
@@ -209,7 +213,7 @@ object SettingsParams {
             }
         ),
         ParamSpec(
-            key = "sharpenChromaSizeX", title = "色度矩阵大小X",
+            key = "sharpenChromaSizeX", title = "锐化·色度矩阵大小X",
             sliderId = R.id.slider_sharpen_chroma_size_x,
             valueId = R.id.tv_sharpen_chroma_size_x_value,
             min = 3f, max = 11f, step = 2f, decimals = 0, isInteger = true,
@@ -226,7 +230,7 @@ object SettingsParams {
             }
         ),
         ParamSpec(
-            key = "sharpenChromaSizeY", title = "色度矩阵大小Y",
+            key = "sharpenChromaSizeY", title = "锐化·色度矩阵大小Y",
             sliderId = R.id.slider_sharpen_chroma_size_y,
             valueId = R.id.tv_sharpen_chroma_size_y_value,
             min = 3f, max = 11f, step = 2f, decimals = 0, isInteger = true,
@@ -243,7 +247,7 @@ object SettingsParams {
             }
         ),
         ParamSpec(
-            key = "sharpenLumaAmount", title = "亮度锐化强度",
+            key = "sharpenLumaAmount", title = "锐化·亮度强度",
             sliderId = R.id.slider_sharpen_luma_amount,
             valueId = R.id.tv_sharpen_luma_amount_value,
             min = 0f, max = 2f, step = 0.1f, decimals = 1, isInteger = false,
@@ -260,7 +264,7 @@ object SettingsParams {
             }
         ),
         ParamSpec(
-            key = "sharpenChromaAmount", title = "色度锐化强度",
+            key = "sharpenChromaAmount", title = "锐化·色度强度",
             sliderId = R.id.slider_sharpen_chroma_amount,
             valueId = R.id.tv_sharpen_chroma_amount_value,
             min = 0f, max = 2f, step = 0.1f, decimals = 1, isInteger = false,
@@ -278,7 +282,7 @@ object SettingsParams {
         ),
         // 色彩调整
         ParamSpec(
-            key = "brightness", title = "亮度",
+            key = "brightness", title = "调色·亮度",
             sliderId = R.id.slider_brightness, valueId = R.id.tv_brightness_value,
             min = -1f, max = 1f, step = 0.01f, decimals = 2, isInteger = false,
             defaultValue = 0.02f, errorMessage = "亮度必须在 -1~1 之间",
@@ -294,7 +298,7 @@ object SettingsParams {
             }
         ),
         ParamSpec(
-            key = "contrast", title = "对比度",
+            key = "contrast", title = "调色·对比度",
             sliderId = R.id.slider_contrast, valueId = R.id.tv_contrast_value,
             min = 0f, max = 3f, step = 0.01f, decimals = 2, isInteger = false,
             defaultValue = 1.08f, errorMessage = "对比度必须在 0~3 之间",
@@ -310,7 +314,7 @@ object SettingsParams {
             }
         ),
         ParamSpec(
-            key = "saturation", title = "饱和度",
+            key = "saturation", title = "调色·饱和度",
             sliderId = R.id.slider_saturation, valueId = R.id.tv_saturation_value,
             min = 0f, max = 3f, step = 0.01f, decimals = 2, isInteger = false,
             defaultValue = 1.1f, errorMessage = "饱和度必须在 0~3 之间",
@@ -326,7 +330,7 @@ object SettingsParams {
             }
         ),
         ParamSpec(
-            key = "gamma", title = "伽马",
+            key = "gamma", title = "调色·伽马",
             sliderId = R.id.slider_gamma, valueId = R.id.tv_gamma_value,
             min = 0.1f, max = 3f, step = 0.01f, decimals = 2, isInteger = false,
             defaultValue = 1.02f, errorMessage = "伽马必须在 0.1~3 之间",
@@ -342,7 +346,7 @@ object SettingsParams {
             }
         ),
         ParamSpec(
-            key = "hue", title = "色调",
+            key = "hue", title = "调色·色调",
             sliderId = R.id.slider_hue, valueId = R.id.tv_hue_value,
             min = -180f, max = 180f, step = 1f, decimals = 0, isInteger = true,
             defaultValue = 0f, errorMessage = "色相必须在 -180~180 之间",
@@ -358,7 +362,7 @@ object SettingsParams {
             }
         ),
         ParamSpec(
-            key = "gain", title = "增益",
+            key = "gain", title = "调色·增益",
             sliderId = R.id.slider_gain, valueId = R.id.tv_gain_value,
             min = 0f, max = 3f, step = 0.01f, decimals = 2, isInteger = false,
             defaultValue = 1f, errorMessage = "增益必须在 0~3 之间",
@@ -375,7 +379,7 @@ object SettingsParams {
         ),
         // 去色带
         ParamSpec(
-            key = "debandThreshold", title = "阈值", label = "去色带阈值",
+            key = "debandThreshold", title = "去色带·阈值", label = "去色带阈值",
             sliderId = R.id.slider_deband_threshold,
             valueId = R.id.tv_deband_threshold_value,
             // FFmpeg deband 阈值硬上限 0.5：滑杆范围与之对齐，
@@ -394,7 +398,7 @@ object SettingsParams {
             }
         ),
         ParamSpec(
-            key = "debandRange", title = "范围", label = "去色带范围",
+            key = "debandRange", title = "去色带·范围", label = "去色带范围",
             sliderId = R.id.slider_deband_range, valueId = R.id.tv_deband_range_value,
             min = 1f, max = 20f, step = 1f, decimals = 0, isInteger = true,
             defaultValue = 10f, errorMessage = "去色带范围必须在 1-20 之间",
@@ -410,7 +414,7 @@ object SettingsParams {
             }
         ),
         ParamSpec(
-            key = "debandGrain", title = "颗粒", label = "去色带颗粒",
+            key = "debandGrain", title = "去色带·颗粒", label = "去色带颗粒",
             sliderId = R.id.slider_deband_grain, valueId = R.id.tv_deband_grain_value,
             min = 0f, max = 100f, step = 1f, decimals = 0, isInteger = true,
             defaultValue = 0f, errorMessage = "去色带颗粒必须在 0-100 之间",
@@ -472,6 +476,9 @@ object SettingsParams {
             ffmpeg = config.ffmpeg.copy(
                 fps = fps,
                 resolution = resolution,
+                // 预设宽度须真正生效：套用即关原分辨率，否则宽度
+                // 被原分辨率覆盖、高亮也对不上（见 matches）
+                useOriginalResolution = false,
                 scaleAlgorithm = scaleAlgorithm,
                 zscaleDither = zscaleDither,
                 autoFpsFromSource = autoFpsFromSource
@@ -484,9 +491,13 @@ object SettingsParams {
             )
         )
 
-        /** 当前配置是否正好等于本预设（预设高亮判定；只比预设覆盖的字段）。 */
+        /**
+         * 当前配置是否正好等于本预设（预设高亮判定；只比预设覆盖的
+         * 字段）。原分辨率开启时宽度失效，高亮必须熄灭不误导。
+         */
         fun matches(config: AppConfig): Boolean =
-            config.ffmpeg.fps == fps &&
+            !config.ffmpeg.useOriginalResolution &&
+                config.ffmpeg.fps == fps &&
                 config.ffmpeg.resolution == resolution &&
                 config.ffmpeg.scaleAlgorithm == scaleAlgorithm &&
                 config.ffmpeg.zscaleDither == zscaleDither &&
@@ -497,7 +508,9 @@ object SettingsParams {
                 config.gifski.fastMode == fastMode
     }
 
-    // 预设数值与改造前 setupButtons 逐项一致，不得擅自调整
+    // 预设数值：标准档缩放升 spline36 与默认配置对齐（保默认画质，
+    // 新装/重置即高亮标准；spline16 仍可手动选）；小体积质量保持
+    // 70 不随质量下限下探到 30（低档崩坏，极致小体积手动调）
     val presets: List<PresetSpec> = listOf(
         PresetSpec(
             key = "small", buttonId = R.id.btn_preset_small,
@@ -510,7 +523,7 @@ object SettingsParams {
             key = "standard", buttonId = R.id.btn_preset_standard,
             fps = 15, resolution = 480, quality = 90, motionQuality = 100,
             lossyQuality = 100, fastMode = false,
-            scaleAlgorithm = AppConfig.FFmpegConfig.ScaleAlgorithm.ZSCALE_SPLINE16,
+            scaleAlgorithm = AppConfig.FFmpegConfig.ScaleAlgorithm.ZSCALE_SPLINE36,
             zscaleDither = AppConfig.FFmpegConfig.ZscaleDither.NONE
         ),
         PresetSpec(

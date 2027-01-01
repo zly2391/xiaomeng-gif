@@ -428,4 +428,105 @@ class SampleEstimatorTest {
         assertEquals(33L, SampleEstimator.frameCountForSegments(windows, 15))
         assertEquals(32L, SampleEstimator.frameCount(2_100, 15))
     }
+    @Test
+    fun cacheKeyIgnoresNonVolumeFields() {
+        val segments = listOf(TimeRange(0, 10_000))
+        val ffmpeg = AppConfig.FFmpegConfig()
+        val gifski = AppConfig.GifskiConfig()
+        val base = SampleEstimator.cacheKey("uri-a", segments, ffmpeg, gifski)
+        // 线程/速度/循环不影响体积：不失效
+        assertEquals(
+            base,
+            SampleEstimator.cacheKey(
+                "uri-a", segments, ffmpeg.copy(threads = 8), gifski
+            )
+        )
+        assertEquals(
+            base,
+            SampleEstimator.cacheKey(
+                "uri-a", segments, ffmpeg, gifski.copy(speed = 2f)
+            )
+        )
+        assertEquals(
+            base,
+            SampleEstimator.cacheKey(
+                "uri-a", segments, ffmpeg, gifski.copy(repeat = 3)
+            )
+        )
+        // 关闭态滤镜保留参数变化不影响样本：不失效
+        val disabledSharpen = ffmpeg.copy(
+            filters = ffmpeg.filters.copy(
+                sharpen = ffmpeg.filters.sharpen.copy(lumaAmount = 1.5f)
+            )
+        )
+        assertEquals(
+            base, SampleEstimator.cacheKey("uri-a", segments, disabledSharpen, gifski)
+        )
+        // 影响体积字段变化仍失效：快速/抖动/开启的滤镜/运动质量
+        assertFalse(
+            base == SampleEstimator.cacheKey(
+                "uri-a", segments, ffmpeg, gifski.copy(fastMode = true)
+            )
+        )
+        assertFalse(
+            base == SampleEstimator.cacheKey(
+                "uri-a", segments,
+                ffmpeg.copy(
+                    zscaleDither =
+                        AppConfig.FFmpegConfig.ZscaleDither.ERROR_DIFFUSION
+                ),
+                gifski
+            )
+        )
+        val sharpenOn = ffmpeg.copy(
+            filters = ffmpeg.filters.copy(sharpenEnabled = true)
+        )
+        assertFalse(
+            base == SampleEstimator.cacheKey("uri-a", segments, sharpenOn, gifski)
+        )
+        assertFalse(
+            base == SampleEstimator.cacheKey(
+                "uri-a", segments, ffmpeg, gifski.copy(motionQuality = 70)
+            )
+        )
+    }
+
+    @Test
+    fun roughFactorFastDitherSharpenGrain() {
+        val gifski = AppConfig.GifskiConfig()
+        val plain = AppConfig.FFmpegConfig()
+        assertEquals(1.0, SampleEstimator.roughFactor(plain, gifski), 0.0001)
+        assertTrue(
+            SampleEstimator.roughFactor(plain, gifski.copy(fastMode = true)) > 1.0
+        )
+        val dithered = plain.copy(
+            zscaleDither = AppConfig.FFmpegConfig.ZscaleDither.ERROR_DIFFUSION
+        )
+        assertTrue(SampleEstimator.roughFactor(dithered, gifski) > 1.0)
+        // swscale 档抖动不生效，系数不计
+        val swscale = dithered.copy(
+            scaleAlgorithm = AppConfig.FFmpegConfig.ScaleAlgorithm.LANCZOS
+        )
+        assertEquals(1.0, SampleEstimator.roughFactor(swscale, gifski), 0.0001)
+        val sharpen = plain.copy(
+            filters = plain.filters.copy(sharpenEnabled = true)
+        )
+        assertTrue(SampleEstimator.roughFactor(sharpen, gifski) > 1.0)
+        val grain = plain.copy(
+            filters = plain.filters.copy(
+                debandEnabled = true,
+                deband = plain.filters.deband.copy(grain = 100)
+            )
+        )
+        assertTrue(
+            SampleEstimator.roughFactor(grain, gifski) >
+                SampleEstimator.roughFactor(sharpen, gifski)
+        )
+        // 粗估随系数单调：快速模式估得更大
+        assertTrue(
+            SampleEstimator.roughEstimateBytes(
+                480, 854, 73, gifski.copy(fastMode = true), plain
+            ) > SampleEstimator.roughEstimateBytes(480, 854, 73, gifski, plain)
+        )
+    }
 }

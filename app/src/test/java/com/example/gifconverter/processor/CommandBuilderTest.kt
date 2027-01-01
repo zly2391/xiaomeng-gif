@@ -3,6 +3,7 @@ package com.example.gifconverter.processor
 import com.example.gifconverter.config.AppConfig
 import com.example.gifconverter.editor.TextOverlayConfig
 import com.example.gifconverter.editor.TimeRange
+import com.example.gifconverter.settings.SettingsParams
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
@@ -296,10 +297,11 @@ class CommandBuilderTest {
                 "fps=15:round=near",
                 "zscale=w=480:h=-2:filter=spline36:dither=none:rangein=input:range=input",
                 "setsar=1:1",
+                // 降噪在调色前：先去噪再增强，不放大噪声
+                "hqdn3d=2.0:1.5:3.0:2.5",
                 "eq=brightness=0.02:contrast=1.08:saturation=1.1:gamma=1.02",
                 "hue=h=30.0",
                 "colorchannelmixer=rr=1.2:gg=1.2:bb=1.2",
-                "hqdn3d=2.0:1.5:3.0:2.5",
                 "unsharp=5:5:0.5:3:3:0.2",
                 "deband=1thr=0.5000:2thr=0.5000:3thr=0.5000:4thr=0.5000:range=64:grain=100",
                 "gradfun=2.50:16"
@@ -504,35 +506,32 @@ class CommandBuilderTest {
         assertEquals("scale=w=480:h=-2:flags=lanczos", swscale)
     }
 
-    // ---- 四预设（数值与 SettingsActivity.applyPreset 调用一致） ----
+    // ---- 四预设（绑定 SettingsParams.applyTo，改表即测漂移） ----
 
     private fun presetCommands(
-        ffmpegConfig: AppConfig.FFmpegConfig,
-        gifskiConfig: AppConfig.GifskiConfig,
-        outputWidth: Int
+        presetKey: String,
+        outputWidth: Int,
+        resolvedFps: Int? = null
     ): Pair<List<String>, List<String>> {
+        val preset = SettingsParams.presets.first { it.key == presetKey }
+        val applied = preset.applyTo(AppConfig())
+        val ffmpegConfig = if (resolvedFps != null) {
+            applied.ffmpeg.copy(fps = resolvedFps)
+        } else {
+            applied.ffmpeg
+        }
         val ffmpegCommand = FfmpegCommandBuilder.buildFrameExtractCommandArray(
             ffmpeg, input, listOf(TimeRange(0, 5_000)), ffmpegConfig, outputWidth
         )
         val gifskiCommand = FfmpegCommandBuilder.buildGifskiCommandArray(
-            gifski, "/data/cache/out.gif", gifskiConfig, ffmpegConfig, outputWidth
+            gifski, "/data/cache/out.gif", applied.gifski, ffmpegConfig, outputWidth
         )
         return ffmpegCommand to gifskiCommand
     }
 
     @Test
     fun presetSmallVolumeCommands() {
-        val (ffmpegCommand, gifskiCommand) = presetCommands(
-            AppConfig.FFmpegConfig(
-                fps = 10, resolution = 240,
-                scaleAlgorithm = AppConfig.FFmpegConfig.ScaleAlgorithm.ZSCALE_BILINEAR,
-                zscaleDither = AppConfig.FFmpegConfig.ZscaleDither.NONE
-            ),
-            AppConfig.GifskiConfig(
-                quality = 70, motionQuality = 70, lossyQuality = 70, fastMode = true
-            ),
-            outputWidth = 240
-        )
+        val (ffmpegCommand, gifskiCommand) = presetCommands("small", 240)
         val vf = ffmpegCommand[ffmpegCommand.indexOf("-filter_complex") + 1]
         assertTrue(vf.startsWith("[0:V]fps=10:round=near,"))
         assertTrue(vf.contains("zscale=w=240:h=-2:filter=bilinear:dither=none:"))
@@ -549,17 +548,10 @@ class CommandBuilderTest {
 
     @Test
     fun presetStandardCommands() {
-        val (ffmpegCommand, gifskiCommand) = presetCommands(
-            AppConfig.FFmpegConfig(
-                fps = 15, resolution = 480,
-                scaleAlgorithm = AppConfig.FFmpegConfig.ScaleAlgorithm.ZSCALE_SPLINE16,
-                zscaleDither = AppConfig.FFmpegConfig.ZscaleDither.NONE
-            ),
-            AppConfig.GifskiConfig(quality = 90, motionQuality = 100, lossyQuality = 100),
-            outputWidth = 480
-        )
+        // 标准档缩放 spline36 与默认配置对齐（新装即高亮标准）
+        val (ffmpegCommand, gifskiCommand) = presetCommands("standard", 480)
         val vf = ffmpegCommand[ffmpegCommand.indexOf("-filter_complex") + 1]
-        assertTrue(vf.contains("zscale=w=480:h=-2:filter=spline16:dither=none:"))
+        assertTrue(vf.contains("zscale=w=480:h=-2:filter=spline36:dither=none:"))
         assertEquals(
             listOf(
                 gifski, "--quality", "90", "--motion-quality", "100",
@@ -572,15 +564,7 @@ class CommandBuilderTest {
 
     @Test
     fun presetHighQualityCommands() {
-        val (ffmpegCommand, gifskiCommand) = presetCommands(
-            AppConfig.FFmpegConfig(
-                fps = 24, resolution = 720,
-                scaleAlgorithm = AppConfig.FFmpegConfig.ScaleAlgorithm.ZSCALE_SPLINE36,
-                zscaleDither = AppConfig.FFmpegConfig.ZscaleDither.ORDERED
-            ),
-            AppConfig.GifskiConfig(quality = 100, motionQuality = 100, lossyQuality = 100),
-            outputWidth = 720
-        )
+        val (ffmpegCommand, gifskiCommand) = presetCommands("high", 720)
         val vf = ffmpegCommand[ffmpegCommand.indexOf("-filter_complex") + 1]
         assertTrue(vf.startsWith("[0:V]fps=24:round=near,"))
         assertTrue(vf.contains("zscale=w=720:h=-2:filter=spline36:dither=ordered:"))
@@ -594,18 +578,9 @@ class CommandBuilderTest {
     fun presetUltimateCommandsWithResolvedAutoFps() {
         // 极致预设 fps=15 只是占位，convertWithPipe 入口按源整除解析后
         // 才传给构造层；这里以源 48fps 解析出 24 的生效配置钉快照
-        val resolved = AppConfig.FFmpegConfig(
-            fps = AppConfig.divisorFps(48f), resolution = 640,
-            scaleAlgorithm = AppConfig.FFmpegConfig.ScaleAlgorithm.ZSCALE_SPLINE36,
-            zscaleDither = AppConfig.FFmpegConfig.ZscaleDither.ERROR_DIFFUSION,
-            autoFpsFromSource = true
-        )
-        assertEquals(24, resolved.fps)
-        val (ffmpegCommand, gifskiCommand) = presetCommands(
-            resolved,
-            AppConfig.GifskiConfig(quality = 100, motionQuality = 100, lossyQuality = 100),
-            outputWidth = 640
-        )
+        assertEquals(24, AppConfig.divisorFps(48f))
+        val (ffmpegCommand, gifskiCommand) =
+            presetCommands("ultimate", 640, resolvedFps = 24)
         val vf = ffmpegCommand[ffmpegCommand.indexOf("-filter_complex") + 1]
         assertEquals(
             "[0:V]fps=24:round=near," +
@@ -621,6 +596,70 @@ class CommandBuilderTest {
             ),
             gifskiCommand
         )
+    }
+
+    @Test
+    fun sharpenDistinctXyPositionMapping() {
+        // X/Y 互异值钉位置：lumaX:lumaY:lumaAmt:chromaX:chromaY:chromaAmt
+        val config = AppConfig.FFmpegConfig(
+            filters = AppConfig.FFmpegConfig.FilterConfig(
+                sharpenEnabled = true,
+                sharpen = AppConfig.FFmpegConfig.SharpenConfig(
+                    lumaSizeX = 3, lumaSizeY = 7, lumaAmount = 1.1f,
+                    chromaSizeX = 9, chromaSizeY = 5, chromaAmount = 0.3f
+                ),
+                gradfun = false
+            )
+        )
+        assertTrue(
+            FfmpegCommandBuilder.buildBaseFilters(config, 480)
+                .contains("unsharp=3:7:1.1:9:5:0.3")
+        )
+    }
+
+    @Test
+    fun debandNormalRangeExactSnapshot() {
+        // 正常区间精确快照（不只测超范围钳制）
+        val config = AppConfig.FFmpegConfig(
+            filters = AppConfig.FFmpegConfig.FilterConfig(
+                debandEnabled = true,
+                deband = AppConfig.FFmpegConfig.DebandConfig(
+                    threshold = 0.25f, range = 12, grain = 30
+                ),
+                gradfun = false
+            )
+        )
+        assertTrue(
+            FfmpegCommandBuilder.buildBaseFilters(config, 480).contains(
+                "deband=1thr=0.2500:2thr=0.2500:3thr=0.2500:" +
+                    "4thr=0.2500:range=12:grain=30"
+            )
+        )
+    }
+
+    @Test
+    fun cappedFpsThreadsAndOriginalWidthReachCommandLayer() {
+        // 手动帧率封顶/线程封顶解析后进命令；原分辨率生效宽进缩放
+        val cappedFps = ConversionBudget.cappedFps(30, 15f)
+        val threads = ConversionBudget.effectiveThreads(8, cores = 4)
+        assertEquals(15, cappedFps)
+        assertEquals(3, threads)
+        val resolution = AppConfig.resolveOutputWidth(
+            AppConfig.FFmpegConfig(useOriginalResolution = true, resolution = 480),
+            sourceWidth = 1080, sourceHeight = 2400
+        )
+        assertEquals(1080, resolution.effectiveWidth)
+        val config = AppConfig.FFmpegConfig(
+            fps = cappedFps, threads = threads, useOriginalResolution = true
+        )
+        val command = FfmpegCommandBuilder.buildFrameExtractCommandArray(
+            ffmpeg, input, listOf(TimeRange(0, 5_000)), config,
+            outputWidth = resolution.effectiveWidth
+        )
+        assertEquals("3", command[command.indexOf("-filter_threads") + 1])
+        val graph = command[command.indexOf("-filter_complex") + 1]
+        assertTrue(graph.startsWith("[0:V]fps=15:round=near,"))
+        assertTrue(graph.contains("zscale=w=1080:"))
     }
 
     // ---- Gifski 命令 ----

@@ -54,6 +54,8 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var switchUseOriginalResolution: SwitchMaterial
     private lateinit var switchAutoFps: SwitchMaterial
     private lateinit var tvDitherNote: TextView
+    private lateinit var tvDebandGradfunNote: TextView
+    private lateinit var btnSave: MaterialButton
     private lateinit var switchFast: SwitchMaterial
     private lateinit var switchCustomExport: SwitchMaterial
     private lateinit var tvExportPath: TextView
@@ -96,13 +98,13 @@ class SettingsActivity : AppCompatActivity() {
                 // 持久化授权须在选择时向系统取得，重启后仍可写入该目录
                 // （部分第三方 provider 不支持，失败也不影响本次使用）；
                 // 选择本身待点保存才落盘，放弃修改时释放这份新授权
-                runCatching {
+                val persistGranted = runCatching {
                     contentResolver.takePersistableUriPermission(
                         uri,
                         Intent.FLAG_GRANT_READ_URI_PERMISSION or
                             Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                     )
-                }
+                }.isSuccess
                 // 重复选目录释放上一份未落盘授权（阶段6 G36 不累积）
                 val previousPending = pendingExportUri
                 if (previousPending != null && previousPending != uri &&
@@ -114,7 +116,24 @@ class SettingsActivity : AppCompatActivity() {
                 pendingExportPath = uriToPath(uri).ifEmpty { uri.toString() }
                 refreshExportUi(enabled = true)
                 logger.d("SettingsActivity", "导出目录已选择（待保存）: $pendingExportPath")
-                Toast.makeText(this, "已选择导出目录，点击保存生效", Toast.LENGTH_SHORT).show()
+                if (persistGranted) {
+                    Toast.makeText(
+                        this, "已选择导出目录，点击保存生效", Toast.LENGTH_SHORT
+                    ).show()
+                } else {
+                    // 授权取得失败给明确出路，不等保存时才死循环报错
+                    AlertDialog.Builder(this)
+                        .setTitle("导出目录授权失败")
+                        .setMessage(
+                            "该目录不支持持久授权，重启后可能无法写入，" +
+                                "保存时会被拒绝。\n\n出路：换选系统文件管理器" +
+                                "中的本地目录；或关闭「使用自定义导出路径」" +
+                                "改用默认路径。当前参数尚未保存。"
+                        )
+                        .setPositiveButton("知道了", null)
+                        .show()
+                }
+                refreshDirtyIndicator()
             } catch (e: Exception) {
                 logger.e("SettingsActivity", "选择导出路径失败", e)
                 Toast.makeText(this, "选择导出路径失败: ${e.message}", Toast.LENGTH_SHORT).show()
@@ -219,6 +238,7 @@ class SettingsActivity : AppCompatActivity() {
         switchUseOriginalResolution = findViewById(R.id.switch_use_original_resolution)
         switchAutoFps = findViewById(R.id.switch_auto_fps)
         tvDitherNote = findViewById(R.id.tv_dither_note)
+        tvDebandGradfunNote = findViewById(R.id.tv_deband_gradfun_note)
         switchFast = findViewById(R.id.switch_fast)
         switchCustomExport = findViewById(R.id.switch_custom_export)
         tvExportPath = findViewById(R.id.tv_export_path)
@@ -414,6 +434,8 @@ class SettingsActivity : AppCompatActivity() {
             apply(isChecked)
             binder.refreshGroup(group)
             binder.setGroupEnabled(group, isChecked)
+            refreshDebandGradfunNote()
+            refreshDirtyIndicator()
         }
     }
 
@@ -458,6 +480,8 @@ class SettingsActivity : AppCompatActivity() {
             )
             binder.refreshGroup(ParamGroup.GRADFUN)
             binder.setGroupEnabled(ParamGroup.GRADFUN, isChecked)
+            refreshDebandGradfunNote()
+            refreshDirtyIndicator()
         }
         // 原视频分辨率：开启后最大输出宽度滑杆失效
         switchUseOriginalResolution.setOnCheckedChangeListener { _, isChecked ->
@@ -466,6 +490,7 @@ class SettingsActivity : AppCompatActivity() {
                 ffmpeg = appConfig.ffmpeg.copy(useOriginalResolution = isChecked)
             )
             refreshResolutionEnabled()
+            updatePresetHighlight()
         }
         // 自动帧率独立开关：开时帧率滑杆禁用、数值显示自动；
         // 手动改帧率（滑杆/数字）退出自动的语义保留在参数表 userWrite
@@ -493,21 +518,20 @@ class SettingsActivity : AppCompatActivity() {
                     tvExportPath.text = "请选择导出目录"
                     launchFolderPicker(previousEnabled = false)
                 } else {
+                    // 关→开保留待保存选择，不必重选
                     tvExportPath.text = pendingExportPath
                 }
             } else {
-                // 关开关释放未落盘新授权；已落盘基线授权保存时再释放
-                val pending = pendingExportUri
-                if (pending != null &&
-                    pending.toString() != baselineExportUri
-                ) {
-                    releaseExportPermission(pending)
-                }
-                pendingExportUri = null
-                pendingExportPath = ""
+                // 关开关只停用、保留待保存选择与授权（误触关开可恢复）；
+                // 保存为默认路径时再释放旧授权，放弃修改时释放未落盘授权
                 btnSelectExportPath.isEnabled = false
-                tvExportPath.text = "使用默认路径"
+                tvExportPath.text = if (pendingExportUri != null) {
+                    "使用默认路径（已选目录保留，重新开启可恢复）"
+                } else {
+                    "使用默认路径"
+                }
             }
+            refreshDirtyIndicator()
         }
     }
 
@@ -530,6 +554,27 @@ class SettingsActivity : AppCompatActivity() {
         tvDitherNote.visibility = if (zscale) View.GONE else View.VISIBLE
     }
 
+    /** deband 与 gradfun 双开互斥提示（不强制关）：双重去色带叠加。 */
+    private fun refreshDebandGradfunNote() {
+        if (!::tvDebandGradfunNote.isInitialized) return
+        val both = appConfig.ffmpeg.filters.debandEnabled &&
+            appConfig.ffmpeg.filters.gradfun
+        tvDebandGradfunNote.visibility = if (both) View.VISIBLE else View.GONE
+    }
+
+    /** 脏状态指示：标题加星 + 保存按钮变色/加星（LakeUI 令牌内）。 */
+    private fun refreshDirtyIndicator() {
+        if (!::btnSave.isInitialized || !::appConfig.isInitialized) return
+        val dirty = isDirty()
+        supportActionBar?.title = dirtyTitle(dirty)
+        btnSave.text = if (dirty) "保存设置 *" else "保存设置"
+        btnSave.backgroundTintList = if (dirty) {
+            ColorStateList.valueOf(getColor(R.color.color_button_accent))
+        } else {
+            null
+        }
+    }
+
     private fun launchFolderPicker(previousEnabled: Boolean) {
         pickerAwaiting = true
         pickerPreviousEnabled = previousEnabled
@@ -544,6 +589,8 @@ class SettingsActivity : AppCompatActivity() {
         switchCustomExport.isChecked = enabled
         btnSelectExportPath.isEnabled = enabled
         tvExportPath.text = when {
+            !enabled && pendingExportUri != null ->
+                "使用默认路径（已选目录保留，重新开启可恢复）"
             !enabled -> "使用默认路径"
             pendingExportUri != null ->
                 pendingExportPath.ifEmpty { "已选择自定义目录" }
@@ -553,7 +600,8 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun setupButtons() {
-        findViewById<MaterialButton>(R.id.btn_save).setOnClickListener { saveSettings() }
+        btnSave = findViewById(R.id.btn_save)
+        btnSave.setOnClickListener { saveSettings() }
         findViewById<MaterialButton>(R.id.btn_reset).setOnClickListener {
             confirmReset()
         }
@@ -611,6 +659,7 @@ class SettingsActivity : AppCompatActivity() {
     /** 当前配置正好等于某预设时高亮对应按钮（手动改参后自动取消）。 */
     private fun updatePresetHighlight() {
         if (!::appConfig.isInitialized) return
+        refreshDirtyIndicator()
         for (preset in SettingsParams.presets) {
             val button = presetButtons[preset.key] ?: continue
             val selected = preset.matches(appConfig)
@@ -658,6 +707,7 @@ class SettingsActivity : AppCompatActivity() {
         switchGradfun.isChecked = appConfig.ffmpeg.filters.gradfun
         binder.setGroupEnabled(ParamGroup.GRADFUN, switchGradfun.isChecked)
         switchFast.isChecked = appConfig.gifski.fastMode
+        refreshDebandGradfunNote()
         // 导出区按待保存选择回填（预设/重置不覆盖未保存的导出开关）
         refreshExportUi(enabled = pendingExportEnabled)
         isLoadingSettings = false
@@ -714,7 +764,11 @@ class SettingsActivity : AppCompatActivity() {
             appConfig = appConfig.sanitized()
             val errors = appConfig.validate()
             if (errors.isNotEmpty()) {
-                Toast.makeText(this, errors.joinToString("；"), Toast.LENGTH_LONG).show()
+                Toast.makeText(
+                    this,
+                    errors.joinToString("；") + "（参数尚未保存）",
+                    Toast.LENGTH_LONG
+                ).show()
                 return false
             }
             val exportEnabled = switchCustomExport.isChecked
@@ -726,13 +780,11 @@ class SettingsActivity : AppCompatActivity() {
             ) {
                 Toast.makeText(
                     this,
-                    if (exportEnabled && pendingExportUri == null &&
+                    exportSaveErrorMessage(
+                        exportEnabled,
+                        pendingExportUri != null,
                         pendingExportPath.isEmpty()
-                    ) {
-                        "请选择导出目录"
-                    } else {
-                        "导出目录不可写或授权已失效，请重新选择"
-                    },
+                    ),
                     Toast.LENGTH_LONG
                 ).show()
                 return false
@@ -744,22 +796,31 @@ class SettingsActivity : AppCompatActivity() {
                 if (exportEnabled) pendingExportPath else ""
             )
             if (!saved) {
-                Toast.makeText(this, "保存设置失败，请重试", Toast.LENGTH_SHORT).show()
+                Toast.makeText(
+                    this, "保存设置失败，参数尚未保存，请重试",
+                    Toast.LENGTH_SHORT
+                ).show()
                 return false
             }
-            // 旧目录授权随选择变更释放，不累积
+            // 旧目录授权随选择变更释放，不累积（关开关保存默认路径
+            // 时即使待保存选择保留了旧目录，也释放已落盘授权）
             if (oldSavedUri != null &&
-                oldSavedUri.toString() != pendingExportUri?.toString()
+                (!exportEnabled ||
+                    oldSavedUri.toString() != pendingExportUri?.toString())
             ) {
                 releaseExportPermission(oldSavedUri)
             }
             baselineConfig = AppConfig.encodeState(appConfig)
             captureExportBaseline()
+            refreshDirtyIndicator()
             Toast.makeText(this, "设置已保存", Toast.LENGTH_SHORT).show()
             finish()
             true
         } catch (e: Exception) {
-            Toast.makeText(this, "保存设置失败: ${e.message}", Toast.LENGTH_SHORT).show()
+            Toast.makeText(
+                this, "保存设置失败，参数尚未保存: ${e.message}",
+                Toast.LENGTH_SHORT
+            ).show()
             false
         }
     }
@@ -816,6 +877,7 @@ class SettingsActivity : AppCompatActivity() {
         }
         AlertDialog.Builder(this)
             .setTitle(spec.title)
+            .setMessage(spec.rangeHint())
             .setView(editText)
             .setPositiveButton("确定") { _, _ ->
                 val input = editText.text.toString().trim()
@@ -823,12 +885,16 @@ class SettingsActivity : AppCompatActivity() {
                     Toast.makeText(this, "请输入数值", Toast.LENGTH_SHORT).show()
                     return@setPositiveButton
                 }
-                val value = spec.parseInput(input)
-                if (value == null) {
+                val parsed = spec.parseInputDetailed(input)
+                if (parsed == null) {
                     Toast.makeText(this, "请输入有效的数值", Toast.LENGTH_SHORT).show()
                     return@setPositiveButton
                 }
-                appConfig = spec.userWrite(appConfig, value)
+                // 越界/步长对齐明确提示已调整，不静默钳制
+                spec.clampedNotice(parsed)?.let { notice ->
+                    Toast.makeText(this, notice, Toast.LENGTH_LONG).show()
+                }
+                appConfig = spec.userWrite(appConfig, parsed.value)
                 if (spec.key == "fps") {
                     val wasLoading = isLoadingSettings
                     isLoadingSettings = true
@@ -902,6 +968,29 @@ AndroidX / Jetpack、Media3 (ExoPlayer) 1.11.2、Material Components 1.14.0、Ko
 
 各组件的完整许可文本与源码获取方式亦见仓库 README 的「开源许可」一节。"""
     }
+}
+
+/** 脏状态标题（纯函数）：有未保存修改时加星。 */
+internal fun dirtyTitle(dirty: Boolean): String =
+    if (dirty) "设置 *" else "设置"
+
+/**
+ * 导出校验失败文案（纯函数）：说明参数未存 + 明确出路
+ * （重选本地目录或关闭自定义导出用默认路径），不死循环。
+ */
+internal fun exportSaveErrorMessage(
+    exportEnabled: Boolean,
+    hasPendingUri: Boolean,
+    pendingPathEmpty: Boolean
+): String = when {
+    exportEnabled && !hasPendingUri && pendingPathEmpty ->
+        "请选择导出目录（参数尚未保存）"
+    exportEnabled ->
+        "导出目录不可写或授权已失效，参数尚未保存。" +
+            "请重新选择系统文件管理器中的本地目录，" +
+            "或关闭「使用自定义导出路径」改用默认路径后再保存"
+    else ->
+        "默认导出目录不可写，参数尚未保存，请检查存储空间后重试"
 }
 
 /**

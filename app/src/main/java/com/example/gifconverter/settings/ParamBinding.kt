@@ -69,11 +69,44 @@ data class ParamSpec(
         String.format(Locale.US, "%.${decimals}f", value)
 
     /** 解析数字输入：接受逗号小数点，解析后钳制对齐；非法返回 null。 */
-    fun parseInput(text: String): Float? {
+    fun parseInput(text: String): Float? = parseInputDetailed(text)?.value
+
+    /** 数字输入解析结果：越界/步长对齐不再静默，调用方据此提示用户。 */
+    data class ParsedInput(
+        val value: Float,
+        val outOfRange: Boolean,
+        val stepAdjusted: Boolean
+    )
+
+    fun parseInputDetailed(text: String): ParsedInput? {
         val parsed = text.trim().replace(',', '.').toFloatOrNull() ?: return null
         if (!parsed.isFinite()) return null
-        return align(parsed)
+        val aligned = align(parsed)
+        val outOfRange = parsed < min || parsed > max
+        return ParsedInput(
+            value = aligned,
+            outOfRange = outOfRange,
+            stepAdjusted = !outOfRange &&
+                kotlin.math.abs(aligned - parsed) > 0.0001f
+        )
     }
+
+    /** 对话框范围/步长提示（如「范围 5-30，步长 1」），与参数表单源。 */
+    fun rangeHint(): String =
+        "范围 ${trimNumber(min)}-${trimNumber(max)}，步长 ${trimNumber(step)}"
+
+    /** 越界钳制提示文案（纯函数）：说明已调整到边界值，不静默。 */
+    fun clampedNotice(parsed: ParsedInput): String? = when {
+        parsed.outOfRange ->
+            "超出${rangeHint()}，已调整为 ${format(parsed.value)}"
+        parsed.stepAdjusted ->
+            "已按步长 ${trimNumber(step)} 调整为 ${format(parsed.value)}"
+        else -> null
+    }
+
+    private fun trimNumber(value: Float): String =
+        if (value % 1f == 0f) value.toInt().toString()
+        else String.format(Locale.US, "%.2f", value).trimEnd('0').trimEnd('.')
 }
 
 /**

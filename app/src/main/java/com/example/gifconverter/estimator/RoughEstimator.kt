@@ -54,7 +54,9 @@ internal fun estimateGifSizeBlocking(
     val sourceFps = probe.sourceFps
     val effectiveFps = SampleEstimator.effectiveFps(ffmpegConfig, sourceFps)
     val frameCount = SampleEstimator.frameCount(durationMs, effectiveFps)
-    return SampleEstimator.roughEstimateBytes(outWidth, outHeight, frameCount, gifskiConfig)
+    return SampleEstimator.roughEstimateBytes(
+        outWidth, outHeight, frameCount, gifskiConfig, ffmpegConfig
+    )
 }
 
 internal fun formatSize(bytes: Long): String {

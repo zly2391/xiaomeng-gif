@@ -287,16 +287,8 @@ object FfmpegCommandBuilder {
         filters.add("fps=${config.fps}:round=near")
         filters.add(buildScaleFilter(config, outputWidth))
         filters.add("setsar=1:1")
-        if (config.filters.colorAdjustEnabled) {
-            val color = config.filters.colorAdjust
-            filters.add("eq=brightness=${color.brightness}:contrast=${color.contrast}:saturation=${color.saturation}:gamma=${color.gamma}")
-            if (color.hue != 0f) {
-                filters.add("hue=h=${color.hue}")
-            }
-            if (color.gain != 1f) {
-                filters.add("colorchannelmixer=rr=${color.gain}:gg=${color.gain}:bb=${color.gain}")
-            }
-        }
+        // 降噪在调色前：先去噪再增强，避免调色把噪声放大后再降
+        // （缩放前降噪解码量大、性能代价高，故仍在缩放后输出尺寸跑）
         if (config.filters.denoiseEnabled) {
             val denoise = config.filters.denoise
             // hqdn3d 把 0 当「按默认推导」（ls=0→4 等），滑杆 0 的
@@ -312,6 +304,16 @@ object FfmpegCommandBuilder {
                     "${strength(denoise.lumaTemporal, 15f)}:" +
                     strength(denoise.chromaTemporal, 15f)
             )
+        }
+        if (config.filters.colorAdjustEnabled) {
+            val color = config.filters.colorAdjust
+            filters.add("eq=brightness=${color.brightness}:contrast=${color.contrast}:saturation=${color.saturation}:gamma=${color.gamma}")
+            if (color.hue != 0f) {
+                filters.add("hue=h=${color.hue}")
+            }
+            if (color.gain != 1f) {
+                filters.add("colorchannelmixer=rr=${color.gain}:gg=${color.gain}:bb=${color.gain}")
+            }
         }
         if (config.filters.sharpenEnabled) {
             val sharpen = config.filters.sharpen

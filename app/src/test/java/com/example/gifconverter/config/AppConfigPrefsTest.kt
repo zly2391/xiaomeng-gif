@@ -274,11 +274,11 @@ class AppConfigPrefsTest {
         assertEquals(30, config.ffmpeg.fps)
         assertEquals(1080, config.ffmpeg.resolution)
         assertEquals(8, config.ffmpeg.threads)
-        assertEquals(50, config.gifski.quality)
+        assertEquals(30, config.gifski.quality)
         assertEquals(100, config.gifski.motionQuality)
         assertEquals(0, config.gifski.repeat)
-        // lossy 步长 10 对齐：55→60
-        assertEquals(60, config.gifski.lossyQuality)
+        // lossy 步长 5：55 本就在格点上保留
+        assertEquals(55, config.gifski.lossyQuality)
         assertEquals(3f, config.gifski.speed)
     }
 

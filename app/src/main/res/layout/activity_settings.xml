@@ -303,6 +303,16 @@
 
                     </LinearLayout>
 
+
+                    <TextView
+                        android:id="@+id/tv_threads_cap_note"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/settings_threads_cap_note"
+                        android:textSize="@dimen/text_caption"
+                        android:textColor="@color/color_text_hint"
+                        android:layout_marginBottom="@dimen/spacing_medium"/>
+
                     <!-- 帧率 -->
                     <LinearLayout
                         android:layout_width="match_parent"
@@ -343,6 +353,16 @@
                             android:textStyle="bold"/>
 
                     </LinearLayout>
+
+
+                    <TextView
+                        android:id="@+id/tv_fps_cap_note"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/settings_fps_cap_note"
+                        android:textSize="@dimen/text_caption"
+                        android:textColor="@color/color_text_hint"
+                        android:layout_marginBottom="@dimen/spacing_medium"/>
 
                     <!-- 自动帧率开关 -->
                     <LinearLayout
@@ -960,6 +980,17 @@
 
                     </LinearLayout>
 
+
+                    <TextView
+                        android:id="@+id/tv_deband_gradfun_note"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/settings_deband_gradfun_note"
+                        android:textSize="@dimen/text_caption"
+                        android:textColor="@color/color_text_hint"
+                        android:layout_marginBottom="@dimen/spacing_medium"
+                        android:visibility="gone"/>
+
                     <!-- 去色带详细设置 -->
                     <LinearLayout
                         android:layout_width="match_parent"
@@ -1122,6 +1153,16 @@
                             android:checked="false"/>
 
                     </LinearLayout>
+
+
+                    <TextView
+                        android:id="@+id/tv_color_default_note"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/settings_color_default_note"
+                        android:textSize="@dimen/text_caption"
+                        android:textColor="@color/color_text_hint"
+                        android:layout_marginBottom="@dimen/spacing_medium"/>
 
                     <!-- 调色详细设置 -->
                     <LinearLayout
@@ -1412,6 +1453,15 @@
 
                     </LinearLayout>
 
+                    <TextView
+                        android:id="@+id/tv_gradfun_default_note"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/settings_gradfun_default_note"
+                        android:textSize="@dimen/text_caption"
+                        android:textColor="@color/color_text_hint"
+                        android:layout_marginBottom="@dimen/spacing_medium"/>
+
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
@@ -1495,107 +1545,6 @@
 
             </com.google.android.material.card.MaterialCardView>
 
-            <!-- 导出设置卡片 -->
-            <com.google.android.material.card.MaterialCardView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginBottom="@dimen/spacing_medium"
-                app:cardCornerRadius="@dimen/radius_large"
-                app:cardElevation="0dp"
-                app:cardBackgroundColor="@color/color_glass"
-                app:strokeColor="@color/color_glass_stroke"
-                app:strokeWidth="1dp">
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:orientation="vertical"
-                    android:padding="@dimen/spacing_medium">
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="@string/settings_export_section"
-                        android:textSize="@dimen/text_title"
-                        android:textStyle="bold"
-                        android:textColor="@color/color_accent_text"
-                        android:layout_marginBottom="@dimen/spacing_small"/>
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="@string/settings_export_section_desc"
-                        android:textSize="@dimen/text_caption"
-                        android:textColor="@color/color_text_hint"
-                        android:layout_marginBottom="@dimen/spacing_medium"/>
-
-                    <!-- 使用自定义导出路径开关 -->
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:orientation="horizontal"
-                        android:gravity="center_vertical"
-                        android:layout_marginBottom="@dimen/spacing_medium">
-
-                        <TextView
-                            android:id="@+id/label_switch_custom_export"
-                            android:labelFor="@id/switch_custom_export"
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:text="@string/settings_custom_export_path"
-                            android:textSize="@dimen/text_body"
-                            android:textColor="@color/color_text_secondary"/>
-
-                        <com.google.android.material.switchmaterial.SwitchMaterial
-                            android:contentDescription="@string/settings_custom_export_path"
-                            android:id="@+id/switch_custom_export"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:minHeight="48dp"
-                            android:checked="false"/>
-
-                    </LinearLayout>
-
-                    <!-- 当前导出路径显示 -->
-                    <TextView
-                        android:id="@+id/tv_export_path"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:text="@string/settings_default_export_path"
-                        android:textSize="@dimen/text_caption"
-                        android:textColor="@color/color_text_secondary"
-                        android:layout_marginBottom="@dimen/spacing_medium"
-                        android:padding="12dp"
-                        android:background="@drawable/settings_spinner_bg"
-                        android:maxLines="2"
-                        android:ellipsize="middle"
-                        android:enabled="false"/>
-
-                    <!-- 选择导出路径按钮 -->
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btn_select_export_path"
-                        android:layout_width="match_parent"
-                        android:layout_height="48dp"
-                        android:text="@string/btn_select_export_folder"
-                        android:textSize="@dimen/text_body"
-                        android:textColor="@color/white"
-                        app:backgroundTint="@color/color_button_primary"
-                        app:cornerRadius="24dp"
-                        android:enabled="false"/>
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="@string/settings_export_save_note"
-                        android:textSize="@dimen/text_caption"
-                        android:textColor="@color/color_text_hint"
-                        android:layout_marginTop="@dimen/spacing_small"/>
-
-                </LinearLayout>
-
-            </com.google.android.material.card.MaterialCardView>
-
             <!-- Gifski 设置卡片 -->
             <com.google.android.material.card.MaterialCardView
                 android:layout_width="match_parent"
@@ -1629,6 +1578,139 @@
                         android:textSize="@dimen/text_caption"
                         android:textColor="@color/color_text_hint"
                         android:layout_marginBottom="@dimen/spacing_medium"/>
+
+                    <!-- 质量 -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:gravity="center_vertical"
+                        android:layout_marginBottom="@dimen/spacing_medium">
+
+                        <TextView
+                            android:id="@+id/label_slider_gifski_quality"
+                            android:labelFor="@id/slider_gifski_quality"
+                            android:layout_width="100dp"
+                            android:layout_height="wrap_content"
+                            android:text="@string/settings_quality"
+                            android:textSize="@dimen/text_body"
+                            android:textColor="@color/color_text_secondary"/>
+
+                        <com.google.android.material.slider.Slider
+                            android:contentDescription="@string/settings_quality"
+                            android:id="@+id/slider_gifski_quality"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:valueFrom="30"
+                            android:valueTo="100"
+                            android:stepSize="5"
+                            android:value="90"/>
+
+                        <TextView
+                            android:id="@+id/tv_gifski_quality_value"
+                            android:layout_width="50dp"
+                            android:layout_height="wrap_content"
+                            android:minHeight="48dp"
+                            android:gravity="end|center_vertical"
+                            android:text="90"
+                            android:textSize="@dimen/text_body"
+                            android:textColor="@color/color_accent_text"
+                            android:textStyle="bold"/>
+
+                    </LinearLayout>
+
+
+                    <TextView
+                        android:id="@+id/tv_quality_low_note"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/settings_quality_low_note"
+                        android:textSize="@dimen/text_caption"
+                        android:textColor="@color/color_text_hint"
+                        android:layout_marginBottom="@dimen/spacing_medium"/>
+
+                    <!-- 运动质量 -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:gravity="center_vertical"
+                        android:layout_marginBottom="@dimen/spacing_medium">
+
+                        <TextView
+                            android:id="@+id/label_slider_motion_quality"
+                            android:labelFor="@id/slider_motion_quality"
+                            android:layout_width="100dp"
+                            android:layout_height="wrap_content"
+                            android:text="@string/settings_motion_quality"
+                            android:textSize="@dimen/text_body"
+                            android:textColor="@color/color_text_secondary"/>
+
+                        <com.google.android.material.slider.Slider
+                            android:contentDescription="@string/settings_motion_quality"
+                            android:id="@+id/slider_motion_quality"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:valueFrom="50"
+                            android:valueTo="100"
+                            android:stepSize="5"
+                            android:value="100"/>
+
+                        <TextView
+                            android:id="@+id/tv_motion_quality_value"
+                            android:layout_width="50dp"
+                            android:layout_height="wrap_content"
+                            android:minHeight="48dp"
+                            android:gravity="end|center_vertical"
+                            android:text="100"
+                            android:textSize="@dimen/text_body"
+                            android:textColor="@color/color_accent_text"
+                            android:textStyle="bold"/>
+
+                    </LinearLayout>
+
+                    <!-- 有损压缩 -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:gravity="center_vertical"
+                        android:layout_marginBottom="@dimen/spacing_medium">
+
+                        <TextView
+                            android:id="@+id/label_slider_lossy"
+                            android:labelFor="@id/slider_lossy"
+                            android:layout_width="100dp"
+                            android:layout_height="wrap_content"
+                            android:text="@string/settings_lossy_quality"
+                            android:textSize="@dimen/text_body"
+                            android:textColor="@color/color_text_secondary"/>
+
+                        <com.google.android.material.slider.Slider
+                            android:contentDescription="@string/settings_lossy_quality"
+                            android:id="@+id/slider_lossy"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:valueFrom="0"
+                            android:valueTo="100"
+                            android:stepSize="5"
+                            android:value="100"/>
+
+                        <TextView
+                            android:id="@+id/tv_lossy_value"
+                            android:layout_width="60dp"
+                            android:layout_height="wrap_content"
+                            android:minHeight="48dp"
+                            android:gravity="end|center_vertical"
+                            android:text="100"
+                            android:textSize="@dimen/text_body"
+                            android:textColor="@color/color_accent_text"
+                            android:textStyle="bold"/>
+
+                    </LinearLayout>
 
                     <!-- 快速模式 -->
                     <LinearLayout
@@ -1740,7 +1822,45 @@
 
                     </LinearLayout>
 
-                    <!-- 质量 -->
+                </LinearLayout>
+
+            </com.google.android.material.card.MaterialCardView>
+
+            <!-- 导出设置卡片 -->
+            <com.google.android.material.card.MaterialCardView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="@dimen/spacing_medium"
+                app:cardCornerRadius="@dimen/radius_large"
+                app:cardElevation="0dp"
+                app:cardBackgroundColor="@color/color_glass"
+                app:strokeColor="@color/color_glass_stroke"
+                app:strokeWidth="1dp">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:padding="@dimen/spacing_medium">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/settings_export_section"
+                        android:textSize="@dimen/text_title"
+                        android:textStyle="bold"
+                        android:textColor="@color/color_accent_text"
+                        android:layout_marginBottom="@dimen/spacing_small"/>
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/settings_export_section_desc"
+                        android:textSize="@dimen/text_caption"
+                        android:textColor="@color/color_text_hint"
+                        android:layout_marginBottom="@dimen/spacing_medium"/>
+
+                    <!-- 使用自定义导出路径开关 -->
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
@@ -1749,118 +1869,59 @@
                         android:layout_marginBottom="@dimen/spacing_medium">
 
                         <TextView
-                            android:id="@+id/label_slider_gifski_quality"
-                            android:labelFor="@id/slider_gifski_quality"
-                            android:layout_width="100dp"
-                            android:layout_height="wrap_content"
-                            android:text="@string/settings_quality"
-                            android:textSize="@dimen/text_body"
-                            android:textColor="@color/color_text_secondary"/>
-
-                        <com.google.android.material.slider.Slider
-                            android:contentDescription="@string/settings_quality"
-                            android:id="@+id/slider_gifski_quality"
+                            android:id="@+id/label_switch_custom_export"
+                            android:labelFor="@id/switch_custom_export"
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
-                            android:valueFrom="50"
-                            android:valueTo="100"
-                            android:stepSize="5"
-                            android:value="90"/>
+                            android:text="@string/settings_custom_export_path"
+                            android:textSize="@dimen/text_body"
+                            android:textColor="@color/color_text_secondary"/>
 
-                        <TextView
-                            android:id="@+id/tv_gifski_quality_value"
-                            android:layout_width="50dp"
+                        <com.google.android.material.switchmaterial.SwitchMaterial
+                            android:contentDescription="@string/settings_custom_export_path"
+                            android:id="@+id/switch_custom_export"
+                            android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:minHeight="48dp"
-                            android:gravity="end|center_vertical"
-                            android:text="90"
-                            android:textSize="@dimen/text_body"
-                            android:textColor="@color/color_accent_text"
-                            android:textStyle="bold"/>
+                            android:checked="false"/>
 
                     </LinearLayout>
 
-                    <!-- 有损压缩 -->
-                    <LinearLayout
+                    <!-- 当前导出路径显示 -->
+                    <TextView
+                        android:id="@+id/tv_export_path"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:orientation="horizontal"
-                        android:gravity="center_vertical"
-                        android:layout_marginBottom="@dimen/spacing_medium">
+                        android:text="@string/settings_default_export_path"
+                        android:textSize="@dimen/text_caption"
+                        android:textColor="@color/color_text_secondary"
+                        android:layout_marginBottom="@dimen/spacing_medium"
+                        android:padding="12dp"
+                        android:background="@drawable/settings_spinner_bg"
+                        android:maxLines="2"
+                        android:ellipsize="middle"
+                        android:enabled="false"/>
 
-                        <TextView
-                            android:id="@+id/label_slider_lossy"
-                            android:labelFor="@id/slider_lossy"
-                            android:layout_width="100dp"
-                            android:layout_height="wrap_content"
-                            android:text="@string/settings_lossy_quality"
-                            android:textSize="@dimen/text_body"
-                            android:textColor="@color/color_text_secondary"/>
-
-                        <com.google.android.material.slider.Slider
-                            android:contentDescription="@string/settings_lossy_quality"
-                            android:id="@+id/slider_lossy"
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:valueFrom="0"
-                            android:valueTo="100"
-                            android:stepSize="10"
-                            android:value="100"/>
-
-                        <TextView
-                            android:id="@+id/tv_lossy_value"
-                            android:layout_width="60dp"
-                            android:layout_height="wrap_content"
-                            android:minHeight="48dp"
-                            android:gravity="end|center_vertical"
-                            android:text="100"
-                            android:textSize="@dimen/text_body"
-                            android:textColor="@color/color_accent_text"
-                            android:textStyle="bold"/>
-
-                    </LinearLayout>
-
-                    <!-- 运动质量 -->
-                    <LinearLayout
+                    <!-- 选择导出路径按钮 -->
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btn_select_export_path"
                         android:layout_width="match_parent"
+                        android:layout_height="48dp"
+                        android:text="@string/btn_select_export_folder"
+                        android:textSize="@dimen/text_body"
+                        android:textColor="@color/white"
+                        app:backgroundTint="@color/color_button_primary"
+                        app:cornerRadius="24dp"
+                        android:enabled="false"/>
+
+                    <TextView
+                        android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:orientation="horizontal"
-                        android:gravity="center_vertical">
-
-                        <TextView
-                            android:id="@+id/label_slider_motion_quality"
-                            android:labelFor="@id/slider_motion_quality"
-                            android:layout_width="100dp"
-                            android:layout_height="wrap_content"
-                            android:text="@string/settings_motion_quality"
-                            android:textSize="@dimen/text_body"
-                            android:textColor="@color/color_text_secondary"/>
-
-                        <com.google.android.material.slider.Slider
-                            android:contentDescription="@string/settings_motion_quality"
-                            android:id="@+id/slider_motion_quality"
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:valueFrom="50"
-                            android:valueTo="100"
-                            android:stepSize="5"
-                            android:value="100"/>
-
-                        <TextView
-                            android:id="@+id/tv_motion_quality_value"
-                            android:layout_width="50dp"
-                            android:layout_height="wrap_content"
-                            android:minHeight="48dp"
-                            android:gravity="end|center_vertical"
-                            android:text="100"
-                            android:textSize="@dimen/text_body"
-                            android:textColor="@color/color_accent_text"
-                            android:textStyle="bold"/>
-
-                    </LinearLayout>
+                        android:text="@string/settings_export_save_note"
+                        android:textSize="@dimen/text_caption"
+                        android:textColor="@color/color_text_hint"
+                        android:layout_marginTop="@dimen/spacing_small"/>
 
                 </LinearLayout>
 

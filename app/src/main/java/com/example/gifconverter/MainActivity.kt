@@ -510,7 +510,8 @@ class MainActivity : AppCompatActivity() {
         }
         when (outcome) {
             is ConversionHolder.Outcome.Success -> showConversionSuccessDialog(
-                outcome.gifUri, outcome.fileSize, outcome.locationLabel
+                outcome.gifUri, outcome.fileSize, outcome.locationLabel,
+                outcome.notice
             )
             is ConversionHolder.Outcome.ExportFailed ->
                 showToast("转换完成，但保存失败，可直接重试")

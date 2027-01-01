@@ -28,7 +28,7 @@
   - 缩放算法 15 档：zscale（libzimg）7 档（spline36/spline64/lanczos/spline16/bicubic/bilinear/point，默认 spline36）+ swscale 回退 8 档（lanczos/spline/bicubic/gauss/sinc/bilinear/area/neighbor）
   - zscale 抖动 4 档（none/ordered/random/error_diffusion）
   - 参数预设：小体积 / 标准 / 高画质 / 极致画质（极致画质为 zscale spline36 + error_diffusion 抖动、640 宽、帧率按源帧率整除选取且上限 24、Gifski quality/motion-quality/lossy-quality 全 100）
-  - GIF 质量 / 运动质量 (1-100)
+  - GIF 质量 (30-100) / 运动质量 (50-100) / 有损质量 (0-100，步长 5)
   - 降噪、锐化、去色带、色彩调整等滤镜
 - **现代化界面**：Material3 设计
 
@@ -43,7 +43,7 @@
 | 视频处理 | FFmpeg 9.1 精简版 + libzimg 3.0.6 (arm64-v8a) |
 | GIF 编码 | Gifski 1.34.0 (arm64-v8a) |
 | 架构 | 模块化 (Activity / 自定义 View / 工具类分离) |
-| CI / 测试 | GitHub Actions（assembleDebug + assembleRelease 验证 + 337 个 JVM 单元测试；lint error 拦截 CI，当前 0 error） |
+| CI / 测试 | GitHub Actions（assembleDebug + assembleRelease 验证 + 350 个 JVM 单元测试；lint error 拦截 CI，当前 0 error） |
 
 ## 项目结构
 
@@ -98,7 +98,7 @@ app/src/main/java/com/example/gifconverter/  # 源码包名（内部），应用
 # Release 构建（有 keystore.properties 时用正式签名，否则回退 debug 签名）
 ./gradlew.bat assembleRelease
 
-# 单元测试（337 个 JVM 单元测试）
+# 单元测试（350 个 JVM 单元测试）
 ./gradlew.bat testDebugUnitTest
 
 # 代码规范检查（lint error 拦截 CI，当前 0 error）
@@ -195,6 +195,7 @@ FFmpeg is a trademark of Fabrice Bellard.
 - 修复时间线 dp 化观感回归：阶段5 把旧裸像素值直接当 dp 致刻度标签重叠、播放头圆点过大、轨道边距内缩；刻度字号 12→10sp、标签间隔改按实测文字宽自适应跳档（永不重叠）、播放头圆点 20→12dp、轨道边距收回，缩略图条恢复高度占比；单测 328→329
 - UI 美化（LakeUI 湖界质感+shadcn 结构，只借鉴设计原生等效实现）：暗黑深蓝/纯白浅蓝双主题（跟随系统/浅色/深色，设置页可切换记住）、窗口级背景光晕、毛玻璃卡片与顶底栏、胶囊按钮与渐变主按钮、线性图标全套去彩色（删除红色线性）、剪辑/裁剪保持深色沉浸毛玻璃工具栏、对话框跟随主题圆角卡片、文字对话框胶囊按钮与品牌色滑杆；只动视觉，功能/设置兼容不变
 - 设置生效审计必修批：帧率×播放速度按封顶/整除后的生效帧率校验（源 15fps 设 30fps×2x 不再误拒、真超限仍报错）；降噪四参量程对齐 hqdn3d 实际（空间 0-10/时域 0-15、默认温和有效值、后两参改名时域强度，旧 0-1 设置自动等比迁移）；去色带阈值范围改 0-0.5 消灭半条死滑杆（旧超限值自动钳回）；自动帧率新增独立开关（开时帧率滑杆禁用、点数值看自动态说明不误退）；原分辨率开启时宽度数字输入一并禁用；swscale 档时抖动下拉禁用并注脚、宽高比注脚说明手动裁剪时以裁剪框为准；关滤镜保存时子参数一并落盘、重进再开恢复原参数；主题读取异类型不再崩溃；删持久化裁剪坐标等死代码；单测 329→337
+- 设置生效审计值得做批：数字输入对话框显示范围/步长、越界与步长对齐明确提示已调整（不再静默钳）；联动注脚补齐（实际帧率不超过源帧率、处理线程不超过核数-1 且标签改「处理线程数」、预设说明含抖动/运动/有损/快速/自动帧率、调色默认非中性与渐变修复默认开标注）；预设高亮纳入原分辨率（开启时熄灭，套预设自动关原分辨率）；标准预设缩放升 spline36 与默认对齐（新装/重置即高亮标准）；粗估补快速/抖动/锐化/去色带颗粒温和粗系数（未真机校准，标注粗估）；预估缓存键只含影响体积字段（改线程/速度/循环不重跑抽样）；预算 WARN 档转换前提示可能较慢（不阻断）、超预算建议补关原分辨率/降质量、源尺寸未知按竖屏保守估高；导出关开保留待保存选择、授权失败给明确出路、保存失败说明参数未存；脏状态指示（标题/保存按钮加星变色）；设置分组重排（Gifski 质量三项前置、导出移 Gifski 后）+滤镜标签带组名；Gifski 质量下限放开到 30（低档崩坏注脚，小体积预设保持 70）、有损步长细化到 5；滤镜顺序降噪移到调色前（缩放后跑保性能）、去色带与渐变修复双开互斥提示；zscale 回退 swscale 时进度与结果提示抖动不生效；单测补锐化 X/Y 互异、去色带正常区间、预设 applyTo 绑定快照、封顶/原分辨率命令层、缓存键隔离与 UI 纯函数，单测 337→350
 
 ### v1.0.1 (2026-12-31)
 - CI/供应链/声明加固（补查报告重要 7 + 一般 10 全修）：Actions 钉 commit SHA + 最小权限、FFmpeg 构建与回提交拆 job、加密 keystore 解密口令与签名口令分离（GPG 带完整性校验）、依赖校验元数据 + wrapper 校验和 + 移出阿里云镜像、APK 保留依赖 LICENSE/NOTICE/services、Gifski 补 AGPL 全文与二进制哈希/依赖许可清单、lint error 拦截 CI、Dependabot 每周更新提醒

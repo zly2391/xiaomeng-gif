@@ -12,7 +12,8 @@ import kotlin.math.roundToLong
  *   抗内容不均；极短片整片作样本，结果基本确切；
  * - 外推：扣除 GIF 固定开销后按帧外推再加回；
  * - 即时粗估：按真机数据校准的每像素每帧系数分档；
- * - 预估缓存键：选片+片段+全部转换参数，任一变化即失效。
+ * - 预估缓存键：选片+片段+影响体积的参数（线程/速度/循环等
+ *   不影响体积的变化不失效）。
  *
  * 帧数口径：帧数只由生效帧率 × 片段总时长决定。播放速度 speed
  * 只改变 GIF 帧间隔（时间轴），不改变采样帧数，绝不计入帧数；
@@ -142,17 +143,51 @@ object SampleEstimator {
     }
 
     /**
+     * 粗估附加系数（未真机校准，取温和值）：快速模式优化更少
+     * 体积略涨、zscale 抖动加噪涨体积、锐化/去色带颗粒抬高
+     * 高频细节。系数保守只作量级修正，文案标注粗估。
+     */
+    fun roughFactor(
+        ffmpeg: AppConfig.FFmpegConfig?,
+        gifski: AppConfig.GifskiConfig
+    ): Double {
+        var factor = if (gifski.fastMode) 1.05 else 1.0
+        if (ffmpeg != null) {
+            if (ffmpeg.scaleAlgorithm.isZscale) {
+                factor *= when (ffmpeg.zscaleDither) {
+                    AppConfig.FFmpegConfig.ZscaleDither.NONE -> 1.0
+                    AppConfig.FFmpegConfig.ZscaleDither.ORDERED -> 1.03
+                    AppConfig.FFmpegConfig.ZscaleDither.RANDOM -> 1.06
+                    AppConfig.FFmpegConfig.ZscaleDither.ERROR_DIFFUSION -> 1.08
+                }
+            }
+            val filters = ffmpeg.filters
+            if (filters.sharpenEnabled) {
+                factor *= 1.0 + 0.04 *
+                    filters.sharpen.lumaAmount.coerceIn(0f, 2f)
+            }
+            if (filters.debandEnabled) {
+                factor *= 1.0 + 0.10 *
+                    (filters.deband.grain.coerceIn(0, 100) / 100.0)
+            }
+        }
+        return factor
+    }
+
+    /**
      * 即时粗估字节数（不真转，供选片后即时显示）。
      * 系数按真机数据校准：quality=100、motion=100、lossy=100 时
      * 三次实测为 0.64 / 0.45 / 0.52 B/px/帧，取中位约 0.54；
-     * 质量降低按幂次回落，有损越强、运动质量越低体积越小。
+     * 质量降低按幂次回落，有损越强、运动质量越低体积越小；
+     * 快速/抖动/锐化/颗粒乘 [roughFactor] 粗系数（未校准）。
      * 内容相关性很强，只能作量级参考，文案须标注粗估。
      */
     fun roughEstimateBytes(
         outWidth: Int,
         outHeight: Int,
         totalFrames: Long,
-        gifski: AppConfig.GifskiConfig
+        gifski: AppConfig.GifskiConfig,
+        ffmpeg: AppConfig.FFmpegConfig? = null
     ): Long {
         if (outWidth <= 0 || outHeight <= 0 || totalFrames <= 0L) return 0L
         val quality = gifski.quality.coerceIn(1, 100) / 100.0
@@ -160,15 +195,17 @@ object SampleEstimator {
         val motion = gifski.motionQuality.coerceIn(1, 100) / 100.0
         val bytesPerPixelFrame = (0.08 + 0.46 * quality.pow(1.5)) *
             (0.55 + 0.45 * lossy) *
-            (0.85 + 0.15 * motion)
+            (0.85 + 0.15 * motion) *
+            roughFactor(ffmpeg, gifski)
         val bytes = outWidth.toDouble() * outHeight * totalFrames * bytesPerPixelFrame
         return bytes.roundToLong().coerceAtLeast(1L)
     }
 
     /**
-     * 预估缓存键：选片标识 + 片段 + 全部转换参数（含裁剪与 speed）。
-     * 配置为 data class，toString 含全部字段（含嵌套滤镜），
-     * 任一参数变化键即变化，旧预估自动失效。
+     * 预估缓存键：选片标识 + 片段 + 只含影响体积/样本结果的字段。
+     * 线程数、播放速度、循环次数不改变帧数与体积，不进键，改了
+     * 不使抽样缓存失效；滤镜只在开启时带子参数（关闭态保留值
+     * 变化不影响样本）；文字参数纳入（改文字/颜色/字号/位置失效）。
      */
     fun cacheKey(
         sourceId: String,
@@ -181,9 +218,30 @@ object SampleEstimator {
         sourceFingerprint: String = ""
     ): String {
         val segmentPart = segments.joinToString(",") { "${it.start}-${it.end}" }
-        // 文字参数纳入键：改文字/颜色/字号/位置后旧抽样结果自动失效
+        val f = ffmpeg.filters
+        val filterPart = buildString {
+            if (f.denoiseEnabled) append("dn=${f.denoise};")
+            if (f.sharpenEnabled) append("sh=${f.sharpen};")
+            if (f.debandEnabled) append("db=${f.deband};")
+            if (f.colorAdjustEnabled) append("ca=${f.colorAdjust};")
+            if (f.gradfun) {
+                append("gf=${f.gradfunStrength}:${f.gradfunRadius};")
+            }
+        }
+        val ffmpegPart = listOf(
+            ffmpeg.fps, ffmpeg.autoFpsFromSource, ffmpeg.resolution,
+            ffmpeg.useOriginalResolution, ffmpeg.scaleAlgorithm,
+            ffmpeg.zscaleDither, ffmpeg.aspectRatio,
+            ffmpeg.cropLeft, ffmpeg.cropTop,
+            ffmpeg.cropRight, ffmpeg.cropBottom
+        ).joinToString(",")
+        val gifskiPart = listOf(
+            gifski.quality, gifski.motionQuality,
+            gifski.lossyQuality, gifski.fastMode
+        ).joinToString(",")
         val textPart = textOverlay?.cacheKeyPart() ?: ""
-        return "$sourceId@$sourceFingerprint|$segmentPart|$ffmpeg|$gifski|$textPart"
+        return "$sourceId@$sourceFingerprint|$segmentPart|" +
+            "$ffmpegPart|$filterPart|$gifskiPart|$textPart"
     }
 
     /** 单条内存缓存：只保留最近一次抽样结果，键不符即视为失效 */

@@ -388,7 +388,7 @@ data class AppConfig(
          * 永不抛 IllegalArgumentException。
          * 例：锐化尺寸 min=3/max=11/step=2，输入 10→11、12→11、2→3；
          * 分辨率 min=240/step=40，输入 250→240、270→280；
-         * lossy min=0/step=10，输入 55→60。
+         * lossy min=0/step=5，输入 57→55。
          * NaN 回退 [min]，±Infinity 钳到对应端点；step 非正/非有限时只钳制。
          */
         fun alignToStep(value: Float, min: Float, max: Float, step: Float): Float {

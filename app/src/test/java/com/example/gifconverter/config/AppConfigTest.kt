@@ -42,11 +42,11 @@ class AppConfigTest {
 
     @Test
     fun gifskiQualityOutOfRangeIsInvalid() {
-        // 与滑杆一致：quality/motion 50-100、repeat 0-10、lossy 0-100
+        // 与滑杆一致：quality 30-100、motion 50-100、repeat 0-10、lossy 0-100
         assertFalse(config(gifski = AppConfig.GifskiConfig(quality = 0)).isValid())
-        assertFalse(config(gifski = AppConfig.GifskiConfig(quality = 49)).isValid())
+        assertFalse(config(gifski = AppConfig.GifskiConfig(quality = 29)).isValid())
         assertFalse(config(gifski = AppConfig.GifskiConfig(quality = 101)).isValid())
-        assertTrue(config(gifski = AppConfig.GifskiConfig(quality = 50)).isValid())
+        assertTrue(config(gifski = AppConfig.GifskiConfig(quality = 30)).isValid())
         assertFalse(config(gifski = AppConfig.GifskiConfig(motionQuality = 0)).isValid())
         assertFalse(config(gifski = AppConfig.GifskiConfig(motionQuality = 49)).isValid())
         assertTrue(config(gifski = AppConfig.GifskiConfig(motionQuality = 50)).isValid())
@@ -649,13 +649,13 @@ class AppConfigTest {
         assertEquals(1080f, AppConfig.alignToStep(1080f, 240f, 1080f, 40f), 0f)
         assertEquals(1080f, AppConfig.alignToStep(4096f, 240f, 1080f, 40f), 0f)
         assertEquals(240f, AppConfig.alignToStep(0f, 240f, 1080f, 40f), 0f)
-        // lossy 0-100 步 10：55 对齐到 60，不再出现对话框步 5 的 55
-        assertEquals(60f, AppConfig.alignToStep(55f, 0f, 100f, 10f), 0f)
-        assertEquals(50f, AppConfig.alignToStep(54f, 0f, 100f, 10f), 0f)
+        // lossy 0-100 步 5（细化）：57 对齐到 55
+        assertEquals(55f, AppConfig.alignToStep(57f, 0f, 100f, 5f), 0f)
+        assertEquals(50f, AppConfig.alignToStep(52f, 0f, 100f, 5f), 0f)
         assertEquals(100f, AppConfig.alignToStep(999f, 0f, 100f, 10f), 0f)
-        // quality 50-100 步 5（原点 50）
-        assertEquals(50f, AppConfig.alignToStep(52f, 50f, 100f, 5f), 0f)
-        assertEquals(55f, AppConfig.alignToStep(53f, 50f, 100f, 5f), 0f)
+        // quality 30-100 步 5（原点 30）
+        assertEquals(30f, AppConfig.alignToStep(32f, 30f, 100f, 5f), 0f)
+        assertEquals(35f, AppConfig.alignToStep(33f, 30f, 100f, 5f), 0f)
         // 小数步长
         assertEquals(0.3f, AppConfig.alignToStep(0.26f, 0f, 1f, 0.1f), 0.0001f)
         assertEquals(0.6f, AppConfig.alignToStep(0.1f, 0.6f, 16f, 0.1f), 0.0001f)
@@ -687,10 +687,10 @@ class AppConfigTest {
         assertEquals(30, c.ffmpeg.fps)
         assertEquals(1080, c.ffmpeg.resolution)
         assertEquals(8, c.ffmpeg.threads)
-        assertEquals(50, c.gifski.quality)
+        assertEquals(30, c.gifski.quality)
         assertEquals(50, c.gifski.motionQuality)
         assertEquals(10, c.gifski.repeat)
-        assertEquals(60, c.gifski.lossyQuality)
+        assertEquals(55, c.gifski.lossyQuality)
         assertEquals(1f, c.gifski.speed, 0f)
         assertTrue(c.isValid())
     }

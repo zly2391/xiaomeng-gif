@@ -24,7 +24,8 @@ internal fun MainActivity.selectVideo() {
 internal fun MainActivity.showConversionSuccessDialog(
     gifUri: Uri,
     fileSize: Long,
-    locationLabel: String = ""
+    locationLabel: String = "",
+    notice: String = ""
 ) {
     val builder = AlertDialog.Builder(this)
         .setTitle("转换成功")
@@ -35,7 +36,8 @@ internal fun MainActivity.showConversionSuccessDialog(
                     "\n保存位置: $locationLabel"
                 } else {
                     "\n文件已保存"
-                }
+                } +
+                if (notice.isNotEmpty()) "\n提示: $notice" else ""
         )
         .setNegativeButton("完成", null)
 

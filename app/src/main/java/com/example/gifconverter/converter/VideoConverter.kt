@@ -50,6 +50,7 @@ class VideoConverter(appContext: Context) {
         segments: List<TimeRange> = emptyList(),
         textOverlay: TextOverlayConfig? = null,
         onProgress: ((Float) -> Unit)? = null,
+        onNotice: ((String) -> Unit)? = null,
         // 总超时透传 MediaProcessor：正式转换默认 5 分钟，抽样预估传更短
         timeoutMs: Long = 5 * 60 * 1000L
     ): Flow<ConversionResult> = flow {
@@ -88,8 +89,8 @@ class VideoConverter(appContext: Context) {
             if (!currentCoroutineContext().isActive) {
                 throw CancellationException("转换已取消")
             }
-            val actualFrameCount: Long = try {
-                val frames = mediaProcessor.convertWithPipe(
+            val pipeResult = try {
+                val result = mediaProcessor.convertWithPipe(
                     inputPath = inputPath,
                     outputPath = outputPath,
                     startTimeMs = startTimeMs,
@@ -100,10 +101,11 @@ class VideoConverter(appContext: Context) {
                     segments = normalizedSegments,
                     textOverlay = textOverlay,
                     onProgress = onProgress,
+                    onNotice = onNotice,
                     timeoutMs = timeoutMs
                 )
                 logger.i("VideoConverter", "管道化转换成功")
-                frames
+                result
             } catch (e: CancellationException) {
                 // 取消不报成转换失败
                 throw e
@@ -120,8 +122,10 @@ class VideoConverter(appContext: Context) {
                 outputPath = outputPath,
                 fileSize = outputFile.length(),
                 // 实际帧数（ffmpeg progress frame=，读不到为逐片段预计值）
-                frameCount = actualFrameCount.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt(),
-                durationMs = durationMs
+                frameCount = pipeResult.frameCount
+                    .coerceIn(0L, Int.MAX_VALUE.toLong()).toInt(),
+                durationMs = durationMs,
+                notices = pipeResult.notices
             ))
 
         } catch (e: CancellationException) {

@@ -128,9 +128,10 @@ internal class SampleEstimateController(
     ): String = when {
         exact -> "预计 ${formatSize(bytes)}（整片样本，基本确切）"
         sampled -> "预计约 ${formatSize(bytes)}（抽样推算）"
-        // 粗估未计滤镜/文字影响，明确标注（阶段6 S9）
+        // 粗估已计快速/抖动/锐化/颗粒粗系数（未校准），文字等
+        // 仍未计，明确标注（阶段6 S9）
         else -> "预计约 ${formatSize(bytes)}" +
-            "（粗估，未计滤镜/文字影响，点「抽样预估」更准）"
+            "（粗估，未计文字等影响，点「抽样预估」更准）"
     }
 
     /**
@@ -232,7 +233,7 @@ internal class SampleEstimateController(
                     }
                     callbacks.setEstimateText(
                         "抽样预估失败，预计约 ${formatSize(rough)}" +
-                            "（粗估，未计滤镜/文字影响）"
+                            "（粗估，未计文字等影响）"
                     )
                     callbacks.showToast("抽样预估失败，已显示粗估")
                 }

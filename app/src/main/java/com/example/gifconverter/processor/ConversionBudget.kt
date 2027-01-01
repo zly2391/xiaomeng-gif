@@ -14,7 +14,7 @@ import kotlin.math.ceil
  */
 object ConversionBudget {
 
-    /** 警告阈值（像素·帧）：超过只记日志提示可能较慢 */
+    /** 警告阈值（像素·帧）：超过转换前提示用户可能较慢（不阻断） */
     const val WARN_PIXEL_FRAMES = 1_200_000_000L
 
     /** 硬预算（像素·帧）：超过在转换前拦截并提示降档 */
@@ -62,6 +62,17 @@ object ConversionBudget {
         )
     }
 
+    /** WARN 档转换前提示文案（不阻断）：给预计耗时与降档选项。 */
+    fun warnMessage(
+        outputWidth: Int,
+        outputHeight: Int,
+        frames: Long,
+        assessment: Assessment
+    ): String =
+        "转换量较大：输出 ${outputWidth}x$outputHeight、约 $frames 帧，" +
+            "预计约 ${assessment.estimatedSeconds} 秒以上，可能较慢；" +
+            "如需加快可降低宽度/帧率或缩短片段"
+
     /** 超预算报错文案：给具体数值与降档路径，不静默改参数 */
     fun overBudgetMessage(
         outputWidth: Int,
@@ -71,7 +82,8 @@ object ConversionBudget {
     ): String =
         "转换量过大：输出 ${outputWidth}x$outputHeight、约 $frames 帧" +
             "（预计 ${assessment.estimatedSeconds} 秒以上），已超过预算上限。" +
-            "请降低最大输出宽度或帧率、缩短片段后重试"
+            "请降低最大输出宽度或帧率、缩短片段、关闭原分辨率" +
+            "（若已开启）或降低 Gifski 质量后重试"
 
     /**
      * 总超时推导：短任务（抽样）尊重调用方上限；正式转换取
