@@ -121,18 +121,33 @@ object ConversionBudget {
     fun cappedFps(configFps: Int, sourceFps: Float?): Int =
         AppConfig.cappedFps(configFps, sourceFps)
 
-    /** 输出高度估算：按裁剪后可见尺寸等比缩放，向下对齐偶数至少 2 */
+    /**
+     * 输出高度估算：按裁剪后可见尺寸等比缩放，向下对齐偶数至少 2。
+     * 源尺寸未知时按宽高比估：显式宽高比按该比例，AUTO 按竖屏
+     * 9:16 保守估（旧 1:1 会漏拦竖屏长片，预算低估 1.78 倍）；
+     * 只影响预算判定，不影响实际输出。
+     */
     fun estimatedOutputHeight(
         outputWidth: Int,
         visibleWidth: Int?,
-        visibleHeight: Int?
+        visibleHeight: Int?,
+        aspectRatio: AppConfig.FFmpegConfig.AspectRatio =
+            AppConfig.FFmpegConfig.AspectRatio.AUTO
     ): Int {
         if (outputWidth <= 0) return 0
         if (visibleWidth == null || visibleHeight == null ||
             visibleWidth <= 0 || visibleHeight <= 0
         ) {
-            // 源尺寸未知时按 1:1 保守估算（只影响预算判定，不影响实际输出）
-            return outputWidth
+            val ratio = when (aspectRatio) {
+                AppConfig.FFmpegConfig.AspectRatio.RATIO_16_9 -> 16.0 / 9.0
+                AppConfig.FFmpegConfig.AspectRatio.RATIO_4_3 -> 4.0 / 3.0
+                AppConfig.FFmpegConfig.AspectRatio.RATIO_1_1 -> 1.0
+                AppConfig.FFmpegConfig.AspectRatio.RATIO_9_16 -> 9.0 / 16.0
+                AppConfig.FFmpegConfig.AspectRatio.RATIO_3_4 -> 3.0 / 4.0
+                AppConfig.FFmpegConfig.AspectRatio.AUTO -> 9.0 / 16.0
+            }
+            val height = kotlin.math.round(outputWidth / ratio).toInt()
+            return (height and 1.inv()).coerceAtLeast(2)
         }
         val height = kotlin.math.round(
             outputWidth.toDouble() * visibleHeight / visibleWidth
