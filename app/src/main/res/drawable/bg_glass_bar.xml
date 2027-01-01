@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 顶/底栏毛玻璃：半透明面 + 一侧细分隔线 -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item><shape android:shape="rectangle"><solid android:color="@color/color_glass"/></shape></item>
+    <item android:top="-1dp" android:height="1dp">
+        <shape android:shape="rectangle"><solid android:color="@color/color_glass_stroke"/></shape>
+    </item>
+</layer-list>

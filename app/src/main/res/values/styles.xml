@@ -1,35 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
 <resources xmlns:tools="http://schemas.android.com/tools">
-    <!-- Base application theme. -->
     <style name="Theme.GifConverter" parent="Theme.Material3.DayNight.NoActionBar">
-        <!-- Primary brand color. -->
         <item name="colorPrimary">@color/color_accent</item>
-        <item name="colorPrimaryVariant">@color/purple_700</item>
+        <item name="colorPrimaryVariant">@color/primary_dark</item>
         <item name="colorOnPrimary">@color/white</item>
-        <!-- Secondary brand color. -->
-        <item name="colorSecondary">@color/teal_200</item>
-        <item name="colorSecondaryVariant">@color/teal_700</item>
-        <item name="colorOnSecondary">@color/black</item>
-        <!-- Background color. -->
+        <item name="colorSecondary">@color/accent</item>
+        <item name="colorSecondaryVariant">@color/accent_dark</item>
+        <item name="colorOnSecondary">@color/white</item>
         <item name="android:colorBackground">@color/color_background</item>
         <item name="colorOnBackground">@color/color_text_primary</item>
-        <!-- Surface color. -->
         <item name="colorSurface">@color/color_surface</item>
         <item name="colorOnSurface">@color/color_text_primary</item>
-        <!-- Error color. -->
+        <item name="colorSurfaceVariant">@color/color_input_bg</item>
+        <item name="colorOnSurfaceVariant">@color/color_text_secondary</item>
+        <item name="colorOutline">@color/color_divider</item>
         <item name="colorError">@color/error</item>
         <item name="colorOnError">@color/white</item>
-        <!-- Window and status bar -->
         <item name="android:windowBackground">@color/color_background</item>
-        <item name="android:statusBarColor">@color/primary</item>
-        <item name="android:navigationBarColor">@color/color_surface</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@color/color_background</item>
         <item name="android:windowDrawsSystemBarBackgrounds">true</item>
         <item name="android:windowTranslucentStatus">false</item>
         <item name="android:windowTranslucentNavigation">false</item>
+        <item name="alertDialogTheme">@style/ThemeOverlay.GifConverter.Dialog</item>
+        <item name="materialAlertDialogTheme">@style/ThemeOverlay.GifConverter.Dialog</item>
+        <item name="shapeAppearanceSmallComponent">@style/ShapeAppearance.GifConverter.Small</item>
+        <item name="shapeAppearanceMediumComponent">@style/ShapeAppearance.GifConverter.Medium</item>
+        <item name="shapeAppearanceLargeComponent">@style/ShapeAppearance.GifConverter.Large</item>
+    </style>
+
+    <style name="ShapeAppearance.GifConverter.Small" parent="ShapeAppearance.Material3.SmallComponent">
+        <item name="cornerSize">@dimen/radius_small</item>
+    </style>
+    <style name="ShapeAppearance.GifConverter.Medium" parent="ShapeAppearance.Material3.MediumComponent">
+        <item name="cornerSize">@dimen/radius_medium</item>
+    </style>
+    <style name="ShapeAppearance.GifConverter.Large" parent="ShapeAppearance.Material3.LargeComponent">
+        <item name="cornerSize">@dimen/radius_large</item>
+    </style>
+
+    <!-- 对话框：跟随主题的圆角毛玻璃卡片（半透明面+细边框，见 bg_dialog_glass） -->
+    <style name="ThemeOverlay.GifConverter.Dialog" parent="ThemeOverlay.Material3.MaterialAlertDialog">
+        <item name="colorSurface">@color/color_surface</item>
+        <item name="colorOnSurface">@color/color_text_primary</item>
+        <item name="colorPrimary">@color/color_accent_text</item>
+        <item name="android:windowBackground">@drawable/bg_dialog_glass</item>
+        <item name="shapeAppearanceLargeComponent">@style/ShapeAppearance.GifConverter.Large</item>
     </style>
 
     <style name="ToolbarTitle" parent="TextAppearance.Material3.HeadlineMedium">
-        <item name="android:textSize">22sp</item>
+        <item name="android:textSize">21sp</item>
         <item name="android:textStyle">bold</item>
+        <item name="android:letterSpacing">0.01</item>
     </style>
 
     <style name="ShapeAppearance.Crop.Button" parent="ShapeAppearance.Material3.SmallComponent">

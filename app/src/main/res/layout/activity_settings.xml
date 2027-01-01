@@ -4,15 +4,15 @@
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/color_background"
+    android:background="@drawable/bg_glow"
     android:fitsSystemWindows="true">
 
     <!-- 顶部应用栏 -->
     <com.google.android.material.appbar.AppBarLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:background="@color/color_button_primary"
-        android:elevation="4dp"
+        android:background="@drawable/bg_glass_bar_top"
+        android:elevation="0dp"
         android:fitsSystemWindows="true">
 
         <androidx.appcompat.widget.Toolbar
@@ -20,7 +20,8 @@
             android:layout_width="match_parent"
             android:layout_height="56dp"
             app:title="@string/settings_title"
-            app:titleTextColor="@color/white"
+            app:titleTextColor="@color/color_text_primary"
+            app:navigationIconTint="@color/color_text_primary"
             app:navigationIcon="@drawable/ic_back"/>
 
     </com.google.android.material.appbar.AppBarLayout>
@@ -70,7 +71,7 @@
                         android:textSize="@dimen/text_caption"
                         android:singleLine="true"
                         android:paddingHorizontal="@dimen/spacing_xxsmall"
-                        app:cornerRadius="8dp"
+                        app:cornerRadius="@dimen/radius_pill"
                         android:layout_marginHorizontal="@dimen/spacing_xxsmall"/>
 
                     <com.google.android.material.button.MaterialButton
@@ -84,7 +85,7 @@
                         android:textSize="@dimen/text_caption"
                         android:singleLine="true"
                         android:paddingHorizontal="@dimen/spacing_xxsmall"
-                        app:cornerRadius="8dp"
+                        app:cornerRadius="@dimen/radius_pill"
                         android:layout_marginHorizontal="@dimen/spacing_xxsmall"/>
 
                     <com.google.android.material.button.MaterialButton
@@ -98,7 +99,7 @@
                         android:textSize="@dimen/text_caption"
                         android:singleLine="true"
                         android:paddingHorizontal="@dimen/spacing_xxsmall"
-                        app:cornerRadius="8dp"
+                        app:cornerRadius="@dimen/radius_pill"
                         android:layout_marginHorizontal="@dimen/spacing_xxsmall"/>
 
                     <com.google.android.material.button.MaterialButton
@@ -112,7 +113,7 @@
                         android:textSize="@dimen/text_caption"
                         android:singleLine="true"
                         android:paddingHorizontal="@dimen/spacing_xxsmall"
-                        app:cornerRadius="8dp"
+                        app:cornerRadius="@dimen/radius_pill"
                         android:layout_marginHorizontal="@dimen/spacing_xxsmall"/>
 
                 </LinearLayout>
@@ -128,12 +129,15 @@
             </LinearLayout>
 
             <!-- FFmpeg 设置卡片 - 仅保留GIF相关设置 -->
-            <androidx.cardview.widget.CardView
+            <com.google.android.material.card.MaterialCardView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginBottom="@dimen/spacing_medium"
-                app:cardCornerRadius="12dp"
-                app:cardElevation="2dp">
+                app:cardCornerRadius="@dimen/radius_large"
+                app:cardElevation="0dp"
+                app:cardBackgroundColor="@color/color_glass"
+                app:strokeColor="@color/color_glass_stroke"
+                app:strokeWidth="1dp">
 
                 <LinearLayout
                     android:layout_width="match_parent"
@@ -1443,15 +1447,18 @@
 
                 </LinearLayout>
 
-            </androidx.cardview.widget.CardView>
+            </com.google.android.material.card.MaterialCardView>
 
             <!-- 导出设置卡片 -->
-            <androidx.cardview.widget.CardView
+            <com.google.android.material.card.MaterialCardView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginBottom="@dimen/spacing_medium"
-                app:cardCornerRadius="12dp"
-                app:cardElevation="2dp">
+                app:cardCornerRadius="@dimen/radius_large"
+                app:cardElevation="0dp"
+                app:cardBackgroundColor="@color/color_glass"
+                app:strokeColor="@color/color_glass_stroke"
+                app:strokeWidth="1dp">
 
                 <LinearLayout
                     android:layout_width="match_parent"
@@ -1541,15 +1548,18 @@
 
                 </LinearLayout>
 
-            </androidx.cardview.widget.CardView>
+            </com.google.android.material.card.MaterialCardView>
 
             <!-- Gifski 设置卡片 -->
-            <androidx.cardview.widget.CardView
+            <com.google.android.material.card.MaterialCardView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginBottom="@dimen/spacing_medium"
-                app:cardCornerRadius="12dp"
-                app:cardElevation="2dp">
+                app:cardCornerRadius="@dimen/radius_large"
+                app:cardElevation="0dp"
+                app:cardBackgroundColor="@color/color_glass"
+                app:strokeColor="@color/color_glass_stroke"
+                app:strokeWidth="1dp">
 
                 <LinearLayout
                     android:layout_width="match_parent"
@@ -1808,7 +1818,87 @@
 
                 </LinearLayout>
 
-            </androidx.cardview.widget.CardView>
+            </com.google.android.material.card.MaterialCardView>
+
+            <!-- 外观主题：跟随系统/浅色/深色（LakeUI 双主题，立即生效并记住） -->
+            <com.google.android.material.card.MaterialCardView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="@dimen/spacing_medium"
+                app:cardCornerRadius="@dimen/radius_large"
+                app:cardElevation="0dp"
+                app:cardBackgroundColor="@color/color_glass"
+                app:strokeColor="@color/color_glass_stroke"
+                app:strokeWidth="1dp">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:padding="@dimen/spacing_medium">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/settings_theme_title"
+                        android:textSize="@dimen/text_title"
+                        android:textStyle="bold"
+                        android:textColor="@color/color_accent_text"
+                        android:layout_marginBottom="@dimen/spacing_small"/>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:weightSum="3">
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btn_theme_system"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:minHeight="48dp"
+                            android:layout_weight="1"
+                            android:text="@string/settings_theme_system"
+                            android:textSize="@dimen/text_caption"
+                            android:singleLine="true"
+                            android:paddingHorizontal="@dimen/spacing_xxsmall"
+                            app:cornerRadius="@dimen/radius_pill"
+                            android:layout_marginHorizontal="@dimen/spacing_xxsmall"/>
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btn_theme_light"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:minHeight="48dp"
+                            android:layout_weight="1"
+                            android:text="@string/settings_theme_light"
+                            android:textSize="@dimen/text_caption"
+                            android:singleLine="true"
+                            android:paddingHorizontal="@dimen/spacing_xxsmall"
+                            app:cornerRadius="@dimen/radius_pill"
+                            android:layout_marginHorizontal="@dimen/spacing_xxsmall"/>
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btn_theme_dark"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:minHeight="48dp"
+                            android:layout_weight="1"
+                            android:text="@string/settings_theme_dark"
+                            android:textSize="@dimen/text_caption"
+                            android:singleLine="true"
+                            android:paddingHorizontal="@dimen/spacing_xxsmall"
+                            app:cornerRadius="@dimen/radius_pill"
+                            android:layout_marginHorizontal="@dimen/spacing_xxsmall"/>
+
+                    </LinearLayout>
+
+                </LinearLayout>
+
+            </com.google.android.material.card.MaterialCardView>
 
             <!-- 重置按钮 -->
             <com.google.android.material.button.MaterialButton
@@ -1818,9 +1908,9 @@
                 android:text="@string/btn_reset_settings"
                 android:textSize="@dimen/text_button"
                 android:textColor="@color/color_text_secondary"
-                app:backgroundTint="@color/color_background"
-                app:cornerRadius="28dp"
-                app:strokeColor="@color/color_text_hint"
+                app:backgroundTint="@color/color_glass"
+                app:cornerRadius="@dimen/radius_pill"
+                app:strokeColor="@color/color_glass_stroke"
                 app:strokeWidth="1dp"/>
 
             <!-- 开源许可入口 -->
@@ -1832,9 +1922,9 @@
                 android:text="@string/btn_open_source_licenses"
                 android:textSize="@dimen/text_button"
                 android:textColor="@color/color_text_secondary"
-                app:backgroundTint="@color/color_background"
-                app:cornerRadius="28dp"
-                app:strokeColor="@color/color_text_hint"
+                app:backgroundTint="@color/color_glass"
+                app:cornerRadius="@dimen/radius_pill"
+                app:strokeColor="@color/color_glass_stroke"
                 app:strokeWidth="1dp"/>
 
             <!-- 底部占位 -->
@@ -1855,8 +1945,8 @@
         android:orientation="horizontal"
         android:gravity="center"
         android:padding="@dimen/spacing_medium"
-        android:background="@color/color_surface"
-        android:elevation="8dp"
+        android:background="@drawable/bg_glass_bar"
+        android:elevation="0dp"
         android:fitsSystemWindows="true">
 
         <com.google.android.material.button.MaterialButton
@@ -1866,8 +1956,9 @@
             android:text="@string/btn_save_settings"
             android:textSize="@dimen/text_button"
             android:textColor="@color/white"
-            app:backgroundTint="@color/color_button_accent"
-            app:cornerRadius="28dp"/>
+            android:background="@drawable/bg_btn_primary"
+            app:backgroundTint="@null"
+            app:cornerRadius="@dimen/radius_pill"/>
 
     </LinearLayout>
 

@@ -1,16 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- 深色模式仅覆盖语义色 -->
-    <color name="color_background">#121212</color>
-    <color name="color_surface">#1E1E1E</color>
-    <color name="color_text_primary">#E6E6E6</color>
-    <color name="color_text_secondary">#A8B0B8</color>
-    <color name="color_divider">#2C2C2C</color>
-    <color name="color_accent">#FF8A8A</color>
-    <!-- 深色底上品牌色本身已达 AA，文字语义色取亮色；按钮底色保持加深值保白字 -->
-    <color name="color_accent_text">#FF8A8A</color>
-    <color name="color_accent2_text">#4ECDC4</color>
-    <color name="color_text_hint">#9AA3AB</color>
-    <color name="color_button_primary">#B94A48</color>
-    <color name="color_button_accent">#2E7B75</color>
+    <!-- LakeUI 设计令牌（深色）：暗黑深蓝 + 湖蓝光晕 -->
+    <color name="color_background">#0A1220</color>
+    <color name="color_surface">#121E33</color>
+    <color name="color_text_primary">#E8EEF7</color>
+    <color name="color_text_secondary">#A9B8CC</color>
+    <color name="color_divider">#22344F</color>
+    <color name="color_accent">#7FB0FF</color>
+    <color name="color_accent_text">#8FBCFF</color>
+    <color name="color_accent2_text">#4FD8BE</color>
+    <color name="color_text_hint">#93A6BE</color>
+    <color name="color_button_primary">#2563EB</color>
+    <color name="color_button_accent">#0B7A68</color>
+    <color name="color_glass">#A614233C</color>
+    <color name="color_glass_strong">#E614233C</color>
+    <color name="color_glass_stroke">#2C4568</color>
+    <color name="color_glass_highlight">#33507A</color>
+    <color name="color_glow_a">#16305C</color>
+    <color name="color_glow_b">#0E3A34</color>
+    <color name="color_input_bg">#16263F</color>
 </resources>

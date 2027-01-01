@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 窗口级背景渐变光晕：底色 + 左上湖蓝光晕 + 右下青绿光晕 -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item><shape android:shape="rectangle"><solid android:color="@color/color_background"/></shape></item>
+    <item android:left="-160dp" android:top="-220dp" android:right="60dp" android:bottom="220dp">
+        <shape android:shape="oval">
+            <gradient android:type="radial" android:gradientRadius="340dp"
+                android:startColor="@color/color_glow_a" android:endColor="@color/transparent"/>
+        </shape>
+    </item>
+    <item android:left="140dp" android:top="320dp" android:right="-180dp" android:bottom="-160dp">
+        <shape android:shape="oval">
+            <gradient android:type="radial" android:gradientRadius="320dp"
+                android:startColor="@color/color_glow_b" android:endColor="@color/transparent"/>
+        </shape>
+    </item>
+</layer-list>

@@ -92,6 +92,10 @@
     <string name="btn_reset_settings">恢复默认设置</string>
     <string name="btn_save_settings">保存设置</string>
     <string name="btn_open_source_licenses">开源许可</string>
+    <string name="settings_theme_title">外观主题</string>
+    <string name="settings_theme_system">跟随系统</string>
+    <string name="settings_theme_light">浅色</string>
+    <string name="settings_theme_dark">深色</string>
     <string name="licenses_title">开源许可</string>
 
     <!-- 视频编辑界面 -->

@@ -1,70 +1,64 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- 主题色 -->
-    <color name="primary">#FF6B6B</color>
-    <color name="primary_dark">#EE5A5A</color>
-    <color name="primary_light">#FFE0E0</color>
-    <color name="accent">#4ECDC4</color>
-    <color name="accent_dark">#3DBDB5</color>
-
-    <!-- 背景色 -->
-    <color name="background">#F8F9FA</color>
+    <!-- LakeUI 设计令牌（浅色）：纯白浅蓝光晕 + 湖蓝品牌色。
+         只借鉴 LakeUI/湖界与 shadcn 的设计语言，原生等效实现，不复制代码素材。 -->
+    <color name="primary">#2563EB</color>
+    <color name="primary_dark">#1D4ED8</color>
+    <color name="primary_light">#DBEAFE</color>
+    <color name="accent">#0B7A68</color>
+    <color name="accent_dark">#0B6E5F</color>
+    <color name="background">#F2F6FC</color>
     <color name="surface">#FFFFFF</color>
     <color name="card_background">#FFFFFF</color>
-
-    <!-- 文字颜色 -->
-    <color name="text_primary">#212529</color>
-    <color name="text_secondary">#6C757D</color>
-    <color name="text_hint">#ADB5BD</color>
-
-    <!-- 状态颜色 -->
-    <color name="success">#28A745</color>
-    <color name="warning">#FFC107</color>
-    <color name="error">#DC3545</color>
-    <color name="info">#17A2B8</color>
-
-    <!-- 基础颜色 -->
+    <color name="text_primary">#16233A</color>
+    <color name="text_secondary">#52637A</color>
+    <color name="text_hint">#66788F</color>
+    <color name="success">#1E7A46</color>
+    <color name="warning">#B7791F</color>
+    <color name="error">#C0392B</color>
+    <color name="info">#2563EB</color>
     <color name="white">#FFFFFF</color>
     <color name="black">#000000</color>
     <color name="transparent">#00000000</color>
-
-    <!-- 分隔线颜色 -->
-    <color name="divider">#E9ECEF</color>
-
-    <!-- 旧版兼容 -->
-    <color name="purple_500">#FF6B6B</color>
-    <color name="purple_700">#EE5A5A</color>
-    <color name="teal_200">#4ECDC4</color>
-    <color name="teal_700">#3DBDB5</color>
-
-    <!-- 裁剪功能颜色 -->
-    <color name="grey">#9CA3AF</color>
-    <color name="green_dark">#40A367</color>
-    <color name="green_light">#8FF2AF</color>
-    <color name="light">#191C19</color>
-    <color name="dark">#F0F1ED</color>
-    <color name="video_background">#000000</color>
-
-    <!-- 语义色（values-night 中覆盖为深色取值） -->
-    <color name="color_background">#F8F9FA</color>
+    <color name="divider">#DCE6F2</color>
+    <!-- 旧版兼容名（值已换 Lake 令牌） -->
+    <color name="purple_500">#2563EB</color>
+    <color name="purple_700">#1D4ED8</color>
+    <color name="teal_200">#0B7A68</color>
+    <color name="teal_700">#0B6E5F</color>
+    <color name="grey">#7C8DA6</color>
+    <color name="green_dark">#0B6E5F</color>
+    <color name="green_light">#BFE9DF</color>
+    <color name="light">#0B1526</color>
+    <color name="dark">#EAF1FB</color>
+    <color name="video_background">#050A14</color>
+    <!-- 语义令牌（values-night 覆盖为暗黑深蓝） -->
+    <color name="color_background">#F2F6FC</color>
     <color name="color_surface">#FFFFFF</color>
-    <color name="color_text_primary">#212529</color>
-    <color name="color_text_secondary">#646C74</color>
-    <color name="color_divider">#E9ECEF</color>
-    <color name="color_accent">#FF6B6B</color>
-    <!-- 浅色对比度达 AA 的语义色（阶段4）：品牌红 #FF6B6B 白底仅 2.78，
-         文字用加深近似色 #B94A48（白底 5.08）；品牌青 #4ECDC4 白底仅 1.93，
-         文字用 #2E7B75（白底 4.99）；hint #ADB5BD 白底仅 2.07，
-         用 #6B7178（白底 4.93）。按钮底色两模式同值保证白字达 AA。 -->
-    <color name="color_accent_text">#B94A48</color>
-    <color name="color_accent2_text">#2E7B75</color>
-    <color name="color_text_hint">#6B7178</color>
-    <color name="color_button_primary">#B94A48</color>
-    <color name="color_button_accent">#2E7B75</color>
-
-    <!-- 固定配色：编辑/裁剪界面始终为深色底，不随深色模式变化 -->
-    <color name="editor_background">#0D0D0D</color>
-    <color name="editor_panel_background">#1A1A1A</color>
+    <color name="color_text_primary">#16233A</color>
+    <color name="color_text_secondary">#52637A</color>
+    <color name="color_divider">#DCE6F2</color>
+    <color name="color_accent">#2563EB</color>
+    <!-- 对比度 AA：#1D4ED8 白底 6.29；#0B6E5F 白底 6.02；hint #5B6B82 白底 5.42。
+         按钮底 #2563EB/#0B7A68 白字分别为 5.17/5.10。 -->
+    <color name="color_accent_text">#1D4ED8</color>
+    <color name="color_accent2_text">#0B6E5F</color>
+    <color name="color_text_hint">#5B6B82</color>
+    <color name="color_button_primary">#2563EB</color>
+    <color name="color_button_accent">#0B7A68</color>
+    <!-- 毛玻璃层级面：半透明面 + 细边框 + 顶部高光（不支持真模糊时即此回退形态） -->
+    <color name="color_glass">#B8FFFFFF</color>
+    <color name="color_glass_strong">#E6FFFFFF</color>
+    <color name="color_glass_stroke">#C7D8EE</color>
+    <color name="color_glass_highlight">#FFFFFF</color>
+    <color name="color_glow_a">#D6E7FF</color>
+    <color name="color_glow_b">#CDEFE6</color>
+    <color name="color_input_bg">#EAF1FA</color>
+    <!-- 固定配色：编辑/裁剪始终深色沉浸，不随主题变白 -->
+    <color name="editor_background">#070D18</color>
+    <color name="editor_panel_background">#0D1728</color>
+    <color name="editor_glass">#8C14233C</color>
+    <color name="editor_glass_stroke">#3D5A82</color>
     <color name="editor_scrim">#40000000</color>
-    <color name="progress_scrim">#E6000000</color>
+    <color name="progress_scrim">#B3050A14</color>
 </resources>

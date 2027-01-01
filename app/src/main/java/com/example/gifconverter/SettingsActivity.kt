@@ -652,6 +652,39 @@ class SettingsActivity : AppCompatActivity() {
         findViewById<MaterialButton>(R.id.btn_licenses).setOnClickListener {
             showOpenSourceLicenses()
         }
+        // 外观主题三档：立即生效并记住（独立 prefs，不进待保存模型）
+        val themeButtons = listOf(
+            ThemeMode.SYSTEM to R.id.btn_theme_system,
+            ThemeMode.LIGHT to R.id.btn_theme_light,
+            ThemeMode.DARK to R.id.btn_theme_dark
+        )
+        fun refreshThemeButtons() {
+            val current = ThemeMode.current(this)
+            for ((mode, id) in themeButtons) {
+                val button = findViewById<MaterialButton>(id)
+                val selected = mode == current
+                button.isSelected = selected
+                button.backgroundTintList = ColorStateList.valueOf(
+                    getColor(if (selected) R.color.color_button_primary else R.color.transparent)
+                )
+                button.setTextColor(
+                    getColor(if (selected) R.color.white else R.color.color_accent_text)
+                )
+                button.strokeColor = ColorStateList.valueOf(
+                    getColor(
+                        if (selected) R.color.color_button_primary
+                        else R.color.color_glass_stroke
+                    )
+                )
+            }
+        }
+        for ((mode, id) in themeButtons) {
+            findViewById<MaterialButton>(id).setOnClickListener {
+                ThemeMode.set(this, mode)
+                refreshThemeButtons()
+            }
+        }
+        refreshThemeButtons()
         for (preset in SettingsParams.presets) {
             presetButtons[preset.key]?.setOnClickListener { applyPreset(preset) }
         }

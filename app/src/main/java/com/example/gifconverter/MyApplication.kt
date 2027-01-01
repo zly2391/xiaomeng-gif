@@ -9,6 +9,7 @@ import android.app.Application
 class MyApplication : Application() {
     override fun onCreate() {
         super.onCreate()
+        ThemeMode.apply(this)
         CrashHandler.getInstance().init(this)
         Logger.getInstance(this).cleanupOldLogs()
     }
