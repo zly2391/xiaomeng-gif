@@ -319,8 +319,8 @@ class CropActivity : AppCompatActivity() {
     }
 
     private fun updateAspectRatioButtons(selectedRatio: CropView.AspectRatio) {
-        val defaultColor = ContextCompat.getColor(this, R.color.grey)
-        val selectedColor = ContextCompat.getColor(this, R.color.green_dark)
+        val defaultColor = ContextCompat.getColor(this, R.color.editor_text_secondary)
+        val selectedColor = ContextCompat.getColor(this, R.color.editor_accent)
 
         btnAspectFree.setTextColor(if (selectedRatio == CropView.AspectRatio.FREE) selectedColor else defaultColor)
         btnAspect1x1.setTextColor(if (selectedRatio == CropView.AspectRatio.ASPECT_1_1) selectedColor else defaultColor)

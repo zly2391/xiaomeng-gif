@@ -62,29 +62,29 @@ class TimelineView @JvmOverloads constructor(
     private val playheadHandleSize = 12f * density
 
     private val backgroundPaint = Paint().apply {
-        color = 0xFF1A1A1A.toInt()
+        color = 0xFF0D1728.toInt()
         style = Paint.Style.FILL
     }
 
     private val trackPaint = Paint().apply {
-        color = 0xFF2A2A2A.toInt()
+        color = 0xFF16263F.toInt()
         style = Paint.Style.FILL
     }
 
     private val playheadPaint = Paint().apply {
-        color = 0xFFFF5722.toInt()
+        color = 0xFFFF7A59.toInt()
         style = Paint.Style.FILL
         isAntiAlias = true
     }
 
     private val playheadHandlePaint = Paint().apply {
-        color = 0xFFFF5722.toInt()
+        color = 0xFFFF7A59.toInt()
         style = Paint.Style.FILL
         isAntiAlias = true
     }
 
     private val borderPaint = Paint().apply {
-        color = 0xFF4A4A4A.toInt()
+        color = 0xFF2C4568.toInt()
         style = Paint.Style.STROKE
         strokeWidth = 1f * density
     }
@@ -98,19 +98,19 @@ class TimelineView @JvmOverloads constructor(
     }
 
     private val segmentPaint = Paint().apply {
-        color = 0xFF4A90D9.toInt()
+        color = 0xFF2563EB.toInt()
         style = Paint.Style.FILL
         isAntiAlias = true
     }
 
     private val selectedSegmentPaint = Paint().apply {
-        color = 0xFF5DADE2.toInt()
+        color = 0xFF7FB0FF.toInt()
         style = Paint.Style.FILL
         isAntiAlias = true
     }
 
     private val segmentBorderPaint = Paint().apply {
-        color = 0xFF2C3E50.toInt()
+        color = 0xFF3D5A82.toInt()
         style = Paint.Style.STROKE
         strokeWidth = 2f * density
         isAntiAlias = true
@@ -141,7 +141,7 @@ class TimelineView @JvmOverloads constructor(
     private val thumbnails: List<ThumbnailInfo> get() = thumbnailLoader.thumbnails
 
     private val selectedOverlayPaint = Paint().apply {
-        color = 0x405DADE2
+        color = 0x407FB0FF
         style = Paint.Style.FILL
         isAntiAlias = true
     }
@@ -152,11 +152,11 @@ class TimelineView @JvmOverloads constructor(
 
     // 拖动播放头时右下角浮层预览
     private val previewBubblePaint = Paint().apply {
-        color = 0xE6000000.toInt()
+        color = 0xE60D1728.toInt()
         isAntiAlias = true
     }
     private val previewBubbleBorderPaint = Paint().apply {
-        color = 0xFF4FC3F7.toInt()
+        color = 0xFF7FB0FF.toInt()
         style = Paint.Style.STROKE
         strokeWidth = 2f * density
         isAntiAlias = true
@@ -176,7 +176,7 @@ class TimelineView @JvmOverloads constructor(
 
     // 预分配绘制对象，避免在 onDraw 中反复创建
     private val minorTickPaint = Paint().apply {
-        color = 0xFF3A3A3A.toInt()
+        color = 0xFF22344F.toInt()
         strokeWidth = 1f * density
     }
     private val thumbnailSrcRect = android.graphics.Rect()

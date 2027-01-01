@@ -61,4 +61,6 @@
     <color name="editor_glass_stroke">#3D5A82</color>
     <color name="editor_scrim">#40000000</color>
     <color name="progress_scrim">#B3050A14</color>
+    <color name="editor_accent">#7FB0FF</color>
+    <color name="editor_text_secondary">#A9B8CC</color>
 </resources>

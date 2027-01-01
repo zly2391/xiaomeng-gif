@@ -9,7 +9,6 @@ import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -17,6 +16,8 @@ import android.widget.SeekBar
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.widget.SwitchCompat
+import com.example.gifconverter.R
+import com.google.android.material.button.MaterialButton
 import kotlin.math.roundToInt
 
 /**
@@ -41,6 +42,35 @@ object TextEditDialog {
         var updatingUi = false
         val density = context.resources.displayMetrics.density
         fun dp(value: Int): Int = (value * density).roundToInt()
+
+        // LakeUI 胶囊描边按钮（替代老灰 Button）：毛玻璃面 + 细边框 + 品牌字
+        fun pillButton(text: String): MaterialButton = MaterialButton(context).apply {
+            this.text = text
+            isAllCaps = false
+            cornerRadius = dp(999)
+            backgroundTintList = android.content.res.ColorStateList.valueOf(
+                context.getColor(R.color.color_glass)
+            )
+            setTextColor(context.getColor(R.color.color_accent_text))
+            strokeColor = android.content.res.ColorStateList.valueOf(
+                context.getColor(R.color.color_glass_stroke)
+            )
+            strokeWidth = dp(1)
+            minHeight = dp(48)
+            insetTop = dp(4)
+            insetBottom = dp(4)
+        }
+
+        fun brandSeekBar(): SeekBar = SeekBar(context).apply {
+            val brand = android.content.res.ColorStateList.valueOf(
+                context.getColor(R.color.color_accent)
+            )
+            progressTintList = brand
+            thumbTintList = brand
+            progressBackgroundTintList = android.content.res.ColorStateList.valueOf(
+                context.getColor(R.color.color_divider)
+            )
+        }
 
         // 色板圆圈背景：未选中统一中性灰描边（白圈在白底、黑圈在深底都可见）；
         // 选中加粗描边按色块明度取黑/白——旧版选中一律白描边，
@@ -95,6 +125,8 @@ object TextEditDialog {
             minLines = 1
             maxLines = 4
             gravity = Gravity.TOP or Gravity.START
+            background = context.getDrawable(R.drawable.bg_input_glass)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
         }
         root.addView(editText)
         editText.addTextChangedListener(object : TextWatcher {
@@ -114,8 +146,8 @@ object TextEditDialog {
         val targetRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
         }
-        val btnTextColor = Button(context).apply { text = "文字颜色" }
-        val btnStrokeColor = Button(context).apply { text = "描边颜色" }
+        val btnTextColor = pillButton("文字颜色")
+        val btnStrokeColor = pillButton("描边颜色")
         targetRow.addView(
             btnTextColor,
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
@@ -187,7 +219,7 @@ object TextEditDialog {
                 textSize = 13f
                 layoutParams = LinearLayout.LayoutParams(dp(52), ViewGroup.LayoutParams.WRAP_CONTENT)
             })
-            val bar = SeekBar(context).apply {
+            val bar = brandSeekBar().apply {
                 max = 360
                 layoutParams = LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
@@ -207,11 +239,13 @@ object TextEditDialog {
         val hexEdit = EditText(context).apply {
             hint = "#RRGGBB"
             setSingleLine(true)
+            background = context.getDrawable(R.drawable.bg_input_glass)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
             layoutParams = LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
             )
         }
-        val btnHexApply = Button(context).apply { text = "应用" }
+        val btnHexApply = pillButton("应用")
         hexRow.addView(hexEdit)
         hexRow.addView(btnHexApply)
         root.addView(hexRow)
@@ -293,7 +327,7 @@ object TextEditDialog {
         // ---- 字号 / 不透明度 ----
         val sizeLabel = label("")
         root.addView(sizeLabel)
-        val sizeBar = SeekBar(context).apply {
+        val sizeBar = brandSeekBar().apply {
             // 2.5%..20%，步进 0.5%
             max = ((TextOverlayConfig.MAX_SIZE_PERCENT -
                 TextOverlayConfig.MIN_SIZE_PERCENT) * 2).roundToInt()
@@ -321,7 +355,7 @@ object TextEditDialog {
 
         val opacityLabel = label("")
         root.addView(opacityLabel)
-        val opacityBar = SeekBar(context).apply {
+        val opacityBar = brandSeekBar().apply {
             max = 90
             progress = ((cfg.opacity - TextOverlayConfig.MIN_OPACITY) * 100)
                 .roundToInt().coerceIn(0, 90)
@@ -349,7 +383,19 @@ object TextEditDialog {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, dp(8), 0, 0)
         }
+        val switchTint = android.content.res.ColorStateList(
+            arrayOf(
+                intArrayOf(android.R.attr.state_checked),
+                intArrayOf()
+            ),
+            intArrayOf(
+                context.getColor(R.color.color_accent),
+                context.getColor(R.color.color_divider)
+            )
+        )
         val strokeSwitch = SwitchCompat(context).apply {
+            thumbTintList = switchTint
+            trackTintList = switchTint
             text = "描边"
             isChecked = cfg.strokeEnabled
             layoutParams = LinearLayout.LayoutParams(
@@ -357,6 +403,8 @@ object TextEditDialog {
             )
         }
         val boldSwitch = SwitchCompat(context).apply {
+            thumbTintList = switchTint
+            trackTintList = switchTint
             text = "粗体"
             isChecked = cfg.bold
             layoutParams = LinearLayout.LayoutParams(
@@ -387,8 +435,7 @@ object TextEditDialog {
                 orientation = LinearLayout.HORIZONTAL
             }
             rowPositions.forEachIndexed { colIndex, (x, y) ->
-                val btn = Button(context).apply {
-                    text = gridNames[rowIndex * 3 + colIndex]
+                val btn = pillButton(gridNames[rowIndex * 3 + colIndex]).apply {
                     setOnClickListener {
                         cfg = cfg.copy(posX = x, posY = y)
                         emit()

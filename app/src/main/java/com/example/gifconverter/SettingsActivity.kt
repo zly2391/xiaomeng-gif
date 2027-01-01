@@ -884,6 +884,9 @@ class SettingsActivity : AppCompatActivity() {
 
     private fun showNumberInputDialog(spec: ParamSpec, currentValue: Float) {
         val editText = EditText(this)
+        editText.background = getDrawable(R.drawable.bg_input_glass)
+        val pad = (14 * resources.displayMetrics.density).toInt()
+        editText.setPadding(pad, pad / 2, pad, pad / 2)
         editText.setText(spec.formatForDialog(currentValue))
         editText.setSelection(editText.text.length)
         editText.inputType = if (spec.isInteger) {
