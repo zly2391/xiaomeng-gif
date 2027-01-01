@@ -23,13 +23,13 @@
 - **实时预览**：基于 ExoPlayer (Media3) 帧级同步预览
 - **高质量导出**：FFmpeg（zscale/libzimg）缩放 + Gifski 编码，质量可调
 - **参数自定义**：
-  - 帧率 (1-60 fps)
-  - 最大输出宽度 (100-4096 px)：实际输出不超过裁剪后源视频宽度，小源不放大
+  - 帧率 (5-30 fps)：自动帧率开关开启时按源帧率整除选取且上限 24（帧率滑杆禁用，手动调帧率退出自动）
+  - 最大输出宽度 (240-1080 px，步长 40)：实际输出不超过裁剪后源视频宽度，小源不放大；开启原视频分辨率时按裁剪后源宽输出（可超过 1080，内部上限 4096），宽度设置不生效
   - 缩放算法 15 档：zscale（libzimg）7 档（spline36/spline64/lanczos/spline16/bicubic/bilinear/point，默认 spline36）+ swscale 回退 8 档（lanczos/spline/bicubic/gauss/sinc/bilinear/area/neighbor）
   - zscale 抖动 4 档（none/ordered/random/error_diffusion）
   - 参数预设：小体积 / 标准 / 高画质 / 极致画质（极致画质为 zscale spline36 + error_diffusion 抖动、640 宽、帧率按源帧率整除选取且上限 24、Gifski quality/motion-quality/lossy-quality 全 100）
-  - GIF 质量 (30-100) / 运动质量 (50-100) / 有损质量 (0-100，步长 5)
-  - 降噪、锐化、去色带、色彩调整等滤镜
+  - GIF 质量 (30-100，步长 5) / 运动质量 (50-100，步长 5) / 有损质量 (0-100，步长 5)
+  - 降噪（hqdn3d，空间强度 0-10 / 时域强度 0-15，在调色前、缩放后执行）、锐化、去色带、色彩调整等滤镜
 - **现代化界面**：Material3 设计
 
 ## 技术栈

@@ -148,19 +148,19 @@ data class AppConfig(
 // FFmpeg配置
 // 示意（字段以源码 AppConfig.kt 为准）
 data class FFmpegConfig(
-    val fps: Int = 15,                    // 帧率
-    val resolution: Int = 480,            // 分辨率
+    val fps: Int = 15,                    // 帧率（手动 5-30）
+    val resolution: Int = 480,            // 最大输出宽度（240-1080，步长 40；原视频分辨率开启时按裁剪后源宽、可超过 1080，内部上限 4096）
     val threads: Int = 4,                 // 线程数
     val scaleAlgorithm: ScaleAlgorithm = ScaleAlgorithm.ZSCALE_SPLINE36, // 缩放算法（15 档：zscale 7 + swscale 回退 8）
     val zscaleDither: ZscaleDither = ZscaleDither.NONE, // zscale 抖动（4 档）
-    val autoFpsFromSource: Boolean = false, // 极致画质：帧率按源整除选取（上限 24）
+    val autoFpsFromSource: Boolean = false, // 自动帧率独立开关（极致画质预设默认开）：按源整除选取（上限 24），开启时帧率滑杆禁用，手动调帧率退出自动
     val filters: FilterConfig             // 滤镜配置
 )
 
 // Gifski配置
 data class GifskiConfig(
-    val quality: Int = 90,                // 质量
-    val motionQuality: Int = 100,         // 运动质量
+    val quality: Int = 90,                // 质量（30-100，步长 5）
+    val motionQuality: Int = 100,         // 运动质量（50-100，步长 5）
     val repeat: Int = 0,                  // 循环次数（0=无限）
     val fastMode: Boolean = false         // 快速模式
 )
@@ -235,18 +235,18 @@ viewModelScope.launch {
 
 ### 6.1 滤镜图构建流程
 
-实际链路（`MediaProcessor.kt`，示意）：
+实际链路（`processor/FfmpegCommandBuilder.kt` 的 `buildBaseFilters`，示意）：
 
 ```
 [crop] → fps=<帧率>:round=near
        → zscale=w=<宽>:h=-2:filter=spline36:dither=error_diffusion:rangein=input:range=input
          （或回退 scale=w=<宽>:h=-2:flags=<算法>，二选一）
        → setsar=1:1
-       → [eq/hue/colorchannelmixer] → [hqdn3d] → [unsharp] → [deband] → [gradfun]
+       → [hqdn3d] → [eq/hue/colorchannelmixer] → [unsharp] → [deband] → [gradfun]
        → yuv4mpegpipe 管道 → Gifski 编码 GIF
 ```
 
-方括号为按设置可选的滤镜；多片段时先用 `trim/setpts/fps/concat` 拼接再走同一链路。
+方括号为按设置可选的滤镜；多片段时先用 `trim/setpts/fps/concat` 拼接再走同一链路。降噪（hqdn3d，空间强度 0-10 / 时域强度 0-15，滑杆 0 映射 0.01 避开 hqdn3d 把 0 当默认推导）在调色前执行，避免调色放大噪声后再降；仍在缩放后以输出尺寸运行，保性能。
 
 ### 6.2 完整命令示例
 
