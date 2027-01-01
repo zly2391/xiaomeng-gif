@@ -15,10 +15,10 @@ enum class ParamGroup { NONE, DENOISE, SHARPEN, DEBAND, COLOR_ADJUST, GRADFUN }
  * [AppConfig.sanitized] 钳制对齐与 [AppConfig.validate] 范围校验
  * 都读同一份表（见 [SettingsParams]），不再各写一套范围字面量。
  *
- * [read] 在所属滤镜关闭时返回 null（参数不存在，不参与钳制/校验）；
- * [write] 为纯字段写入（滤镜为 null 时以默认对象为底创建，与旧版
- * 滑杆松手写回口径一致）；[userWrite] 为用户主动修改时的写入，
- * 默认同 [write]，帧率借此退出自动帧率。
+ * 滤镜子参数常驻配置（开关与参数分离）：[read] 关闭时同样返回
+ * 保留值参与钳制，校验由 [ParamSpec.validateWhen] 按 enabled
+ * 门控；[write] 为纯字段写入不动 enabled；[userWrite] 为用户
+ * 主动修改时的写入，默认同 [write]，帧率借此退出自动帧率。
  */
 data class ParamSpec(
     val key: String,
@@ -44,7 +44,7 @@ data class ParamSpec(
     val formatOverride: ((Float) -> String)? = null,
     /** validate 是否同时要求步长对齐（锐化尺寸须为奇数） */
     val validateAligned: Boolean = false,
-    /** validate 生效条件（gradfun 关闭时不校验其参数） */
+    /** validate 生效条件（滤镜关闭时不校验其保留参数） */
     val validateWhen: (AppConfig) -> Boolean = { true },
     val read: (AppConfig) -> Float?,
     val write: (AppConfig, Float) -> AppConfig,
@@ -87,7 +87,7 @@ class ParamBinder(
     private val getConfig: () -> AppConfig,
     private val setConfig: (AppConfig) -> Unit,
     private val isLoading: () -> Boolean,
-    /** 该参数当前显示值（滤镜关闭时由调用方给缓存/默认值） */
+    /** 该参数当前显示值（滤镜关闭时为保留的子参数值） */
     private val displayValue: (ParamSpec) -> Float,
     /** 显示文本特例（如自动帧率），返回 null 走表内格式化 */
     private val displayTextOverride: (ParamSpec, Float) -> String? = { _, _ -> null },

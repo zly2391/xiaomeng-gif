@@ -16,9 +16,22 @@ object ThemeMode {
     private const val PREFS = "ui_theme"
     private const val KEY = "theme_mode"
 
+    /**
+     * 安全转型（纯函数）：异类型旧值（字符串/布尔等）不抛
+     * ClassCastException，数值互转、字符串尝试解析、其余回退
+     * 跟随系统，与 AppConfig 的 prefs 安全读取同一口径。
+     */
+    internal fun parseMode(value: Any?): Int =
+        when (value) {
+            is Number -> value.toInt()
+            is String -> value.toIntOrNull() ?: SYSTEM
+            else -> SYSTEM
+        }.coerceIn(SYSTEM, DARK)
+
     fun current(context: Context): Int =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getInt(KEY, SYSTEM).coerceIn(SYSTEM, DARK)
+        parseMode(
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).all[KEY]
+        )
 
     fun apply(context: Context) {
         AppCompatDelegate.setDefaultNightMode(

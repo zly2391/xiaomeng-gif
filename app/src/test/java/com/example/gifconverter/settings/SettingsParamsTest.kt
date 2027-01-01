@@ -15,13 +15,17 @@ class SettingsParamsTest {
 
     private val specs = SettingsParams.specs
 
-    /** 全部滤镜开启的配置（滤镜参数 read 非 null） */
+    /** 全部滤镜开启的配置 */
     private fun allFiltersConfig() = AppConfig(
         ffmpeg = AppConfig.FFmpegConfig(
             filters = AppConfig.FFmpegConfig.FilterConfig(
+                denoiseEnabled = true,
                 denoise = AppConfig.FFmpegConfig.DenoiseConfig(),
+                sharpenEnabled = true,
                 sharpen = AppConfig.FFmpegConfig.SharpenConfig(),
+                debandEnabled = true,
                 deband = AppConfig.FFmpegConfig.DebandConfig(),
+                colorAdjustEnabled = true,
                 colorAdjust = AppConfig.FFmpegConfig.ColorAdjustConfig()
             )
         )
@@ -127,15 +131,19 @@ class SettingsParamsTest {
     }
 
     @Test
-    fun disabledFilterParamsReadNullAndWriteCreatesDefaultFilter() {
+    fun disabledFilterParamsRetainedAndWriteKeepsDisabled() {
+        // 开关与参数分离：关闭时 read 返回保留值，write 只改参数不开启
         val config = AppConfig()
         val denoiseSpecs = specs.filter { it.group == ParamGroup.DENOISE }
         assertEquals(4, denoiseSpecs.size)
-        for (spec in denoiseSpecs) assertNull(spec.key, spec.read(config))
-        val written = denoiseSpecs[0].write(config, 0.5f)
-        assertEquals(0.5f, written.ffmpeg.filters.denoise!!.lumaNoise, 0f)
-        // 其余字段取默认对象，不串扰
-        assertEquals(0.1f, written.ffmpeg.filters.denoise!!.chromaNoise, 0f)
+        for (spec in denoiseSpecs) {
+            assertEquals(spec.key, spec.defaultValue, spec.read(config)!!, 0f)
+        }
+        val written = denoiseSpecs[0].write(config, 4f)
+        assertEquals(4f, written.ffmpeg.filters.denoise.lumaSpatial, 0f)
+        assertFalse(written.ffmpeg.filters.denoiseEnabled)
+        // 其余字段保留默认，不串扰
+        assertEquals(1.5f, written.ffmpeg.filters.denoise.chromaSpatial, 0f)
     }
 
     @Test
@@ -159,12 +167,12 @@ class SettingsParamsTest {
     }
 
     @Test
-    fun sanitizedKeepsDisabledFiltersNullAndAutoFps() {
+    fun sanitizedKeepsDisabledFiltersOffAndAutoFps() {
         val config = AppConfig(
             ffmpeg = AppConfig.FFmpegConfig(autoFpsFromSource = true)
         ).sanitized()
-        assertNull(config.ffmpeg.filters.denoise)
-        assertNull(config.ffmpeg.filters.sharpen)
+        assertFalse(config.ffmpeg.filters.denoiseEnabled)
+        assertFalse(config.ffmpeg.filters.sharpenEnabled)
         assertTrue(config.ffmpeg.autoFpsFromSource)
     }
 
@@ -220,12 +228,45 @@ class SettingsParamsTest {
     @Test
     fun validateDedupesSharedGroupMessages() {
         var config = allFiltersConfig()
+        // 空间两参同文案、时域两参同文案，各只报一次
         for (spec in specs.filter { it.group == ParamGroup.DENOISE }) {
-            config = spec.write(config, 2f)
+            config = spec.write(config, spec.max + spec.step)
         }
         assertEquals(
-            1, config.validate().count { it == "降噪强度必须在 0-1 之间" }
+            1, config.validate().count { it == "降噪空间强度必须在 0-10 之间" }
         )
+        assertEquals(
+            1, config.validate().count { it == "降噪时域强度必须在 0-15 之间" }
+        )
+    }
+
+    @Test
+    fun validateIgnoresDisabledFilterParams() {
+        // 关闭态保留参数越界不报错（sanitized 会清洗），开启才校验
+        var config = AppConfig()
+        for (spec in specs.filter { it.group != ParamGroup.NONE }) {
+            config = spec.write(config, spec.max + spec.step)
+        }
+        config = config.copy(
+            ffmpeg = config.ffmpeg.copy(
+                filters = config.ffmpeg.filters.copy(gradfun = false)
+            )
+        )
+        assertTrue(config.isValid())
+    }
+
+    @Test
+    fun denoiseAndDebandRangesMatchFfmpegScale() {
+        // hqdn3d 空间 0-10/时域 0-15，默认温和有效值
+        assertEquals(10f, SettingsParams.spec("denoiseLumaSpatial").max, 0f)
+        assertEquals(2f, SettingsParams.spec("denoiseLumaSpatial").defaultValue, 0f)
+        assertEquals(15f, SettingsParams.spec("denoiseLumaTemporal").max, 0f)
+        assertEquals(3f, SettingsParams.spec("denoiseLumaTemporal").defaultValue, 0f)
+        // deband 阈值对齐 FFmpeg 硬上限 0.5，无死区
+        val deband = SettingsParams.spec("debandThreshold")
+        assertEquals(0.5f, deband.max, 0f)
+        assertEquals(0.5f, deband.align(0.8f), 0f)
+        assertEquals(0.5f, deband.align(1f), 0f)
     }
 
     @Test
@@ -278,17 +319,19 @@ class SettingsParamsTest {
     }
 
     @Test
-    fun syncSlidersWritesEnabledAndSkipsDisabledFilters() {
+    fun syncSlidersWritesRetainedParamsWithoutEnablingFilters() {
         val values = specs.associate { it.key to it.align(it.min + it.step) }
         val synced = SettingsParams.syncSliders(AppConfig(), values)
         // 常驻参数已同步
         assertEquals(6, synced.ffmpeg.fps)
         assertEquals(280, synced.ffmpeg.resolution)
-        // 关闭的滤镜保持 null，不被滑杆显示值擅自开启
-        assertNull(synced.ffmpeg.filters.denoise)
-        assertNull(synced.ffmpeg.filters.sharpen)
-        assertNull(synced.ffmpeg.filters.deband)
-        assertNull(synced.ffmpeg.filters.colorAdjust)
+        // 关闭的滤镜子参数同步保留，但不被滑杆显示值擅自开启
+        assertFalse(synced.ffmpeg.filters.denoiseEnabled)
+        assertFalse(synced.ffmpeg.filters.sharpenEnabled)
+        assertFalse(synced.ffmpeg.filters.debandEnabled)
+        assertFalse(synced.ffmpeg.filters.colorAdjustEnabled)
+        assertEquals(0.5f, synced.ffmpeg.filters.denoise.lumaSpatial, 0f)
+        assertEquals(0.05f, synced.ffmpeg.filters.deband.threshold, 0.0001f)
         // gradfun 参数常驻，照常同步
         assertEquals(0.7f, synced.ffmpeg.filters.gradfunStrength, 0.0001f)
     }

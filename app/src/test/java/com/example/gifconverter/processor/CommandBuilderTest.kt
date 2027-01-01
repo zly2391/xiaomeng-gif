@@ -275,12 +275,16 @@ class CommandBuilderTest {
     fun baseFiltersAllFiltersEnabledExactListWithClamps() {
         val config = AppConfig.FFmpegConfig(
             filters = AppConfig.FFmpegConfig.FilterConfig(
+                denoiseEnabled = true,
                 denoise = AppConfig.FFmpegConfig.DenoiseConfig(),
+                sharpenEnabled = true,
                 sharpen = AppConfig.FFmpegConfig.SharpenConfig(),
                 // threshold/range/grain 超上限，构造层钳制到 ffmpeg 合法范围
+                debandEnabled = true,
                 deband = AppConfig.FFmpegConfig.DebandConfig(
                     threshold = 0.8f, range = 100, grain = 200
                 ),
+                colorAdjustEnabled = true,
                 colorAdjust = AppConfig.FFmpegConfig.ColorAdjustConfig(
                     hue = 30f, gain = 1.2f
                 ),
@@ -295,7 +299,7 @@ class CommandBuilderTest {
                 "eq=brightness=0.02:contrast=1.08:saturation=1.1:gamma=1.02",
                 "hue=h=30.0",
                 "colorchannelmixer=rr=1.2:gg=1.2:bb=1.2",
-                "hqdn3d=0.1:0.1:0.1:0.1",
+                "hqdn3d=2.0:1.5:3.0:2.5",
                 "unsharp=5:5:0.5:3:3:0.2",
                 "deband=1thr=0.5000:2thr=0.5000:3thr=0.5000:4thr=0.5000:range=64:grain=100",
                 "gradfun=2.50:16"
@@ -305,9 +309,38 @@ class CommandBuilderTest {
     }
 
     @Test
+    fun baseFiltersDenoiseDistinctValuesAndZeroMapping() {
+        // 四参位置映射互异值钉住（空间/时域不串位）；
+        // 0 映射 0.01，避开 hqdn3d 把 0 当默认推导
+        val config = AppConfig.FFmpegConfig(
+            filters = AppConfig.FFmpegConfig.FilterConfig(
+                denoiseEnabled = true,
+                denoise = AppConfig.FFmpegConfig.DenoiseConfig(
+                    lumaSpatial = 4f, chromaSpatial = 3f,
+                    lumaTemporal = 6f, chromaTemporal = 0f
+                ),
+                gradfun = false
+            )
+        )
+        assertTrue(
+            FfmpegCommandBuilder.buildBaseFilters(config, 480)
+                .contains("hqdn3d=4.0:3.0:6.0:0.01")
+        )
+        // 关闭态保留参数不进滤镜链
+        val disabled = config.copy(
+            filters = config.filters.copy(denoiseEnabled = false)
+        )
+        assertFalse(
+            FfmpegCommandBuilder.buildBaseFilters(disabled, 480)
+                .any { it.startsWith("hqdn3d") }
+        )
+    }
+
+    @Test
     fun baseFiltersColorAdjustWithoutHueAndGainOmitsThoseFilters() {
         val config = AppConfig.FFmpegConfig(
             filters = AppConfig.FFmpegConfig.FilterConfig(
+                colorAdjustEnabled = true,
                 colorAdjust = AppConfig.FFmpegConfig.ColorAdjustConfig(),
                 gradfun = false
             )

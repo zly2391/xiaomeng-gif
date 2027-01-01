@@ -58,7 +58,8 @@ class VideoConverter(appContext: Context) {
         try {
             emit(ConversionResult.Progress(ConversionStage.VALIDATION, 0f, "验证输入参数"))
 
-            // C-I7：转换入口真正执行配置校验（含 NaN/Infinity、deband、crop）
+            // C-I7：转换入口真正执行配置校验（含 NaN/Infinity、deband、crop）；
+            // 帧率×速度按生效帧率在 MediaProcessor 解析后复检，此处不误杀
             val configErrors = AppConfig(ffmpegConfig, gifskiConfig).validate()
             if (configErrors.isNotEmpty()) {
                 throw ConversionException(

@@ -52,6 +52,8 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var switchColorAdjust: SwitchMaterial
     private lateinit var switchGradfun: SwitchMaterial
     private lateinit var switchUseOriginalResolution: SwitchMaterial
+    private lateinit var switchAutoFps: SwitchMaterial
+    private lateinit var tvDitherNote: TextView
     private lateinit var switchFast: SwitchMaterial
     private lateinit var switchCustomExport: SwitchMaterial
     private lateinit var tvExportPath: TextView
@@ -61,12 +63,8 @@ class SettingsActivity : AppCompatActivity() {
     // 回填设置期间为 true，避免监听器把已保存的值覆盖成默认值
     private var isLoadingSettings = true
 
-    // 滤镜关闭前的参数缓存：关→开恢复关闭前参数而非重置为默认，
-    // 保证滑杆显示 = 实际配置 = 保存落盘。随 onSaveInstanceState 一并保存。
-    private var cachedDenoise: AppConfig.FFmpegConfig.DenoiseConfig? = null
-    private var cachedSharpen: AppConfig.FFmpegConfig.SharpenConfig? = null
-    private var cachedDeband: AppConfig.FFmpegConfig.DebandConfig? = null
-    private var cachedColorAdjust: AppConfig.FFmpegConfig.ColorAdjustConfig? = null
+    // 滤镜开关与子参数分离常驻在 appConfig 里：关→开恢复关闭前
+    // 参数、保存落盘、重进恢复都走同一份配置，不再另设页面缓存。
 
     // 待保存的导出目录选择（点保存才落盘，与参数同一口径）
     private var pendingExportUri: Uri? = null
@@ -166,7 +164,7 @@ class SettingsActivity : AppCompatActivity() {
                 setConfig = { appConfig = it },
                 isLoading = { isLoadingSettings },
                 displayValue = { spec ->
-                    spec.read(appConfig) ?: cacheDisplayValue(spec) ?: spec.defaultValue
+                    spec.read(appConfig) ?: spec.defaultValue
                 },
                 displayTextOverride = { spec, _ ->
                     if (spec.key == "fps" && appConfig.ffmpeg.autoFpsFromSource) {
@@ -177,7 +175,17 @@ class SettingsActivity : AppCompatActivity() {
                 },
                 canInputNumber = { spec -> canInputNumber(spec) },
                 onNumberClick = { spec, current -> showNumberInputDialog(spec, current) },
-                onUserChanged = { updatePresetHighlight() }
+                onUserChanged = { spec ->
+                    // 手动改帧率已在参数表退出自动帧率，开关同步回填
+                    if (spec.key == "fps" && ::switchAutoFps.isInitialized) {
+                        val wasLoading = isLoadingSettings
+                        isLoadingSettings = true
+                        switchAutoFps.isChecked = appConfig.ffmpeg.autoFpsFromSource
+                        isLoadingSettings = wasLoading
+                        refreshFpsEnabled()
+                    }
+                    updatePresetHighlight()
+                }
             )
             binder.bind()
             setupSpinners()
@@ -209,6 +217,8 @@ class SettingsActivity : AppCompatActivity() {
         switchColorAdjust = findViewById(R.id.switch_color_adjust)
         switchGradfun = findViewById(R.id.switch_gradfun)
         switchUseOriginalResolution = findViewById(R.id.switch_use_original_resolution)
+        switchAutoFps = findViewById(R.id.switch_auto_fps)
+        tvDitherNote = findViewById(R.id.tv_dither_note)
         switchFast = findViewById(R.id.switch_fast)
         switchCustomExport = findViewById(R.id.switch_custom_export)
         tvExportPath = findViewById(R.id.tv_export_path)
@@ -232,7 +242,7 @@ class SettingsActivity : AppCompatActivity() {
         }
     }
 
-    // ---- 状态保存/恢复（未落盘修改、滤镜缓存、待保存导出、脏基线） ----
+    // ---- 状态保存/恢复（未落盘修改、待保存导出、脏基线） ----
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
@@ -243,31 +253,6 @@ class SettingsActivity : AppCompatActivity() {
         }
         for ((key, value) in baselineConfig) {
             outState.putString(STATE_BASELINE_PREFIX + key, value)
-        }
-        // 滤镜缓存借 encodeState 编码（只含该滤镜的临时配置），恢复时取回对应字段
-        val caches = listOf(
-            STATE_CACHE_DENOISE_PREFIX to cachedDenoise?.let {
-                AppConfig(ffmpeg = AppConfig.FFmpegConfig(
-                    filters = AppConfig.FFmpegConfig.FilterConfig(denoise = it)))
-            },
-            STATE_CACHE_SHARPEN_PREFIX to cachedSharpen?.let {
-                AppConfig(ffmpeg = AppConfig.FFmpegConfig(
-                    filters = AppConfig.FFmpegConfig.FilterConfig(sharpen = it)))
-            },
-            STATE_CACHE_DEBAND_PREFIX to cachedDeband?.let {
-                AppConfig(ffmpeg = AppConfig.FFmpegConfig(
-                    filters = AppConfig.FFmpegConfig.FilterConfig(deband = it)))
-            },
-            STATE_CACHE_COLOR_PREFIX to cachedColorAdjust?.let {
-                AppConfig(ffmpeg = AppConfig.FFmpegConfig(
-                    filters = AppConfig.FFmpegConfig.FilterConfig(colorAdjust = it)))
-            }
-        )
-        for ((prefix, cacheConfig) in caches) {
-            cacheConfig ?: continue
-            for ((key, value) in AppConfig.encodeState(cacheConfig)) {
-                outState.putString(prefix + key, value)
-            }
         }
         if (::switchCustomExport.isInitialized) {
             outState.putBoolean(STATE_EXPORT_SWITCH, switchCustomExport.isChecked)
@@ -289,21 +274,8 @@ class SettingsActivity : AppCompatActivity() {
         return if (map.isEmpty()) null else AppConfig.decodeState(map)
     }
 
-    private fun restoreConfigFromState(savedInstanceState: Bundle?): AppConfig? {
-        cachedDenoise =
-            decodeWithPrefix(savedInstanceState, STATE_CACHE_DENOISE_PREFIX)
-                ?.ffmpeg?.filters?.denoise
-        cachedSharpen =
-            decodeWithPrefix(savedInstanceState, STATE_CACHE_SHARPEN_PREFIX)
-                ?.ffmpeg?.filters?.sharpen
-        cachedDeband =
-            decodeWithPrefix(savedInstanceState, STATE_CACHE_DEBAND_PREFIX)
-                ?.ffmpeg?.filters?.deband
-        cachedColorAdjust =
-            decodeWithPrefix(savedInstanceState, STATE_CACHE_COLOR_PREFIX)
-                ?.ffmpeg?.filters?.colorAdjust
-        return decodeWithPrefix(savedInstanceState, STATE_CONFIG_PREFIX)
-    }
+    private fun restoreConfigFromState(savedInstanceState: Bundle?): AppConfig? =
+        decodeWithPrefix(savedInstanceState, STATE_CONFIG_PREFIX)
 
     private fun restoreBaselineConfig(savedInstanceState: Bundle?): Map<String, String>? {
         val decoded = decodeWithPrefix(savedInstanceState, STATE_BASELINE_PREFIX)
@@ -336,87 +308,31 @@ class SettingsActivity : AppCompatActivity() {
         }
     }
 
-    // ---- 滑杆同步与滤镜缓存显示值 ----
+    // ---- 滑杆同步 ----
 
     /**
      * 把全部滑杆当前位置同步进 appConfig（用户调整已即时写回，
-     * 保存/旋转前再补一次，拖动中途的值也不丢）；关闭的滤镜
-     * 显示值同步进缓存，配置保持 null。
+     * 保存/旋转前再补一次，拖动中途的值也不丢）；滤镜关闭时
+     * 子参数常驻，滑杆保留值照常同步、enabled 不动。
      */
     private fun syncSlidersToConfig() {
         if (!::binder.isInitialized) return
-        val values = binder.values()
-        fun v(key: String) = values[key]
-        val filters = appConfig.ffmpeg.filters
-        if (filters.denoise == null) {
-            cachedDenoise = AppConfig.FFmpegConfig.DenoiseConfig(
-                lumaNoise = v("denoiseLumaNoise") ?: return,
-                chromaNoise = v("denoiseChromaNoise") ?: return,
-                lumaThreshold = v("denoiseLumaThreshold") ?: return,
-                chromaThreshold = v("denoiseChromaThreshold") ?: return
-            )
-        }
-        if (filters.sharpen == null) {
-            cachedSharpen = AppConfig.FFmpegConfig.SharpenConfig(
-                lumaSizeX = (v("sharpenLumaSizeX") ?: return).toInt(),
-                lumaSizeY = (v("sharpenLumaSizeY") ?: return).toInt(),
-                lumaAmount = v("sharpenLumaAmount") ?: return,
-                chromaSizeX = (v("sharpenChromaSizeX") ?: return).toInt(),
-                chromaSizeY = (v("sharpenChromaSizeY") ?: return).toInt(),
-                chromaAmount = v("sharpenChromaAmount") ?: return
-            )
-        }
-        if (filters.deband == null) {
-            cachedDeband = AppConfig.FFmpegConfig.DebandConfig(
-                threshold = v("debandThreshold") ?: return,
-                range = (v("debandRange") ?: return).toInt(),
-                grain = (v("debandGrain") ?: return).toInt()
-            )
-        }
-        if (filters.colorAdjust == null) {
-            cachedColorAdjust = AppConfig.FFmpegConfig.ColorAdjustConfig(
-                brightness = v("brightness") ?: return,
-                contrast = v("contrast") ?: return,
-                saturation = v("saturation") ?: return,
-                gamma = v("gamma") ?: return,
-                hue = v("hue") ?: return,
-                gain = v("gain") ?: return
-            )
-        }
-        appConfig = SettingsParams.syncSliders(appConfig, values)
+        appConfig = SettingsParams.syncSliders(appConfig, binder.values())
     }
 
-    /** 滤镜关闭时滑杆显示缓存值（无缓存走参数表默认值）。 */
-    private fun cacheDisplayValue(spec: ParamSpec): Float? = when (spec.key) {
-        "denoiseLumaNoise" -> cachedDenoise?.lumaNoise
-        "denoiseChromaNoise" -> cachedDenoise?.chromaNoise
-        "denoiseLumaThreshold" -> cachedDenoise?.lumaThreshold
-        "denoiseChromaThreshold" -> cachedDenoise?.chromaThreshold
-        "sharpenLumaSizeX" -> cachedSharpen?.lumaSizeX?.toFloat()
-        "sharpenLumaSizeY" -> cachedSharpen?.lumaSizeY?.toFloat()
-        "sharpenLumaAmount" -> cachedSharpen?.lumaAmount
-        "sharpenChromaSizeX" -> cachedSharpen?.chromaSizeX?.toFloat()
-        "sharpenChromaSizeY" -> cachedSharpen?.chromaSizeY?.toFloat()
-        "sharpenChromaAmount" -> cachedSharpen?.chromaAmount
-        "debandThreshold" -> cachedDeband?.threshold
-        "debandRange" -> cachedDeband?.range?.toFloat()
-        "debandGrain" -> cachedDeband?.grain?.toFloat()
-        "brightness" -> cachedColorAdjust?.brightness
-        "contrast" -> cachedColorAdjust?.contrast
-        "saturation" -> cachedColorAdjust?.saturation
-        "gamma" -> cachedColorAdjust?.gamma
-        "hue" -> cachedColorAdjust?.hue
-        "gain" -> cachedColorAdjust?.gain
-        else -> null
-    }
-
-    private fun canInputNumber(spec: ParamSpec): Boolean = when (spec.group) {
-        ParamGroup.DENOISE -> switchDenoise.isChecked
-        ParamGroup.SHARPEN -> switchSharpen.isChecked
-        ParamGroup.DEBAND -> switchDeband.isChecked
-        ParamGroup.COLOR_ADJUST -> switchColorAdjust.isChecked
-        ParamGroup.GRADFUN -> switchGradfun.isChecked
-        ParamGroup.NONE -> true
+    private fun canInputNumber(spec: ParamSpec): Boolean = when {
+        // 原分辨率开启时宽度滑杆与数字输入一并禁用，语义一致
+        spec.key == "resolution" -> !appConfig.ffmpeg.useOriginalResolution
+        // 自动帧率时数值可点：对话框说明自动态，不走数字输入误退
+        spec.key == "fps" -> true
+        else -> when (spec.group) {
+            ParamGroup.DENOISE -> switchDenoise.isChecked
+            ParamGroup.SHARPEN -> switchSharpen.isChecked
+            ParamGroup.DEBAND -> switchDeband.isChecked
+            ParamGroup.COLOR_ADJUST -> switchColorAdjust.isChecked
+            ParamGroup.GRADFUN -> switchGradfun.isChecked
+            ParamGroup.NONE -> true
+        }
     }
 
     // ---- Spinner / 开关 / 按钮 ----
@@ -467,6 +383,7 @@ class SettingsActivity : AppCompatActivity() {
                         }
                 )
             )
+            refreshDitherEnabled()
         }
         setupSpinner(spinnerZscaleDither, R.array.zscale_dither) { position ->
             appConfig = appConfig.copy(
@@ -486,84 +403,51 @@ class SettingsActivity : AppCompatActivity() {
         }
     }
 
-    /** 滤镜开关通用绑定：关闭缓存参数，开启恢复缓存（无缓存才用默认）。 */
-    private fun <T> bindFilterSwitch(
+    /** 滤镜开关通用绑定：只翻 enabled，子参数常驻保留不重置。 */
+    private fun bindFilterSwitch(
         switch: SwitchMaterial,
         group: ParamGroup,
-        getCache: () -> T?,
-        setCache: (T?) -> Unit,
-        default: () -> T,
-        current: () -> T?,
-        apply: (T?) -> Unit
+        apply: (Boolean) -> Unit
     ) {
         switch.setOnCheckedChangeListener { _, isChecked ->
             if (isLoadingSettings) return@setOnCheckedChangeListener
-            if (isChecked) {
-                val restored = getCache() ?: default()
-                setCache(restored)
-                apply(restored)
-                binder.refreshGroup(group)
-            } else {
-                setCache(current() ?: getCache())
-                apply(null)
-            }
+            apply(isChecked)
+            binder.refreshGroup(group)
             binder.setGroupEnabled(group, isChecked)
         }
     }
 
     private fun setupSwitches() {
-        bindFilterSwitch(
-            switchDenoise, ParamGroup.DENOISE,
-            getCache = { cachedDenoise }, setCache = { cachedDenoise = it },
-            default = { AppConfig.FFmpegConfig.DenoiseConfig() },
-            current = { appConfig.ffmpeg.filters.denoise },
-            apply = { value ->
-                appConfig = appConfig.copy(
-                    ffmpeg = appConfig.ffmpeg.copy(
-                        filters = appConfig.ffmpeg.filters.copy(denoise = value)
+        bindFilterSwitch(switchDenoise, ParamGroup.DENOISE) { enabled ->
+            appConfig = appConfig.copy(
+                ffmpeg = appConfig.ffmpeg.copy(
+                    filters = appConfig.ffmpeg.filters.copy(denoiseEnabled = enabled)
+                )
+            )
+        }
+        bindFilterSwitch(switchSharpen, ParamGroup.SHARPEN) { enabled ->
+            appConfig = appConfig.copy(
+                ffmpeg = appConfig.ffmpeg.copy(
+                    filters = appConfig.ffmpeg.filters.copy(sharpenEnabled = enabled)
+                )
+            )
+        }
+        bindFilterSwitch(switchDeband, ParamGroup.DEBAND) { enabled ->
+            appConfig = appConfig.copy(
+                ffmpeg = appConfig.ffmpeg.copy(
+                    filters = appConfig.ffmpeg.filters.copy(debandEnabled = enabled)
+                )
+            )
+        }
+        bindFilterSwitch(switchColorAdjust, ParamGroup.COLOR_ADJUST) { enabled ->
+            appConfig = appConfig.copy(
+                ffmpeg = appConfig.ffmpeg.copy(
+                    filters = appConfig.ffmpeg.filters.copy(
+                        colorAdjustEnabled = enabled
                     )
                 )
-            }
-        )
-        bindFilterSwitch(
-            switchSharpen, ParamGroup.SHARPEN,
-            getCache = { cachedSharpen }, setCache = { cachedSharpen = it },
-            default = { AppConfig.FFmpegConfig.SharpenConfig() },
-            current = { appConfig.ffmpeg.filters.sharpen },
-            apply = { value ->
-                appConfig = appConfig.copy(
-                    ffmpeg = appConfig.ffmpeg.copy(
-                        filters = appConfig.ffmpeg.filters.copy(sharpen = value)
-                    )
-                )
-            }
-        )
-        bindFilterSwitch(
-            switchDeband, ParamGroup.DEBAND,
-            getCache = { cachedDeband }, setCache = { cachedDeband = it },
-            default = { AppConfig.FFmpegConfig.DebandConfig() },
-            current = { appConfig.ffmpeg.filters.deband },
-            apply = { value ->
-                appConfig = appConfig.copy(
-                    ffmpeg = appConfig.ffmpeg.copy(
-                        filters = appConfig.ffmpeg.filters.copy(deband = value)
-                    )
-                )
-            }
-        )
-        bindFilterSwitch(
-            switchColorAdjust, ParamGroup.COLOR_ADJUST,
-            getCache = { cachedColorAdjust }, setCache = { cachedColorAdjust = it },
-            default = { AppConfig.FFmpegConfig.ColorAdjustConfig() },
-            current = { appConfig.ffmpeg.filters.colorAdjust },
-            apply = { value ->
-                appConfig = appConfig.copy(
-                    ffmpeg = appConfig.ffmpeg.copy(
-                        filters = appConfig.ffmpeg.filters.copy(colorAdjust = value)
-                    )
-                )
-            }
-        )
+            )
+        }
         // 渐变修复：参数常驻配置，开关只切换启用标记、不重置参数
         switchGradfun.setOnCheckedChangeListener { _, isChecked ->
             if (isLoadingSettings) return@setOnCheckedChangeListener
@@ -582,6 +466,17 @@ class SettingsActivity : AppCompatActivity() {
                 ffmpeg = appConfig.ffmpeg.copy(useOriginalResolution = isChecked)
             )
             refreshResolutionEnabled()
+        }
+        // 自动帧率独立开关：开时帧率滑杆禁用、数值显示自动；
+        // 手动改帧率（滑杆/数字）退出自动的语义保留在参数表 userWrite
+        switchAutoFps.setOnCheckedChangeListener { _, isChecked ->
+            if (isLoadingSettings) return@setOnCheckedChangeListener
+            appConfig = appConfig.copy(
+                ffmpeg = appConfig.ffmpeg.copy(autoFpsFromSource = isChecked)
+            )
+            refreshFpsEnabled()
+            binder.refresh(SettingsParams.spec("fps"))
+            updatePresetHighlight()
         }
         switchFast.setOnCheckedChangeListener { _, isChecked ->
             if (isLoadingSettings) return@setOnCheckedChangeListener
@@ -620,6 +515,19 @@ class SettingsActivity : AppCompatActivity() {
         val original = appConfig.ffmpeg.useOriginalResolution
         binder.setEnabled("resolution", !original)
         binder.valueView("resolution")?.alpha = if (original) 0.5f else 1f
+    }
+
+    /** 自动帧率开时帧率滑杆禁用（数值文本仍可点看自动态说明）。 */
+    private fun refreshFpsEnabled() {
+        binder.setEnabled("fps", !appConfig.ffmpeg.autoFpsFromSource)
+    }
+
+    /** 抖动仅 zscale 档生效：swscale 档禁用下拉并显示注脚。 */
+    private fun refreshDitherEnabled() {
+        val zscale = appConfig.ffmpeg.scaleAlgorithm.isZscale
+        spinnerZscaleDither.isEnabled = zscale
+        spinnerZscaleDither.alpha = if (zscale) 1f else 0.5f
+        tvDitherNote.visibility = if (zscale) View.GONE else View.VISIBLE
     }
 
     private fun launchFolderPicker(previousEnabled: Boolean) {
@@ -732,21 +640,20 @@ class SettingsActivity : AppCompatActivity() {
         spinnerScaleAlgo.setSelection(appConfig.ffmpeg.scaleAlgorithm.ordinal)
         spinnerZscaleDither.setSelection(appConfig.ffmpeg.zscaleDither.ordinal)
         spinnerAspectRatio.setSelection(appConfig.ffmpeg.aspectRatio.ordinal)
-        // 滤镜开启时同步缓存，关闭时显示缓存（无缓存显示默认）
-        appConfig.ffmpeg.filters.denoise?.let { cachedDenoise = it }
-        appConfig.ffmpeg.filters.sharpen?.let { cachedSharpen = it }
-        appConfig.ffmpeg.filters.deband?.let { cachedDeband = it }
-        appConfig.ffmpeg.filters.colorAdjust?.let { cachedColorAdjust = it }
+        // 滤镜子参数常驻：关闭时滑杆显示保留值，开启即恢复
         binder.refreshAll()
+        refreshDitherEnabled()
         switchUseOriginalResolution.isChecked = appConfig.ffmpeg.useOriginalResolution
         refreshResolutionEnabled()
-        switchDenoise.isChecked = appConfig.ffmpeg.filters.denoise != null
+        switchAutoFps.isChecked = appConfig.ffmpeg.autoFpsFromSource
+        refreshFpsEnabled()
+        switchDenoise.isChecked = appConfig.ffmpeg.filters.denoiseEnabled
         binder.setGroupEnabled(ParamGroup.DENOISE, switchDenoise.isChecked)
-        switchSharpen.isChecked = appConfig.ffmpeg.filters.sharpen != null
+        switchSharpen.isChecked = appConfig.ffmpeg.filters.sharpenEnabled
         binder.setGroupEnabled(ParamGroup.SHARPEN, switchSharpen.isChecked)
-        switchDeband.isChecked = appConfig.ffmpeg.filters.deband != null
+        switchDeband.isChecked = appConfig.ffmpeg.filters.debandEnabled
         binder.setGroupEnabled(ParamGroup.DEBAND, switchDeband.isChecked)
-        switchColorAdjust.isChecked = appConfig.ffmpeg.filters.colorAdjust != null
+        switchColorAdjust.isChecked = appConfig.ffmpeg.filters.colorAdjustEnabled
         binder.setGroupEnabled(ParamGroup.COLOR_ADJUST, switchColorAdjust.isChecked)
         switchGradfun.isChecked = appConfig.ffmpeg.filters.gradfun
         binder.setGroupEnabled(ParamGroup.GRADFUN, switchGradfun.isChecked)
@@ -871,11 +778,7 @@ class SettingsActivity : AppCompatActivity() {
             Toast.makeText(this, "重置失败，请重试", Toast.LENGTH_SHORT).show()
             return
         }
-        // 重置后旧的滤镜关闭前缓存一并清除；导出目录选择与授权保留
-        cachedDenoise = null
-        cachedSharpen = null
-        cachedDeband = null
-        cachedColorAdjust = null
+        // 导出目录选择与授权保留，参数（含滤镜保留值）恢复默认
         appConfig = settingsManager.getAppConfig()
         loadSettings()
         baselineConfig = AppConfig.encodeState(appConfig)
@@ -883,6 +786,20 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun showNumberInputDialog(spec: ParamSpec, currentValue: Float) {
+        // 自动帧率态点数值只说明不输入：不再拿占位帧率填对话框，
+        // 原样点确定也不会误退自动帧率；手动设置先关自动开关
+        if (spec.key == "fps" && appConfig.ffmpeg.autoFpsFromSource) {
+            AlertDialog.Builder(this)
+                .setTitle("自动帧率")
+                .setMessage(
+                    "当前为自动帧率：转换时按源帧率整除选取输出帧率" +
+                        "（上限 24fps，抽帧间隔均匀）。\n\n" +
+                        "如需手动设置帧率，请先关闭「自动帧率」开关。"
+                )
+                .setPositiveButton("知道了", null)
+                .show()
+            return
+        }
         val editText = EditText(this)
         editText.background = getDrawable(R.drawable.bg_input_glass)
         val pad = (14 * resources.displayMetrics.density).toInt()
@@ -912,6 +829,13 @@ class SettingsActivity : AppCompatActivity() {
                     return@setPositiveButton
                 }
                 appConfig = spec.userWrite(appConfig, value)
+                if (spec.key == "fps") {
+                    val wasLoading = isLoadingSettings
+                    isLoadingSettings = true
+                    switchAutoFps.isChecked = appConfig.ffmpeg.autoFpsFromSource
+                    isLoadingSettings = wasLoading
+                    refreshFpsEnabled()
+                }
                 binder.refresh(spec)
                 updatePresetHighlight()
             }
@@ -942,10 +866,6 @@ class SettingsActivity : AppCompatActivity() {
 
     companion object {
         private const val STATE_CONFIG_PREFIX = "state_config_"
-        private const val STATE_CACHE_DENOISE_PREFIX = "state_cache_denoise_"
-        private const val STATE_CACHE_SHARPEN_PREFIX = "state_cache_sharpen_"
-        private const val STATE_CACHE_DEBAND_PREFIX = "state_cache_deband_"
-        private const val STATE_CACHE_COLOR_PREFIX = "state_cache_color_"
         private const val STATE_EXPORT_SWITCH = "state_export_switch"
         private const val STATE_EXPORT_URI = "state_export_uri"
         private const val STATE_EXPORT_PATH_TEXT = "state_export_path_text"

@@ -287,7 +287,8 @@ object FfmpegCommandBuilder {
         filters.add("fps=${config.fps}:round=near")
         filters.add(buildScaleFilter(config, outputWidth))
         filters.add("setsar=1:1")
-        config.filters.colorAdjust?.let { color ->
+        if (config.filters.colorAdjustEnabled) {
+            val color = config.filters.colorAdjust
             filters.add("eq=brightness=${color.brightness}:contrast=${color.contrast}:saturation=${color.saturation}:gamma=${color.gamma}")
             if (color.hue != 0f) {
                 filters.add("hue=h=${color.hue}")
@@ -296,16 +297,32 @@ object FfmpegCommandBuilder {
                 filters.add("colorchannelmixer=rr=${color.gain}:gg=${color.gain}:bb=${color.gain}")
             }
         }
-        config.filters.denoise?.let { denoise ->
-            filters.add("hqdn3d=${denoise.lumaNoise}:${denoise.chromaNoise}:${denoise.lumaThreshold}:${denoise.chromaThreshold}")
+        if (config.filters.denoiseEnabled) {
+            val denoise = config.filters.denoise
+            // hqdn3d 把 0 当「按默认推导」（ls=0→4 等），滑杆 0 的
+            // 用户语义是该通道近乎关闭，映射 0.01 避开推导；其余
+            // 按空间 0-10/时域 0-15 钳制防御
+            fun strength(value: Float, max: Float): String {
+                val clamped = value.coerceIn(0f, max)
+                return if (clamped <= 0f) "0.01" else clamped.toString()
+            }
+            filters.add(
+                "hqdn3d=${strength(denoise.lumaSpatial, 10f)}:" +
+                    "${strength(denoise.chromaSpatial, 10f)}:" +
+                    "${strength(denoise.lumaTemporal, 15f)}:" +
+                    strength(denoise.chromaTemporal, 15f)
+            )
         }
-        config.filters.sharpen?.let { sharpen ->
+        if (config.filters.sharpenEnabled) {
+            val sharpen = config.filters.sharpen
             filters.add("unsharp=${sharpen.lumaSizeX}:${sharpen.lumaSizeY}:${sharpen.lumaAmount}:${sharpen.chromaSizeX}:${sharpen.chromaSizeY}:${sharpen.chromaAmount}")
         }
-        config.filters.deband?.let { deband ->
+        if (config.filters.debandEnabled) {
+            val deband = config.filters.deband
             // deband 没有 threshold 位置参数，必须按 1thr~4thr 命名传入，否则会错位。
-            // 参数钳制：threshold 钳到 ffmpeg deband 上限 0.5（设置页滑杆可到 1.0），
-            // range 钳到 1-64、grain 钳到 0-100；非有限值已在入口校验拦截。
+            // 参数钳制：threshold 钳到 ffmpeg deband 上限 0.5（滑杆范围已
+            // 对齐 0-0.5，此为构造层防御），range 钳到 1-64、grain 钳到
+            // 0-100；非有限值已在入口校验拦截。
             val threshold = String.format(
                 Locale.US, "%.4f", deband.threshold.coerceIn(0f, 0.5f)
             )

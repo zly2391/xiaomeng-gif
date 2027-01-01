@@ -68,21 +68,44 @@ class AppConfigTest {
     }
 
     @Test
-    fun fpsTimesSpeedAbove50IsInvalid() {
-        // 30fps × 2x = 60 > GIF 上限 50
-        assertFalse(
-            config(
-                ffmpeg = AppConfig.FFmpegConfig(fps = 30),
-                gifski = AppConfig.GifskiConfig(speed = 2f)
-            ).isValid()
+    fun fpsTimesSpeedValidatedByEffectiveFps() {
+        val c = config(
+            ffmpeg = AppConfig.FFmpegConfig(fps = 30),
+            gifski = AppConfig.GifskiConfig(speed = 2f)
         )
+        // 源 15fps：生效帧率封顶 15，15×2=30 合法（旧口径用未封顶
+        // 30×2=60 误杀，转换与抽样双双失败）
+        assertTrue(c.isValid(sourceFps = 15f))
+        // 源 60fps：生效 30，30×2=60 真超限仍拒
+        assertFalse(c.isValid(sourceFps = 60f))
+        // 源未知（设置页保存）：合法性取决于源，不误杀，转换时复检
+        assertTrue(c.isValid())
         // 25fps × 2x = 50，恰在上限内
         assertTrue(
             config(
                 ffmpeg = AppConfig.FFmpegConfig(fps = 25),
                 gifski = AppConfig.GifskiConfig(speed = 2f)
-            ).isValid()
+            ).isValid(sourceFps = 60f)
         )
+        // autoFps 同口径：源 60 整除 20，20×3=60 超限；源 30 整除 15 合法
+        val auto = config(
+            ffmpeg = AppConfig.FFmpegConfig(fps = 15, autoFpsFromSource = true),
+            gifski = AppConfig.GifskiConfig(speed = 3f)
+        )
+        assertFalse(auto.isValid(sourceFps = 60f))
+        assertTrue(auto.isValid(sourceFps = 30f))
+    }
+
+    @Test
+    fun effectiveFpsUnifiesCapAndDivisor() {
+        val manual = AppConfig.FFmpegConfig(fps = 30)
+        assertEquals(15, AppConfig.effectiveFps(manual, 15f))
+        assertEquals(30, AppConfig.effectiveFps(manual, 60f))
+        assertEquals(30, AppConfig.effectiveFps(manual, null))
+        assertEquals(16, AppConfig.effectiveFps(manual, 15.2f))
+        val auto = AppConfig.FFmpegConfig(fps = 15, autoFpsFromSource = true)
+        assertEquals(20, AppConfig.effectiveFps(auto, 60f))
+        assertEquals(15, AppConfig.effectiveFps(auto, null))
     }
 
     @Test
@@ -109,7 +132,7 @@ class AppConfigTest {
     fun debandInvalidValuesAreRejected() {
         fun withDeband(d: AppConfig.FFmpegConfig.DebandConfig) = config(
             ffmpeg = AppConfig.FFmpegConfig(
-                filters = AppConfig.FFmpegConfig.FilterConfig(deband = d)
+                filters = AppConfig.FFmpegConfig.FilterConfig(debandEnabled = true, deband = d)
             )
         )
         assertFalse(withDeband(AppConfig.FFmpegConfig.DebandConfig(threshold = Float.NaN)).isValid())
@@ -122,7 +145,8 @@ class AppConfigTest {
         assertFalse(withDeband(AppConfig.FFmpegConfig.DebandConfig(grain = 101)).isValid())
         assertTrue(withDeband(AppConfig.FFmpegConfig.DebandConfig(grain = 100)).isValid())
         assertTrue(withDeband(AppConfig.FFmpegConfig.DebandConfig(threshold = 0f)).isValid())
-        assertTrue(withDeband(AppConfig.FFmpegConfig.DebandConfig(threshold = 1f)).isValid())
+        assertFalse(withDeband(AppConfig.FFmpegConfig.DebandConfig(threshold = 0.6f)).isValid())
+        assertTrue(withDeband(AppConfig.FFmpegConfig.DebandConfig(threshold = 0.5f)).isValid())
         assertTrue(withDeband(AppConfig.FFmpegConfig.DebandConfig()).isValid())
     }
 
@@ -131,7 +155,8 @@ class AppConfigTest {
         val c = config(
             ffmpeg = AppConfig.FFmpegConfig(
                 filters = AppConfig.FFmpegConfig.FilterConfig(
-                    denoise = AppConfig.FFmpegConfig.DenoiseConfig(lumaNoise = Float.NaN)
+                    denoiseEnabled = true,
+                    denoise = AppConfig.FFmpegConfig.DenoiseConfig(lumaSpatial = Float.NaN)
                 )
             )
         )
@@ -142,7 +167,7 @@ class AppConfigTest {
     fun sharpenEvenSizeOrNanAmountIsRejected() {
         fun withSharpen(s: AppConfig.FFmpegConfig.SharpenConfig) = config(
             ffmpeg = AppConfig.FFmpegConfig(
-                filters = AppConfig.FFmpegConfig.FilterConfig(sharpen = s)
+                filters = AppConfig.FFmpegConfig.FilterConfig(sharpenEnabled = true, sharpen = s)
             )
         )
         assertFalse(withSharpen(AppConfig.FFmpegConfig.SharpenConfig(lumaSizeX = 4)).isValid())
@@ -155,6 +180,7 @@ class AppConfigTest {
         val c = config(
             ffmpeg = AppConfig.FFmpegConfig(
                 filters = AppConfig.FFmpegConfig.FilterConfig(
+                    colorAdjustEnabled = true,
                     colorAdjust = AppConfig.FFmpegConfig.ColorAdjustConfig(brightness = Float.NaN)
                 )
             )
@@ -466,7 +492,7 @@ class AppConfigTest {
         // 滑杆能选到的极值必合法（含旧 validate 误拒的 contrast<0.5、gamma<0.2）
         fun withColor(c: AppConfig.FFmpegConfig.ColorAdjustConfig) = config(
             ffmpeg = AppConfig.FFmpegConfig(
-                filters = AppConfig.FFmpegConfig.FilterConfig(colorAdjust = c)
+                filters = AppConfig.FFmpegConfig.FilterConfig(colorAdjustEnabled = true, colorAdjust = c)
             )
         )
         assertTrue(withColor(AppConfig.FFmpegConfig.ColorAdjustConfig(contrast = 0f)).isValid())
@@ -493,13 +519,14 @@ class AppConfigTest {
     fun denoiseSharpenGradfunBoundaries() {
         fun withFilters(f: AppConfig.FFmpegConfig.FilterConfig) =
             config(ffmpeg = AppConfig.FFmpegConfig(filters = f))
-        // 降噪 0-1
+        // 降噪空间 0-10、时域 0-15（hqdn3d 量级）
         assertTrue(
             withFilters(
                 AppConfig.FFmpegConfig.FilterConfig(
+                    denoiseEnabled = true,
                     denoise = AppConfig.FFmpegConfig.DenoiseConfig(
-                        lumaNoise = 0f, chromaNoise = 1f,
-                        lumaThreshold = 1f, chromaThreshold = 0f
+                        lumaSpatial = 0f, chromaSpatial = 10f,
+                        lumaTemporal = 15f, chromaTemporal = 0f
                     )
                 )
             ).isValid()
@@ -507,14 +534,24 @@ class AppConfigTest {
         assertFalse(
             withFilters(
                 AppConfig.FFmpegConfig.FilterConfig(
-                    denoise = AppConfig.FFmpegConfig.DenoiseConfig(lumaNoise = 1.1f)
+                    denoiseEnabled = true,
+                    denoise = AppConfig.FFmpegConfig.DenoiseConfig(lumaSpatial = 10.5f)
                 )
             ).isValid()
         )
         assertFalse(
             withFilters(
                 AppConfig.FFmpegConfig.FilterConfig(
-                    denoise = AppConfig.FFmpegConfig.DenoiseConfig(lumaNoise = -0.1f)
+                    denoiseEnabled = true,
+                    denoise = AppConfig.FFmpegConfig.DenoiseConfig(lumaTemporal = 15.5f)
+                )
+            ).isValid()
+        )
+        assertFalse(
+            withFilters(
+                AppConfig.FFmpegConfig.FilterConfig(
+                    denoiseEnabled = true,
+                    denoise = AppConfig.FFmpegConfig.DenoiseConfig(lumaSpatial = -0.5f)
                 )
             ).isValid()
         )
@@ -522,6 +559,7 @@ class AppConfigTest {
         assertTrue(
             withFilters(
                 AppConfig.FFmpegConfig.FilterConfig(
+                    sharpenEnabled = true,
                     sharpen = AppConfig.FFmpegConfig.SharpenConfig(
                         lumaSizeX = 3, lumaSizeY = 11, lumaAmount = 0f,
                         chromaSizeX = 11, chromaSizeY = 3, chromaAmount = 2f
@@ -532,6 +570,7 @@ class AppConfigTest {
         assertFalse(
             withFilters(
                 AppConfig.FFmpegConfig.FilterConfig(
+                    sharpenEnabled = true,
                     sharpen = AppConfig.FFmpegConfig.SharpenConfig(lumaSizeX = 1)
                 )
             ).isValid()
@@ -539,6 +578,7 @@ class AppConfigTest {
         assertFalse(
             withFilters(
                 AppConfig.FFmpegConfig.FilterConfig(
+                    sharpenEnabled = true,
                     sharpen = AppConfig.FFmpegConfig.SharpenConfig(lumaSizeX = 13)
                 )
             ).isValid()
@@ -546,6 +586,7 @@ class AppConfigTest {
         assertFalse(
             withFilters(
                 AppConfig.FFmpegConfig.FilterConfig(
+                    sharpenEnabled = true,
                     sharpen = AppConfig.FFmpegConfig.SharpenConfig(lumaAmount = 2.1f)
                 )
             ).isValid()
@@ -659,17 +700,21 @@ class AppConfigTest {
         val c = AppConfig(
             ffmpeg = AppConfig.FFmpegConfig(
                 filters = AppConfig.FFmpegConfig.FilterConfig(
+                    denoiseEnabled = true,
                     denoise = AppConfig.FFmpegConfig.DenoiseConfig(
-                        lumaNoise = 2f, chromaNoise = Float.NaN,
-                        lumaThreshold = -1f, chromaThreshold = 0.26f
+                        lumaSpatial = 99f, chromaSpatial = Float.NaN,
+                        lumaTemporal = -1f, chromaTemporal = 4.26f
                     ),
+                    sharpenEnabled = true,
                     sharpen = AppConfig.FFmpegConfig.SharpenConfig(
                         lumaSizeX = 1, lumaSizeY = 10, lumaAmount = Float.NaN,
                         chromaSizeX = 99, chromaSizeY = 4, chromaAmount = 9f
                     ),
+                    debandEnabled = true,
                     deband = AppConfig.FFmpegConfig.DebandConfig(
                         threshold = 2f, range = 64, grain = 999
                     ),
+                    colorAdjustEnabled = true,
                     colorAdjust = AppConfig.FFmpegConfig.ColorAdjustConfig(
                         brightness = Float.NaN, contrast = 0.2f, saturation = 9f,
                         gamma = 0.05f, hue = 999f, gain = -1f
@@ -682,34 +727,34 @@ class AppConfigTest {
             gifski = AppConfig.GifskiConfig(speed = 99f)
         ).sanitized()
         val f = c.ffmpeg.filters
-        assertEquals(1f, f.denoise!!.lumaNoise, 0f)
+        assertEquals(10f, f.denoise.lumaSpatial, 0f)
         assertEquals(
-            AppConfig.FFmpegConfig.DenoiseConfig().chromaNoise,
-            f.denoise!!.chromaNoise, 0f
+            AppConfig.FFmpegConfig.DenoiseConfig().chromaSpatial,
+            f.denoise.chromaSpatial, 0f
         )
-        assertEquals(0f, f.denoise!!.lumaThreshold, 0f)
-        assertEquals(0.3f, f.denoise!!.chromaThreshold, 0.0001f)
-        assertEquals(3, f.sharpen!!.lumaSizeX)
-        assertEquals(11, f.sharpen!!.lumaSizeY)
+        assertEquals(0f, f.denoise.lumaTemporal, 0f)
+        assertEquals(4.5f, f.denoise.chromaTemporal, 0.0001f)
+        assertEquals(3, f.sharpen.lumaSizeX)
+        assertEquals(11, f.sharpen.lumaSizeY)
         assertEquals(
             AppConfig.FFmpegConfig.SharpenConfig().lumaAmount,
-            f.sharpen!!.lumaAmount, 0f
+            f.sharpen.lumaAmount, 0f
         )
-        assertEquals(11, f.sharpen!!.chromaSizeX)
-        assertEquals(5, f.sharpen!!.chromaSizeY)
-        assertEquals(2f, f.sharpen!!.chromaAmount, 0f)
-        assertEquals(1f, f.deband!!.threshold, 0f)
-        assertEquals(20, f.deband!!.range)
-        assertEquals(100, f.deband!!.grain)
+        assertEquals(11, f.sharpen.chromaSizeX)
+        assertEquals(5, f.sharpen.chromaSizeY)
+        assertEquals(2f, f.sharpen.chromaAmount, 0f)
+        assertEquals(0.5f, f.deband.threshold, 0f)
+        assertEquals(20, f.deband.range)
+        assertEquals(100, f.deband.grain)
         assertEquals(
             AppConfig.FFmpegConfig.ColorAdjustConfig().brightness,
-            f.colorAdjust!!.brightness, 0f
+            f.colorAdjust.brightness, 0f
         )
-        assertEquals(0.2f, f.colorAdjust!!.contrast, 0.0001f)
-        assertEquals(3f, f.colorAdjust!!.saturation, 0f)
-        assertEquals(0.1f, f.colorAdjust!!.gamma, 0.0001f)
-        assertEquals(180f, f.colorAdjust!!.hue, 0f)
-        assertEquals(0f, f.colorAdjust!!.gain, 0f)
+        assertEquals(0.2f, f.colorAdjust.contrast, 0.0001f)
+        assertEquals(3f, f.colorAdjust.saturation, 0f)
+        assertEquals(0.1f, f.colorAdjust.gamma, 0.0001f)
+        assertEquals(180f, f.colorAdjust.hue, 0f)
+        assertEquals(0f, f.colorAdjust.gain, 0f)
         assertEquals(0.6f, f.gradfunStrength, 0.0001f)
         assertEquals(32, f.gradfunRadius)
         assertEquals(3f, c.gifski.speed, 0f)
@@ -724,14 +769,15 @@ class AppConfigTest {
     fun sanitizedKeepsDefaultsAndDisabledFiltersAndIsIdempotent() {
         assertEquals(AppConfig(), AppConfig().sanitized())
         val disabled = AppConfig().sanitized()
-        assertEquals(null, disabled.ffmpeg.filters.denoise)
-        assertEquals(null, disabled.ffmpeg.filters.sharpen)
-        assertEquals(null, disabled.ffmpeg.filters.deband)
-        assertEquals(null, disabled.ffmpeg.filters.colorAdjust)
+        assertFalse(disabled.ffmpeg.filters.denoiseEnabled)
+        assertFalse(disabled.ffmpeg.filters.sharpenEnabled)
+        assertFalse(disabled.ffmpeg.filters.debandEnabled)
+        assertFalse(disabled.ffmpeg.filters.colorAdjustEnabled)
         val messy = AppConfig(
             ffmpeg = AppConfig.FFmpegConfig(
                 fps = 7, resolution = 333, threads = 3,
                 filters = AppConfig.FFmpegConfig.FilterConfig(
+                    sharpenEnabled = true,
                     sharpen = AppConfig.FFmpegConfig.SharpenConfig(chromaAmount = 0.25f)
                 )
             )
@@ -754,17 +800,21 @@ class AppConfigTest {
                 autoFpsFromSource = true,
                 aspectRatio = AppConfig.FFmpegConfig.AspectRatio.RATIO_9_16,
                 filters = AppConfig.FFmpegConfig.FilterConfig(
+                    denoiseEnabled = true,
                     denoise = AppConfig.FFmpegConfig.DenoiseConfig(
-                        lumaNoise = 0.3f, chromaNoise = 0.2f,
-                        lumaThreshold = 0.4f, chromaThreshold = 0.1f
+                        lumaSpatial = 3.5f, chromaSpatial = 2f,
+                        lumaTemporal = 4.5f, chromaTemporal = 1f
                     ),
+                    sharpenEnabled = true,
                     sharpen = AppConfig.FFmpegConfig.SharpenConfig(
                         lumaSizeX = 7, lumaSizeY = 5, lumaAmount = 0.8f,
                         chromaSizeX = 3, chromaSizeY = 3, chromaAmount = 0.3f
                     ),
+                    debandEnabled = true,
                     deband = AppConfig.FFmpegConfig.DebandConfig(
-                        threshold = 0.6f, range = 12, grain = 20
+                        threshold = 0.35f, range = 12, grain = 20
                     ),
+                    colorAdjustEnabled = true,
                     colorAdjust = AppConfig.FFmpegConfig.ColorAdjustConfig(
                         brightness = 0.05f, contrast = 1.2f, saturation = 0.9f,
                         gamma = 1.1f, hue = 15f, gain = 1.05f
@@ -779,9 +829,26 @@ class AppConfigTest {
             )
         )
         assertEquals(original, AppConfig.decodeState(AppConfig.encodeState(original)))
-        // 关闭的滤镜往返后仍为 null
+        // 关闭的滤镜往返后仍关闭且子参数保留
         val defaults = AppConfig()
         assertEquals(defaults, AppConfig.decodeState(AppConfig.encodeState(defaults)))
+        val disabledCustom = AppConfig(
+            ffmpeg = AppConfig.FFmpegConfig(
+                filters = AppConfig.FFmpegConfig.FilterConfig(
+                    denoise = AppConfig.FFmpegConfig.DenoiseConfig(
+                        lumaSpatial = 5f, chromaSpatial = 4f,
+                        lumaTemporal = 6f, chromaTemporal = 4.5f
+                    ),
+                    deband = AppConfig.FFmpegConfig.DebandConfig(
+                        threshold = 0.25f, range = 8, grain = 10
+                    )
+                )
+            )
+        )
+        assertEquals(
+            disabledCustom,
+            AppConfig.decodeState(AppConfig.encodeState(disabledCustom))
+        )
     }
 
     @Test
@@ -801,8 +868,9 @@ class AppConfigTest {
             AppConfig.FFmpegConfig.ScaleAlgorithm.ZSCALE_SPLINE36,
             decoded.ffmpeg.scaleAlgorithm
         )
-        assertEquals(null, decoded.ffmpeg.filters.denoise)
-        assertEquals(3, decoded.ffmpeg.filters.sharpen!!.lumaSizeX)
+        assertFalse(decoded.ffmpeg.filters.denoiseEnabled)
+        assertTrue(decoded.ffmpeg.filters.sharpenEnabled)
+        assertEquals(3, decoded.ffmpeg.filters.sharpen.lumaSizeX)
         assertTrue(decoded.isValid())
     }
 

@@ -1,5 +1,6 @@
 package com.example.gifconverter.processor
 
+import com.example.gifconverter.config.AppConfig
 import kotlin.math.ceil
 
 /**
@@ -102,16 +103,11 @@ object ConversionBudget {
     }
 
     /**
-     * 手动帧率封顶源帧率：高于源帧率只会复制帧涨体积。
-     * 源帧率未知时不封顶。返回生效帧率（向上取整源帧率）。
+     * 手动帧率封顶源帧率：实现单源在 [AppConfig.cappedFps]
+     * （转换/预估/校验共用口径），此处保留预算层入口转调。
      */
-    fun cappedFps(configFps: Int, sourceFps: Float?): Int {
-        if (sourceFps == null || !sourceFps.isFinite() || sourceFps <= 0f) {
-            return configFps
-        }
-        val cap = ceil(sourceFps.toDouble()).toInt().coerceAtLeast(1)
-        return minOf(configFps, cap)
-    }
+    fun cappedFps(configFps: Int, sourceFps: Float?): Int =
+        AppConfig.cappedFps(configFps, sourceFps)
 
     /** 输出高度估算：按裁剪后可见尺寸等比缩放，向下对齐偶数至少 2 */
     fun estimatedOutputHeight(

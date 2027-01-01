@@ -171,4 +171,17 @@ class Stage6LogicTest {
         )
     }
 
+    @Test
+    fun themeModeParseIsTypeSafe() {
+        // 异类型旧值不崩：数值互转、字符串解析、其余回退跟随系统
+        assertEquals(ThemeMode.DARK, ThemeMode.parseMode(2))
+        assertEquals(ThemeMode.LIGHT, ThemeMode.parseMode(1L))
+        assertEquals(ThemeMode.DARK, ThemeMode.parseMode("2"))
+        assertEquals(ThemeMode.SYSTEM, ThemeMode.parseMode("dark"))
+        assertEquals(ThemeMode.SYSTEM, ThemeMode.parseMode(true))
+        assertEquals(ThemeMode.SYSTEM, ThemeMode.parseMode(null))
+        assertEquals(ThemeMode.DARK, ThemeMode.parseMode(99))
+        assertEquals(ThemeMode.SYSTEM, ThemeMode.parseMode(-1))
+    }
+
 }

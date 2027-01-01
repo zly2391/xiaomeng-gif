@@ -109,72 +109,67 @@ object SettingsParams {
             read = { it.ffmpeg.filters.gradfunRadius.toFloat() },
             write = { c, v -> c.withFilters { it.copy(gradfunRadius = v.toInt()) } }
         ),
-        // 降噪 0-1
+        // 降噪 hqdn3d：空间强度 0-10、时域强度 0-15（FFmpeg 默认
+        // 4/3/6/4.5，默认取约一半温和值）；旧 0-1 量程 prefs 迁移
+        // 见 AppConfig.fromPrefs。0 表示该通道近乎关闭（命令层映射
+        // 0.01，避开 hqdn3d 把 0 当默认推导的语义）
         ParamSpec(
-            key = "denoiseLumaNoise", title = "亮度噪声减少量",
-            sliderId = R.id.slider_denoise_luma_noise,
-            valueId = R.id.tv_denoise_luma_noise_value,
-            min = 0f, max = 1f, step = 0.1f, decimals = 1, isInteger = false,
-            defaultValue = 0.1f, errorMessage = "降噪强度必须在 0-1 之间",
+            key = "denoiseLumaSpatial", title = "亮度空间强度",
+            sliderId = R.id.slider_denoise_luma_spatial,
+            valueId = R.id.tv_denoise_luma_spatial_value,
+            min = 0f, max = 10f, step = 0.5f, decimals = 1, isInteger = false,
+            defaultValue = 2f, errorMessage = "降噪空间强度必须在 0-10 之间",
             group = ParamGroup.DENOISE,
-            read = { it.ffmpeg.filters.denoise?.lumaNoise },
+            validateWhen = { it.ffmpeg.filters.denoiseEnabled },
+            read = { it.ffmpeg.filters.denoise.lumaSpatial },
             write = { c, v ->
                 c.withFilters {
-                    it.copy(
-                        denoise = (it.denoise
-                            ?: AppConfig.FFmpegConfig.DenoiseConfig()).copy(lumaNoise = v)
-                    )
+                    it.copy(denoise = it.denoise.copy(lumaSpatial = v))
                 }
             }
         ),
         ParamSpec(
-            key = "denoiseChromaNoise", title = "色度噪声减少量",
-            sliderId = R.id.slider_denoise_chroma_noise,
-            valueId = R.id.tv_denoise_chroma_noise_value,
-            min = 0f, max = 1f, step = 0.1f, decimals = 1, isInteger = false,
-            defaultValue = 0.1f, errorMessage = "降噪强度必须在 0-1 之间",
+            key = "denoiseChromaSpatial", title = "色度空间强度",
+            sliderId = R.id.slider_denoise_chroma_spatial,
+            valueId = R.id.tv_denoise_chroma_spatial_value,
+            min = 0f, max = 10f, step = 0.5f, decimals = 1, isInteger = false,
+            defaultValue = 1.5f, errorMessage = "降噪空间强度必须在 0-10 之间",
             group = ParamGroup.DENOISE,
-            read = { it.ffmpeg.filters.denoise?.chromaNoise },
+            validateWhen = { it.ffmpeg.filters.denoiseEnabled },
+            read = { it.ffmpeg.filters.denoise.chromaSpatial },
             write = { c, v ->
                 c.withFilters {
-                    it.copy(
-                        denoise = (it.denoise
-                            ?: AppConfig.FFmpegConfig.DenoiseConfig()).copy(chromaNoise = v)
-                    )
+                    it.copy(denoise = it.denoise.copy(chromaSpatial = v))
                 }
             }
         ),
         ParamSpec(
-            key = "denoiseLumaThreshold", title = "亮度阈值",
-            sliderId = R.id.slider_denoise_luma_threshold,
-            valueId = R.id.tv_denoise_luma_threshold_value,
-            min = 0f, max = 1f, step = 0.1f, decimals = 1, isInteger = false,
-            defaultValue = 0.1f, errorMessage = "降噪强度必须在 0-1 之间",
+            key = "denoiseLumaTemporal", title = "亮度时域强度",
+            sliderId = R.id.slider_denoise_luma_temporal,
+            valueId = R.id.tv_denoise_luma_temporal_value,
+            min = 0f, max = 15f, step = 0.5f, decimals = 1, isInteger = false,
+            defaultValue = 3f, errorMessage = "降噪时域强度必须在 0-15 之间",
             group = ParamGroup.DENOISE,
-            read = { it.ffmpeg.filters.denoise?.lumaThreshold },
+            validateWhen = { it.ffmpeg.filters.denoiseEnabled },
+            read = { it.ffmpeg.filters.denoise.lumaTemporal },
             write = { c, v ->
                 c.withFilters {
-                    it.copy(
-                        denoise = (it.denoise
-                            ?: AppConfig.FFmpegConfig.DenoiseConfig()).copy(lumaThreshold = v)
-                    )
+                    it.copy(denoise = it.denoise.copy(lumaTemporal = v))
                 }
             }
         ),
         ParamSpec(
-            key = "denoiseChromaThreshold", title = "色度阈值",
-            sliderId = R.id.slider_denoise_chroma_threshold,
-            valueId = R.id.tv_denoise_chroma_threshold_value,
-            min = 0f, max = 1f, step = 0.1f, decimals = 1, isInteger = false,
-            defaultValue = 0.1f, errorMessage = "降噪强度必须在 0-1 之间",
+            key = "denoiseChromaTemporal", title = "色度时域强度",
+            sliderId = R.id.slider_denoise_chroma_temporal,
+            valueId = R.id.tv_denoise_chroma_temporal_value,
+            min = 0f, max = 15f, step = 0.5f, decimals = 1, isInteger = false,
+            defaultValue = 2.5f, errorMessage = "降噪时域强度必须在 0-15 之间",
             group = ParamGroup.DENOISE,
-            read = { it.ffmpeg.filters.denoise?.chromaThreshold },
+            validateWhen = { it.ffmpeg.filters.denoiseEnabled },
+            read = { it.ffmpeg.filters.denoise.chromaTemporal },
             write = { c, v ->
                 c.withFilters {
-                    it.copy(
-                        denoise = (it.denoise
-                            ?: AppConfig.FFmpegConfig.DenoiseConfig()).copy(chromaThreshold = v)
-                    )
+                    it.copy(denoise = it.denoise.copy(chromaTemporal = v))
                 }
             }
         ),
@@ -186,13 +181,12 @@ object SettingsParams {
             min = 3f, max = 11f, step = 2f, decimals = 0, isInteger = true,
             defaultValue = 5f, errorMessage = "锐化尺寸必须是 3-11 之间的奇数",
             group = ParamGroup.SHARPEN, validateAligned = true,
-            read = { it.ffmpeg.filters.sharpen?.lumaSizeX?.toFloat() },
+            validateWhen = { it.ffmpeg.filters.sharpenEnabled },
+            read = { it.ffmpeg.filters.sharpen.lumaSizeX.toFloat() },
             write = { c, v ->
                 c.withFilters {
                     it.copy(
-                        sharpen = (it.sharpen
-                            ?: AppConfig.FFmpegConfig.SharpenConfig())
-                            .copy(lumaSizeX = v.toInt())
+                        sharpen = it.sharpen.copy(lumaSizeX = v.toInt())
                     )
                 }
             }
@@ -204,13 +198,12 @@ object SettingsParams {
             min = 3f, max = 11f, step = 2f, decimals = 0, isInteger = true,
             defaultValue = 5f, errorMessage = "锐化尺寸必须是 3-11 之间的奇数",
             group = ParamGroup.SHARPEN, validateAligned = true,
-            read = { it.ffmpeg.filters.sharpen?.lumaSizeY?.toFloat() },
+            validateWhen = { it.ffmpeg.filters.sharpenEnabled },
+            read = { it.ffmpeg.filters.sharpen.lumaSizeY.toFloat() },
             write = { c, v ->
                 c.withFilters {
                     it.copy(
-                        sharpen = (it.sharpen
-                            ?: AppConfig.FFmpegConfig.SharpenConfig())
-                            .copy(lumaSizeY = v.toInt())
+                        sharpen = it.sharpen.copy(lumaSizeY = v.toInt())
                     )
                 }
             }
@@ -222,13 +215,12 @@ object SettingsParams {
             min = 3f, max = 11f, step = 2f, decimals = 0, isInteger = true,
             defaultValue = 3f, errorMessage = "锐化尺寸必须是 3-11 之间的奇数",
             group = ParamGroup.SHARPEN, validateAligned = true,
-            read = { it.ffmpeg.filters.sharpen?.chromaSizeX?.toFloat() },
+            validateWhen = { it.ffmpeg.filters.sharpenEnabled },
+            read = { it.ffmpeg.filters.sharpen.chromaSizeX.toFloat() },
             write = { c, v ->
                 c.withFilters {
                     it.copy(
-                        sharpen = (it.sharpen
-                            ?: AppConfig.FFmpegConfig.SharpenConfig())
-                            .copy(chromaSizeX = v.toInt())
+                        sharpen = it.sharpen.copy(chromaSizeX = v.toInt())
                     )
                 }
             }
@@ -240,13 +232,12 @@ object SettingsParams {
             min = 3f, max = 11f, step = 2f, decimals = 0, isInteger = true,
             defaultValue = 3f, errorMessage = "锐化尺寸必须是 3-11 之间的奇数",
             group = ParamGroup.SHARPEN, validateAligned = true,
-            read = { it.ffmpeg.filters.sharpen?.chromaSizeY?.toFloat() },
+            validateWhen = { it.ffmpeg.filters.sharpenEnabled },
+            read = { it.ffmpeg.filters.sharpen.chromaSizeY.toFloat() },
             write = { c, v ->
                 c.withFilters {
                     it.copy(
-                        sharpen = (it.sharpen
-                            ?: AppConfig.FFmpegConfig.SharpenConfig())
-                            .copy(chromaSizeY = v.toInt())
+                        sharpen = it.sharpen.copy(chromaSizeY = v.toInt())
                     )
                 }
             }
@@ -258,12 +249,12 @@ object SettingsParams {
             min = 0f, max = 2f, step = 0.1f, decimals = 1, isInteger = false,
             defaultValue = 0.5f, errorMessage = "锐化强度必须在 0-2 之间",
             group = ParamGroup.SHARPEN,
-            read = { it.ffmpeg.filters.sharpen?.lumaAmount },
+            validateWhen = { it.ffmpeg.filters.sharpenEnabled },
+            read = { it.ffmpeg.filters.sharpen.lumaAmount },
             write = { c, v ->
                 c.withFilters {
                     it.copy(
-                        sharpen = (it.sharpen
-                            ?: AppConfig.FFmpegConfig.SharpenConfig()).copy(lumaAmount = v)
+                        sharpen = it.sharpen.copy(lumaAmount = v)
                     )
                 }
             }
@@ -275,12 +266,12 @@ object SettingsParams {
             min = 0f, max = 2f, step = 0.1f, decimals = 1, isInteger = false,
             defaultValue = 0.2f, errorMessage = "锐化强度必须在 0-2 之间",
             group = ParamGroup.SHARPEN,
-            read = { it.ffmpeg.filters.sharpen?.chromaAmount },
+            validateWhen = { it.ffmpeg.filters.sharpenEnabled },
+            read = { it.ffmpeg.filters.sharpen.chromaAmount },
             write = { c, v ->
                 c.withFilters {
                     it.copy(
-                        sharpen = (it.sharpen
-                            ?: AppConfig.FFmpegConfig.SharpenConfig()).copy(chromaAmount = v)
+                        sharpen = it.sharpen.copy(chromaAmount = v)
                     )
                 }
             }
@@ -292,12 +283,12 @@ object SettingsParams {
             min = -1f, max = 1f, step = 0.01f, decimals = 2, isInteger = false,
             defaultValue = 0.02f, errorMessage = "亮度必须在 -1~1 之间",
             group = ParamGroup.COLOR_ADJUST,
-            read = { it.ffmpeg.filters.colorAdjust?.brightness },
+            validateWhen = { it.ffmpeg.filters.colorAdjustEnabled },
+            read = { it.ffmpeg.filters.colorAdjust.brightness },
             write = { c, v ->
                 c.withFilters {
                     it.copy(
-                        colorAdjust = (it.colorAdjust
-                            ?: AppConfig.FFmpegConfig.ColorAdjustConfig()).copy(brightness = v)
+                        colorAdjust = it.colorAdjust.copy(brightness = v)
                     )
                 }
             }
@@ -308,12 +299,12 @@ object SettingsParams {
             min = 0f, max = 3f, step = 0.01f, decimals = 2, isInteger = false,
             defaultValue = 1.08f, errorMessage = "对比度必须在 0~3 之间",
             group = ParamGroup.COLOR_ADJUST,
-            read = { it.ffmpeg.filters.colorAdjust?.contrast },
+            validateWhen = { it.ffmpeg.filters.colorAdjustEnabled },
+            read = { it.ffmpeg.filters.colorAdjust.contrast },
             write = { c, v ->
                 c.withFilters {
                     it.copy(
-                        colorAdjust = (it.colorAdjust
-                            ?: AppConfig.FFmpegConfig.ColorAdjustConfig()).copy(contrast = v)
+                        colorAdjust = it.colorAdjust.copy(contrast = v)
                     )
                 }
             }
@@ -324,12 +315,12 @@ object SettingsParams {
             min = 0f, max = 3f, step = 0.01f, decimals = 2, isInteger = false,
             defaultValue = 1.1f, errorMessage = "饱和度必须在 0~3 之间",
             group = ParamGroup.COLOR_ADJUST,
-            read = { it.ffmpeg.filters.colorAdjust?.saturation },
+            validateWhen = { it.ffmpeg.filters.colorAdjustEnabled },
+            read = { it.ffmpeg.filters.colorAdjust.saturation },
             write = { c, v ->
                 c.withFilters {
                     it.copy(
-                        colorAdjust = (it.colorAdjust
-                            ?: AppConfig.FFmpegConfig.ColorAdjustConfig()).copy(saturation = v)
+                        colorAdjust = it.colorAdjust.copy(saturation = v)
                     )
                 }
             }
@@ -340,12 +331,12 @@ object SettingsParams {
             min = 0.1f, max = 3f, step = 0.01f, decimals = 2, isInteger = false,
             defaultValue = 1.02f, errorMessage = "伽马必须在 0.1~3 之间",
             group = ParamGroup.COLOR_ADJUST,
-            read = { it.ffmpeg.filters.colorAdjust?.gamma },
+            validateWhen = { it.ffmpeg.filters.colorAdjustEnabled },
+            read = { it.ffmpeg.filters.colorAdjust.gamma },
             write = { c, v ->
                 c.withFilters {
                     it.copy(
-                        colorAdjust = (it.colorAdjust
-                            ?: AppConfig.FFmpegConfig.ColorAdjustConfig()).copy(gamma = v)
+                        colorAdjust = it.colorAdjust.copy(gamma = v)
                     )
                 }
             }
@@ -356,12 +347,12 @@ object SettingsParams {
             min = -180f, max = 180f, step = 1f, decimals = 0, isInteger = true,
             defaultValue = 0f, errorMessage = "色相必须在 -180~180 之间",
             group = ParamGroup.COLOR_ADJUST,
-            read = { it.ffmpeg.filters.colorAdjust?.hue },
+            validateWhen = { it.ffmpeg.filters.colorAdjustEnabled },
+            read = { it.ffmpeg.filters.colorAdjust.hue },
             write = { c, v ->
                 c.withFilters {
                     it.copy(
-                        colorAdjust = (it.colorAdjust
-                            ?: AppConfig.FFmpegConfig.ColorAdjustConfig()).copy(hue = v)
+                        colorAdjust = it.colorAdjust.copy(hue = v)
                     )
                 }
             }
@@ -372,12 +363,12 @@ object SettingsParams {
             min = 0f, max = 3f, step = 0.01f, decimals = 2, isInteger = false,
             defaultValue = 1f, errorMessage = "增益必须在 0~3 之间",
             group = ParamGroup.COLOR_ADJUST,
-            read = { it.ffmpeg.filters.colorAdjust?.gain },
+            validateWhen = { it.ffmpeg.filters.colorAdjustEnabled },
+            read = { it.ffmpeg.filters.colorAdjust.gain },
             write = { c, v ->
                 c.withFilters {
                     it.copy(
-                        colorAdjust = (it.colorAdjust
-                            ?: AppConfig.FFmpegConfig.ColorAdjustConfig()).copy(gain = v)
+                        colorAdjust = it.colorAdjust.copy(gain = v)
                     )
                 }
             }
@@ -387,15 +378,17 @@ object SettingsParams {
             key = "debandThreshold", title = "阈值", label = "去色带阈值",
             sliderId = R.id.slider_deband_threshold,
             valueId = R.id.tv_deband_threshold_value,
-            min = 0f, max = 1f, step = 0.1f, decimals = 1, isInteger = false,
-            defaultValue = 0.5f, errorMessage = "去色带阈值必须在 0-1 之间",
+            // FFmpeg deband 阈值硬上限 0.5：滑杆范围与之对齐，
+            // 不再有 0.6-1.0 死区（旧 prefs 超限值读入钳到 0.5）
+            min = 0f, max = 0.5f, step = 0.05f, decimals = 2, isInteger = false,
+            defaultValue = 0.5f, errorMessage = "去色带阈值必须在 0-0.5 之间",
             group = ParamGroup.DEBAND,
-            read = { it.ffmpeg.filters.deband?.threshold },
+            validateWhen = { it.ffmpeg.filters.debandEnabled },
+            read = { it.ffmpeg.filters.deband.threshold },
             write = { c, v ->
                 c.withFilters {
                     it.copy(
-                        deband = (it.deband
-                            ?: AppConfig.FFmpegConfig.DebandConfig()).copy(threshold = v)
+                        deband = it.deband.copy(threshold = v)
                     )
                 }
             }
@@ -406,12 +399,12 @@ object SettingsParams {
             min = 1f, max = 20f, step = 1f, decimals = 0, isInteger = true,
             defaultValue = 10f, errorMessage = "去色带范围必须在 1-20 之间",
             group = ParamGroup.DEBAND,
-            read = { it.ffmpeg.filters.deband?.range?.toFloat() },
+            validateWhen = { it.ffmpeg.filters.debandEnabled },
+            read = { it.ffmpeg.filters.deband.range.toFloat() },
             write = { c, v ->
                 c.withFilters {
                     it.copy(
-                        deband = (it.deband
-                            ?: AppConfig.FFmpegConfig.DebandConfig()).copy(range = v.toInt())
+                        deband = it.deband.copy(range = v.toInt())
                     )
                 }
             }
@@ -422,12 +415,12 @@ object SettingsParams {
             min = 0f, max = 100f, step = 1f, decimals = 0, isInteger = true,
             defaultValue = 0f, errorMessage = "去色带颗粒必须在 0-100 之间",
             group = ParamGroup.DEBAND,
-            read = { it.ffmpeg.filters.deband?.grain?.toFloat() },
+            validateWhen = { it.ffmpeg.filters.debandEnabled },
+            read = { it.ffmpeg.filters.deband.grain.toFloat() },
             write = { c, v ->
                 c.withFilters {
                     it.copy(
-                        deband = (it.deband
-                            ?: AppConfig.FFmpegConfig.DebandConfig()).copy(grain = v.toInt())
+                        deband = it.deband.copy(grain = v.toInt())
                     )
                 }
             }
@@ -437,19 +430,15 @@ object SettingsParams {
     fun spec(key: String): ParamSpec = specs.first { it.key == key }
 
     /**
-     * 保存/旋转前把滑杆当前位置同步进配置（纯函数）：关闭的滤镜不写回
-     * （保持 null，显示值由调用方同步进缓存）；帧率未变时保留自动帧率，
-     * 变了才退出，避免误清极致画质预设。结果经 sanitized 钳制对齐。
+     * 保存/旋转前把滑杆当前位置同步进配置（纯函数）：滤镜关闭时
+     * 子参数常驻，滑杆显示值照常写回保留（enabled 不动，不擅自
+     * 开启）；帧率未变时保留自动帧率，变了才退出，避免误清
+     * 极致画质预设。结果经 sanitized 钳制对齐。
      */
     fun syncSliders(config: AppConfig, values: Map<String, Float>): AppConfig {
         var result = config
         for (spec in specs) {
             val value = values[spec.key] ?: continue
-            if (spec.group != ParamGroup.NONE && spec.group != ParamGroup.GRADFUN &&
-                spec.read(result) == null
-            ) {
-                continue
-            }
             result = if (spec.key == "fps") {
                 result.copy(
                     ffmpeg = result.ffmpeg.copy(

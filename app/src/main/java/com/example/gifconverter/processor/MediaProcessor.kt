@@ -132,7 +132,8 @@ class MediaProcessor(
             throwIfCancelled(callerJob)
             logger.i("MediaProcessor", "使用管道化 FFmpeg + Gifski 转换")
 
-            // C-I7：转换入口真正执行配置校验（含 NaN/Infinity、deband、crop）
+            // C-I7：转换入口真正执行配置校验（含 NaN/Infinity、deband、crop）；
+            // 此处源帧率未探测，帧率×速度组合校验延到解析出生效帧率后复检
             val configErrors = AppConfig(ffmpegConfig, gifskiConfig).validate()
             if (configErrors.isNotEmpty()) {
                 throw VideoConverter.ConversionException(
@@ -148,23 +149,19 @@ class MediaProcessor(
             // gifski 时间轴必须用同一个生效值，故在此替换配置。
             val probe = sourceProbe ?: SourceProbe.probeFile(inputPath, logger)
             val sourceFps = probe.sourceFps
-            val resolvedFps = if (ffmpegConfig.autoFpsFromSource) {
-                val chosen = AppConfig.divisorFps(sourceFps)
+            // 生效帧率单源口径：autoFps 整除、手动封顶源帧率
+            val resolvedFps = AppConfig.effectiveFps(ffmpegConfig, sourceFps)
+            if (ffmpegConfig.autoFpsFromSource) {
                 logger.i(
                     "MediaProcessor",
-                    "极致画质帧率: 源帧率=${sourceFps ?: "未知"}, 输出帧率=$chosen"
+                    "自动帧率: 源帧率=${sourceFps ?: "未知"}, 输出帧率=$resolvedFps"
                 )
-                chosen
-            } else {
-                val capped = ConversionBudget.cappedFps(ffmpegConfig.fps, sourceFps)
-                if (capped != ffmpegConfig.fps) {
-                    logger.w(
-                        "MediaProcessor",
-                        "手动帧率 ${ffmpegConfig.fps} 高于源帧率 ${sourceFps}，" +
-                            "封顶为 $capped（避免复制帧）"
-                    )
-                }
-                capped
+            } else if (resolvedFps != ffmpegConfig.fps) {
+                logger.w(
+                    "MediaProcessor",
+                    "手动帧率 ${ffmpegConfig.fps} 高于源帧率 ${sourceFps}，" +
+                        "封顶为 $resolvedFps（避免复制帧）"
+                )
             }
             // 线程总预算：滤镜线程不超过核数-1，给 Gifski 留核
             val cores = Runtime.getRuntime().availableProcessors()
@@ -180,8 +177,9 @@ class MediaProcessor(
             var effectiveFfmpegConfig = ffmpegConfig.copy(
                 fps = resolvedFps, threads = effectiveThreads
             )
-            // autoFps 生效帧率已解析：按生效值复检帧率×速度，
-            // 超限明确报错（界面可感知），不再在 gifski 命令里静默钳速
+            // 生效帧率已解析（封顶/整除/未知源回退）：按生效值复检
+            // 帧率×速度，超限明确报错，不再在 gifski 命令里静默钳速；
+            // 源 15fps 设 30×2 生效 30 合法，真超限才拒
             AppConfig.speedValidationError(
                 effectiveFfmpegConfig.fps, gifskiConfig.speed
             )?.let { error ->
