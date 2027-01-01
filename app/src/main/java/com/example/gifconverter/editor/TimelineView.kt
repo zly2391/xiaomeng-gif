@@ -38,12 +38,14 @@ class TimelineView @JvmOverloads constructor(
 
     private val density = resources.displayMetrics.density
 
-    // 轨道几何（dp 换算，阶段5 去裸像素）：刻度区/片段区/底边距
-    private val trackTopPx = 20f * density
-    private val trackBottomInsetPx = 10f * density
-    private val segmentTopInsetPx = 5f * density
-    private val segmentBottomInsetPx = 20f * density
-    private val segmentCornerRadiusPx = 4f * density
+    // 轨道几何（dp）：阶段5 把旧裸像素值直接当 dp，密度下放大约 3 倍
+    // （刻度重叠/播放头圆点过大/边距内缩），此处按视觉等效重新定值：
+    // 刻度区 18dp（10sp 标签+刻度线）、片段上下内缩 2/6dp、底边距 4dp
+    private val trackTopPx = 18f * density
+    private val trackBottomInsetPx = 4f * density
+    private val segmentTopInsetPx = 2f * density
+    private val segmentBottomInsetPx = 6f * density
+    private val segmentCornerRadiusPx = 3f * density
 
     // 触摸状态机：手势状态/阈值/位置与缩放数学全在纯逻辑层，
     // 本 View 只做 MotionEvent 翻译、意图执行与绘制（阶段5）
@@ -56,8 +58,8 @@ class TimelineView @JvmOverloads constructor(
 
     /** 当前时间线缩放（像素/毫秒），供 scrubbing 容差计算。 */
     val currentPixelsPerMs: Float get() = pixelsPerMs
-    private val playheadWidth = 3f * density
-    private val playheadHandleSize = 20f * density
+    private val playheadWidth = 2f * density
+    private val playheadHandleSize = 12f * density
 
     private val backgroundPaint = Paint().apply {
         color = 0xFF1A1A1A.toInt()
@@ -84,13 +86,13 @@ class TimelineView @JvmOverloads constructor(
     private val borderPaint = Paint().apply {
         color = 0xFF4A4A4A.toInt()
         style = Paint.Style.STROKE
-        strokeWidth = 2f * density
+        strokeWidth = 1f * density
     }
 
     private val timeTextPaint = Paint().apply {
         color = 0xFFFFFFFF.toInt()
         textSize = android.util.TypedValue.applyDimension(
-            android.util.TypedValue.COMPLEX_UNIT_SP, 12f, resources.displayMetrics
+            android.util.TypedValue.COMPLEX_UNIT_SP, 10f, resources.displayMetrics
         )
         isAntiAlias = true
     }
@@ -426,17 +428,13 @@ class TimelineView @JvmOverloads constructor(
         val startMs = (-scrollOffset / pixelsPerMs).toLong()
         val endMs = ((width - scrollOffset) / pixelsPerMs).toLong()
 
-        val stepMs = if (pixelsPerMs < 0.02f) {
-            5000L
-        } else if (pixelsPerMs < 0.05f) {
-            2000L
-        } else if (pixelsPerMs < 0.1f) {
-            1000L
-        } else {
-            500L
-        }
-
+        // 标签间隔按实测文字宽自适应：间隔像素 >= 标签宽+最小间隙才选该档，
+        // 缩放/时长/字号变化自动跳档，标签永不重叠（旧固定档在默认缩放下
+        // 0.5s 间隔仅 50px、12sp 标签宽约 90px，挤成一团）
+        val labelWidthPx = timeTextPaint.measureText(formatTime(compositionDurationMs))
+        val stepMs = chooseTickStepMs(pixelsPerMs, labelWidthPx, 8f * density)
         val minorStepMs = stepMs / 5
+        val showMinor = minorStepMs > 0 && minorStepMs * pixelsPerMs >= 6f * density
 
         var currentMs = ((startMs / minorStepMs) * minorStepMs) - minorStepMs
         if (currentMs < 0) currentMs = 0
@@ -445,14 +443,14 @@ class TimelineView @JvmOverloads constructor(
             val x = currentMs * pixelsPerMs + scrollOffset
             if (x >= 0 && x <= width) {
                 if (currentMs % stepMs == 0L) {
-                    canvas.drawLine(x, trackTop - 15f * density, x, trackTop, borderPaint)
+                    canvas.drawLine(x, trackTop - 5f * density, x, trackTop, borderPaint)
                     val timeStr = formatTime(currentMs)
-                    // 基线在轨道上方留字高，标签不被裁（12sp 字高约 12dp）
+                    // 标签以刻度为中心、基线在刻度线上方，10sp 字高约 10dp 不被裁
                     canvas.drawText(
-                        timeStr, x - 15f * density, trackTop - 6f * density, timeTextPaint
+                        timeStr, x - labelWidthPx / 2, trackTop - 7f * density, timeTextPaint
                     )
-                } else if (pixelsPerMs > 0.05f) {
-                    canvas.drawLine(x, trackTop - 8f * density, x, trackTop, minorTickPaint)
+                } else if (showMinor) {
+                    canvas.drawLine(x, trackTop - 3f * density, x, trackTop, minorTickPaint)
                 }
             }
             currentMs += minorStepMs

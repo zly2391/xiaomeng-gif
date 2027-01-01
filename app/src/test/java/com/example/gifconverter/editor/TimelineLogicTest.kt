@@ -502,4 +502,27 @@ class TimelineLogicTest {
         assertEquals(0L, remapCompositionPosition(emptyList(), old, 5_000))
         assertEquals(0L, remapCompositionPosition(old, emptyList(), 5_000))
     }
+
+    // ---------- 刻度标签间隔自适应（dp 化观感回归修复） ----------
+
+    @Test
+    fun tickStepNeverOverlapsLabel() {
+        // 默认缩放 0.1px/ms、10sp 标签宽约 75px（密度 3）+间隙 24px：
+        // 旧固定档 500ms 仅 50px 必重叠，新算法应跳到 1000ms（100px）
+        assertEquals(1_000L, chooseTickStepMs(0.1f, 75f, 24f))
+        // 放大到 0.5px/ms：200ms=100px 已够
+        assertEquals(200L, chooseTickStepMs(0.5f, 75f, 24f))
+        // 缩到最小 0.005px/ms：需 99px -> 30000ms=150px（15000 仅 75px 不够）
+        assertEquals(30_000L, chooseTickStepMs(0.005f, 75f, 24f))
+        // 长视频标签更宽（"1:02:03.4" 约 150px）：默认缩放跳 2000ms
+        assertEquals(2_000L, chooseTickStepMs(0.1f, 150f, 24f))
+        // 任意缩放下所选档间隔像素恒 >= 标签宽+间隙（或已是最大档）
+        for (ppm in listOf(0.005f, 0.02f, 0.05f, 0.1f, 0.3f, 1f, 2f)) {
+            val step = chooseTickStepMs(ppm, 90f, 24f)
+            assertTrue(step * ppm >= 114f || step == 3_600_000L)
+        }
+        // 非法入参回退最大档不崩
+        assertEquals(3_600_000L, chooseTickStepMs(0f, 75f, 24f))
+        assertEquals(3_600_000L, chooseTickStepMs(Float.NaN, 75f, 24f))
+    }
 }

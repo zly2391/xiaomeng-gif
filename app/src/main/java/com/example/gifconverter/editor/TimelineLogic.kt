@@ -331,6 +331,21 @@ class RefreshThrottle(private val intervalMs: Long) {
 }
 
 /**
+ * 刻度标签间隔档位选择（纯函数）：从候选档里取第一个使
+ * 间隔像素 >= 标签实测宽 + 最小间隙 的档位，标签永不重叠；
+ * 缩放越小（pixelsPerMs 越低）自动跳大档。入参非法时回退最大档。
+ */
+fun chooseTickStepMs(pixelsPerMs: Float, labelWidthPx: Float, minGapPx: Float): Long {
+    val steps = longArrayOf(
+        100L, 200L, 500L, 1_000L, 2_000L, 5_000L, 10_000L, 15_000L,
+        30_000L, 60_000L, 120_000L, 300_000L, 600_000L, 1_800_000L, 3_600_000L
+    )
+    if (!pixelsPerMs.isFinite() || pixelsPerMs <= 0f) return steps.last()
+    val needPx = labelWidthPx.coerceAtLeast(0f) + minGapPx.coerceAtLeast(0f)
+    return steps.firstOrNull { it * pixelsPerMs >= needPx } ?: steps.last()
+}
+
+/**
  * 时间线刻度标签：<1 分钟 "SS.d"，<1 小时 "MM:SS.d"，
  * >=1 小时 "H:MM:SS.d"（与编辑页时间显示同一小时口径，
  * 长视频后段不再出现 75:00 这类分钟溢出或小时回绕）。
